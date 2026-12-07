@@ -7158,6 +7158,115 @@ mod tests {
         assert!(halted, "expected a halt status event, got: {events:?}");
     }
 
+    /// An `edit_file` whose guard refuses every call before anything runs —
+    /// the read-before-edit gate's shape (`ToolError::rejected`; the message
+    /// is the remedy).
+    struct RejectedEditSpec;
+
+    #[async_trait::async_trait]
+    impl ToolSpec for RejectedEditSpec {
+        fn name(&self) -> &str {
+            "edit_file"
+        }
+        fn description(&self) -> &str {
+            "An edit the read-before-edit gate rejects."
+        }
+        fn input_schema(&self) -> serde_json::Value {
+            serde_json::json!({
+                "type": "object",
+                "properties": { "path": { "type": "string" } }
+            })
+        }
+        fn capabilities(&self) -> Vec<ToolCapability> {
+            vec![ToolCapability::ReadOnly]
+        }
+        async fn execute(
+            &self,
+            _input: serde_json::Value,
+            _context: &ToolContext,
+        ) -> Result<ToolResult, ToolError> {
+            Err(ToolError::rejected(
+                "File has not been read in this session. Read it with read_file first.",
+            ))
+        }
+    }
+
+    #[tokio::test]
+    async fn loop_guard_does_not_count_guard_rejections_as_failures() {
+        // Eight first-attempt edits on eight unread files in ONE model step.
+        // Each is a fresh (name, args) pair, so the identical-call block stays
+        // out of it; counted as failures they reached the 8-failure halt inside
+        // a single batch and the turn died before the model saw one remedy.
+        let tmp = tempdir().expect("tempdir");
+        let mut registry = ToolRegistry::new(ToolContext::new(tmp.path().to_path_buf()));
+        registry.register(Arc::new(RejectedEditSpec));
+        let tools = Arc::new(registry.to_framework_tool_set());
+
+        let mut sess = fresh_session();
+        let mut history = SessionChatHistory::new(&mut sess);
+        let (tx, mut rx) = mpsc::channel(256);
+        let callback: Arc<dyn Callback> = Arc::new(codesmith_agent::callback::NoopCallback);
+
+        let mut fan_out = text_block(0, "eight small edits");
+        for i in 1..=8u32 {
+            fan_out.extend(tool_use_block(
+                i,
+                &format!("t{i}"),
+                "edit_file",
+                &format!(r#"{{"path":"f{i}.ts"}}"#),
+            ));
+        }
+        fan_out.extend(finish("tool_use"));
+        let mut done = text_block(0, "done");
+        done.extend(finish("end_turn"));
+
+        let executor = HostAgentExecutor::new(
+            Arc::new(MockLlm::new(vec![fan_out, done])),
+            tools,
+            callback,
+            AgentExecutorConfig::default(),
+            Some(tx),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+
+        let reason = executor
+            .run(&mut history, "go".to_string())
+            .await
+            .expect("run");
+        assert_eq!(reason, StopReason::NoToolCalls);
+
+        // Every rejection still reaches the model, carrying its remedy.
+        let remedies = sess
+            .messages
+            .iter()
+            .filter_map(|m| m.content.first())
+            .filter(|b| {
+                matches!(
+                    b,
+                    ContentBlock::ToolResult { content, .. }
+                        if content.contains("Read it with read_file first")
+                )
+            })
+            .count();
+        assert_eq!(remedies, 8);
+
+        let events = drain(&mut rx);
+        assert!(
+            !events.iter().any(|e| matches!(
+                e,
+                Event::Status { message } if message.contains("consecutive times")
+            )),
+            "a guard rejection is a correction, not a retry: {events:?}"
+        );
+    }
+
     // === LSP flush (seam 1 + 3) ==========================================
 
     /// Helper: does any message in `sess` carry a `<diagnostics` text block?

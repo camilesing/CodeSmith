@@ -1162,8 +1162,14 @@ impl HostAgentExecutor {
             // loop-guard: track consecutive failures of this tool (warn at
             // 3, halt at 8). A guard-blocked call records no outcome — it
             // is an intervention, not an execution, so it doesn't count
-            // toward the failure halt.
-            if !blocked {
+            // toward the failure halt. Neither does a `Rejected` error: a
+            // tool-level guard (file freshness) refused before anything ran
+            // and its message is the remedy the model is expected to act on.
+            // Counted, one parallel batch of eight first-attempt edits on
+            // eight unread files read as eight retries and halted the turn
+            // before the model had seen a single remedy.
+            let rejected = matches!(&o.result, Err(ToolError::Rejected { .. }));
+            if !blocked && !rejected {
                 let success = o.result.as_ref().map(|r| r.success).unwrap_or(false);
                 match loop_guard.record_outcome(&o.name, success) {
                     OutcomeDecision::Continue => {}
