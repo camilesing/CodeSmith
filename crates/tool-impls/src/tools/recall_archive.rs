@@ -516,7 +516,15 @@ pub(crate) fn best_window(text: &str, query_tokens: &[String], window_chars: usi
             best_start = hit_positions[lo];
         }
     }
-    let start = best_start.saturating_sub(window_chars / 2);
+    // Hit offsets index the lowercased copy. It is byte-for-byte as long as
+    // `text` unless a lowercase changed length (`İ` gains one byte), so only
+    // then does the winning offset need mapping back.
+    let hit = if lower.len() == text.len() {
+        best_start
+    } else {
+        text_offset_of_lower(text, best_start)
+    };
+    let start = hit.saturating_sub(window_chars / 2);
     let end = (start + window_chars).min(text.len());
     let start = align_char_boundary(text, start, false);
     let end = align_char_boundary(text, end, true);
@@ -531,6 +539,19 @@ fn head_excerpt(text: &str, max_chars: usize) -> String {
     }
     let cut = align_char_boundary(text, max_chars, true);
     format!("{}…", &text[..cut])
+}
+
+/// Map a byte offset into `text.to_lowercase()` back to the `text` char
+/// that produced it.
+fn text_offset_of_lower(text: &str, lower_offset: usize) -> usize {
+    let mut at = 0usize;
+    for (text_at, c) in text.char_indices() {
+        if at >= lower_offset {
+            return text_at;
+        }
+        at += c.to_lowercase().map(char::len_utf8).sum::<usize>();
+    }
+    text.len()
 }
 
 /// Walk left or right until `idx` lands on a UTF-8 char boundary.
@@ -835,6 +856,17 @@ mod tests {
         let win = best_window(&text, &["привет".to_string()], 30);
         assert!(win.contains("Привет"), "the hit is located: {win}");
         assert!(win.starts_with('…'), "not the head excerpt: {win}");
+    }
+
+    /// `İ` lowercases to two characters, one byte more than it takes in the
+    /// text, so an offset found in the lowercased copy sits one byte late
+    /// per `İ` before the hit. The window used to be cut from the text at
+    /// that offset: past its end here, an ellipsis and nothing else.
+    #[test]
+    fn best_window_stays_aligned_after_a_length_changing_lowercase() {
+        let text = format!("{}NEEDLE tail", "İstanbul ".repeat(80));
+        let win = best_window(&text, &["needle".to_string()], 40);
+        assert!(win.contains("NEEDLE"), "the hit is located: {win}");
     }
 
     #[test]

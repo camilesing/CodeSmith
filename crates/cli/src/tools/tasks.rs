@@ -785,9 +785,14 @@ impl ToolSpec for TaskShellWaitTool {
         // underneath defaults it to true with a 30 s timeout — an omitted
         // `wait` parked the agent for those 30 s on every poll.
         let mut inner = input.clone();
-        if inner.get("wait").is_none() {
-            inner["wait"] = Value::Bool(false);
-        }
+        // The payload is model-produced: one that is not an object is a
+        // typed refusal, not a panic in the indexing below.
+        let Some(object) = inner.as_object_mut() else {
+            return Err(ToolError::invalid_input(format!(
+                "{TASK_SHELL_WAIT_NAME}: arguments must be an object"
+            )));
+        };
+        object.entry("wait").or_insert(Value::Bool(false));
         let result = ShellWaitTool::new(EXEC_SHELL_WAIT_NAME)
             .execute(inner, context)
             .await?;
@@ -1856,6 +1861,28 @@ mod tests {
         let _ = TaskStopTool
             .execute(json!({"id": shell_task_id}), &context)
             .await;
+    }
+
+    /// The arguments are model-produced: a payload that is not an object is
+    /// a typed refusal. Defaulting `wait` indexed into the payload, which
+    /// panicked the handler for a bare string, number, list or bool.
+    #[tokio::test]
+    async fn task_shell_wait_refuses_arguments_that_are_not_an_object() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let context = ToolContext::new(tmp.path().to_path_buf());
+        for input in [
+            json!("task_abc"),
+            json!(42),
+            json!(["task_abc"]),
+            json!(true),
+        ] {
+            let err = TaskShellWaitTool
+                .execute(input.clone(), &context)
+                .await
+                .expect_err("a non-object payload is refused")
+                .to_string();
+            assert!(!err.is_empty(), "{input}");
+        }
     }
 
     /// Two durable tasks whose generated ids share a prefix: `task_stop`

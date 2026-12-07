@@ -405,10 +405,10 @@ fn ensure_rev_is_not_an_option(rev: &str) -> Result<(), ToolError> {
         )));
     }
     // `HEAD:lib/keys.env` names a blob anywhere in the repository — a read no
-    // pathspec can scope. `:/text` (the commit-search form) is the other
+    // pathspec can scope. `HEAD:` (the root tree's entry names) is refused
+    // for the same reason; `:/text` (the commit-search form) is the other
     // colon spelling and stays.
     if let Some((_, rest)) = rev.split_once(':')
-        && !rest.is_empty()
         && !rest.starts_with('/')
     {
         return Err(ToolError::invalid_input(format!(
@@ -613,11 +613,19 @@ mod tests {
     }
 
     /// `rev: "HEAD:<path>"` returned any blob in the repository, from any
-    /// revision — a read outside the workspace no pathspec scopes.
+    /// revision — a read outside the workspace no pathspec scopes. The
+    /// empty-path form `HEAD:` names the root tree: a listing of the whole
+    /// repository that a pathspec does not scope either.
     #[tokio::test]
     async fn git_show_refuses_a_rev_that_names_a_path() {
         let ctx = ToolContext::new(std::env::temp_dir());
-        for rev in ["HEAD:lib/keys.env", "HEAD:../outside.txt", ":staged.txt"] {
+        for rev in [
+            "HEAD:lib/keys.env",
+            "HEAD:../outside.txt",
+            ":staged.txt",
+            "HEAD:",
+            "HEAD^:",
+        ] {
             let err = GitShowTool
                 .execute(json!({"rev": rev}), &ctx)
                 .await

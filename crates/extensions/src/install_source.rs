@@ -1160,17 +1160,18 @@ mod cargo_builder_tests {
     /// crate that produces no cdylib: each build reports its own artifact.
     /// Counting the directory's dylibs failed the second build as
     /// "ambiguous" and returned the first crate's stale dylib for the third.
-    /// Skips if `cargo` is not on PATH.
     #[test]
     fn cargo_builder_reports_this_builds_artifact_not_the_directories() {
-        if std::process::Command::new("cargo")
-            .arg("--version")
-            .output()
-            .is_err()
-        {
-            eprintln!("cargo not on PATH; skipping cargo_builder test");
-            return;
-        }
+        // A missing cargo fails the test (like tar and git elsewhere here):
+        // `cargo test` runs under cargo, and a silent return reported `ok`
+        // having asserted nothing about the fix it exists to prove.
+        assert!(
+            std::process::Command::new("cargo")
+                .arg("--version")
+                .output()
+                .is_ok(),
+            "cargo-backed test needs cargo on PATH"
+        );
         let a = tempfile::tempdir().expect("a src tempdir");
         write_tiny_crate(a.path(), "ext_a", "cdylib");
         let b = tempfile::tempdir().expect("b src tempdir");

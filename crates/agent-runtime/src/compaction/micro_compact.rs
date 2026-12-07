@@ -409,7 +409,6 @@ pub fn should_trigger_micro_compact(
     builtin_cadence_due(messages, state) || sweep.any_script_rule_claims(messages, state)
 }
 
-/// The builtin rule's own cadence — the time/byte lanes of
 /// Whether the time trigger fires: at least `gap_secs` since the last
 /// assistant message, and only when one was recorded. A pure function so
 /// the trigger is testable on a host whose monotonic clock is younger than
@@ -419,6 +418,7 @@ fn time_gap_due(last_at: Option<Instant>, now: Instant, gap_secs: u64) -> bool {
     last_at.is_some_and(|last_at| now.duration_since(last_at).as_secs() >= gap_secs)
 }
 
+/// The builtin rule's own cadence — the time/byte lanes of
 /// [`should_trigger_micro_compact`], without the script-rule presence
 /// lane. A pass that fires while this is `false` was fired by a script
 /// rule alone and must dispatch [`SweepRules::without_builtin`].

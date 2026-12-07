@@ -425,6 +425,10 @@ fn utility_provider_own_key_reads_the_providers_config_and_env() {
     let _code_smith_key = EnvVarGuard::set("CODESMITH_API_KEY", "");
     let _deepseek_key = EnvVarGuard::set("DEEPSEEK_API_KEY", "k-from-env");
     let _openai_key = EnvVarGuard::set("OPENAI_API_KEY", "k-openai");
+    // The last assertion is that another provider's key is never picked up:
+    // an Anthropic key exported on this host would fail it for no reason.
+    let _anthropic_key = EnvVarGuard::set("ANTHROPIC_API_KEY", "");
+    let _claude_key = EnvVarGuard::set("CLAUDE_API_KEY", "");
 
     let deepseek = crate::config::ApiProvider::Deepseek;
     let from_env = super::utility_provider_own_key(&Config::default(), deepseek);

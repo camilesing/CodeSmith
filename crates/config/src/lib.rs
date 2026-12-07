@@ -2350,6 +2350,14 @@ pub fn should_skip_secret_store_for_provider(
     ) || base_url_uses_local_host(base_url)
 }
 
+/// The environment's base URL for `provider`, read the way the runtime
+/// reads it: `CODESMITH_BASE_URL` for Deepseek, the provider's own
+/// `*_BASE_URL` for the others. Public so the auth commands can apply the
+/// same rule the runtime resolves by.
+pub fn env_base_url_override(provider: ProviderKind) -> Result<Option<String>> {
+    EnvRuntimeOverrides::load().map(|env| env.base_url_for(provider))
+}
+
 fn auth_mode_requires_api_key(auth_mode: Option<&str>) -> bool {
     matches!(
         auth_mode

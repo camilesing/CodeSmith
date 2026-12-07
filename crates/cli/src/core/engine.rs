@@ -2008,6 +2008,9 @@ impl EngineConstruct for Engine {
         todo_list: SharedTodoList,
         plan_state: SharedPlanState,
     ) -> ToolRegistryBuilder {
+        // Test-only path: the session's task store is opened inline; the
+        // engine's own dispatch opens it on the blocking pool.
+        let task_v2_fallback = tool_setup::open_session_task_store(&self.session.id);
         tool_setup::build_turn_tool_registry_builder_for(
             &self.session,
             &self.config,
@@ -2016,6 +2019,7 @@ impl EngineConstruct for Engine {
             todo_list,
             plan_state,
             self.host_concrete().mod_reload.clone(),
+            task_v2_fallback,
         )
     }
 

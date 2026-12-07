@@ -1131,7 +1131,7 @@ where
         .map_err(|err| ToolError::execution_failed(format!("apply-patch task failed: {err}")))?
 }
 
-/// Each line's own terminator, in order:
+/// P0-1 parse gate for the whole pending batch: every write is checked
 /// before any file is touched, so a rejected patch leaves the workspace
 /// unmodified. Rust files that were rustfmt-clean are re-normalized in
 /// place (`entry.content` is replaced with the formatted output). Returns

@@ -711,11 +711,15 @@ impl ToolContext {
         // the link), so the walk below filed it as a fresh name and a later
         // write followed it — to a target this check never saw, possibly
         // outside the workspace. Refuse it; the target can be written itself.
-        if !candidate.exists() && std::fs::symlink_metadata(&candidate).is_ok() {
-            let target = std::fs::read_link(&candidate).unwrap_or_default();
+        // The lookup reads the lexically normalized name, the one the walk
+        // hands back: `link/.`, `link/` and `link/../link` all resolve
+        // *through* the link, so a lookup on the raw spelling sees no symlink.
+        let lexical = normalize_path(&candidate);
+        if !candidate.exists() && std::fs::symlink_metadata(&lexical).is_ok() {
+            let target = std::fs::read_link(&lexical).unwrap_or_default();
             return Err(ToolError::invalid_input(format!(
                 "'{}' is a dangling symlink to '{}': write the target itself",
-                candidate.display(),
+                lexical.display(),
                 target.display()
             )));
         }
@@ -1223,6 +1227,20 @@ mod tests {
             .resolve_path("link")
             .expect_err("a dangling symlink must not resolve");
         assert!(format!("{err}").contains("dangling symlink"), "{err}");
+
+        // The same link under the spellings that keep its name from the
+        // check: `link/.`, `link/` and `link/../link` all resolve *through*
+        // the link, so a symlink lookup on the raw spelling sees nothing,
+        // while the resolver still hands back the bare `<ws>/link`.
+        for raw in ["link/.", "link/", "link/../link"] {
+            let err = ctx
+                .resolve_path(raw)
+                .expect_err("a dangling symlink must not resolve, however it is spelled");
+            assert!(
+                format!("{err}").contains("dangling symlink"),
+                "{raw}: {err}"
+            );
+        }
     }
 
     #[test]

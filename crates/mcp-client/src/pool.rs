@@ -530,8 +530,10 @@ fn mask_keyed_values(text: &str) -> String {
     let mut at = 0;
     while let Some((resume, value)) = keyed_value_at(&lower, at) {
         at = resume;
-        let Some(value_start) = value else { continue };
-        let value_end = value_end_at(&lower, value_start);
+        let Some((value_start, escaped_open)) = value else {
+            continue;
+        };
+        let value_end = value_end_at(&lower, value_start, escaped_open);
         if value_end > value_start {
             out.push_str(&text[copied..value_start]);
             out.push_str("***");
@@ -544,9 +546,10 @@ fn mask_keyed_values(text: &str) -> String {
 }
 
 /// The next secret key at or after `from` in `lower`, with the start of its
-/// value when one follows; `resume` is where the search continues — the value
-/// start, or right after a key that has no value.
-fn keyed_value_at(lower: &str, from: usize) -> Option<(usize, Option<usize>)> {
+/// value when one follows — and whether that value opened with an escaped
+/// quote; `resume` is where the search continues — the value start, or right
+/// after a key that has no value.
+fn keyed_value_at(lower: &str, from: usize) -> Option<(usize, Option<(usize, bool)>)> {
     let bytes = lower.as_bytes();
     (from..bytes.len()).find_map(|start| {
         let key_len = SECRET_KEY_SUFFIXES.iter().find_map(|suffix| {
@@ -557,8 +560,11 @@ fn keyed_value_at(lower: &str, from: usize) -> Option<(usize, Option<usize>)> {
             key_ends.then_some(suffix.len())
         })?;
         let mut rest = start + key_len;
-        // A JSON key closes with a quote; spaces may separate it all.
-        if bytes.get(rest) == Some(&b'"') {
+        // A JSON key closes with a quote — escaped too when the JSON itself
+        // is inside a string (`{\"api_key\": …}`); spaces may separate it all.
+        if bytes.get(rest) == Some(&b'\\') && bytes.get(rest + 1) == Some(&b'"') {
+            rest += 2;
+        } else if bytes.get(rest) == Some(&b'"') {
             rest += 1;
         }
         rest = skip_ascii_whitespace(bytes, rest);
@@ -568,6 +574,7 @@ fn keyed_value_at(lower: &str, from: usize) -> Option<(usize, Option<usize>)> {
         rest = skip_ascii_whitespace(bytes, rest + 1);
         // A JSON string value opens with a quote, one step further back when
         // the JSON itself is escaped inside a string.
+        let escaped_open = bytes.get(rest) == Some(&b'\\') && bytes.get(rest + 1) == Some(&b'"');
         if bytes.get(rest) == Some(&b'\\') {
             rest += 1;
         }
@@ -579,7 +586,7 @@ fn keyed_value_at(lower: &str, from: usize) -> Option<(usize, Option<usize>)> {
         if let Some(scheme_len) = scheme_at(bytes, rest) {
             rest = skip_ascii_whitespace(bytes, rest + scheme_len);
         }
-        Some((rest, Some(rest)))
+        Some((rest, Some((rest, escaped_open))))
     })
 }
 
@@ -595,7 +602,7 @@ fn mask_scheme_credentials(text: &str) -> String {
         (at..bytes.len()).find_map(|i| Some((i, scheme_at(bytes, i)?)))
     {
         let value_start = skip_ascii_whitespace(bytes, start + scheme_len);
-        let value_end = value_end_at(&lower, value_start);
+        let value_end = value_end_at(&lower, value_start, false);
         if value_end > value_start {
             out.push_str(&text[copied..value_start]);
             out.push_str("***");
@@ -625,11 +632,23 @@ fn scheme_at(bytes: &[u8], at: usize) -> Option<usize> {
     bytes.get(at + len)?.is_ascii_whitespace().then_some(len)
 }
 
-/// Where the credential that starts at `value_start` in `lower` ends.
-fn value_end_at(lower: &str, value_start: usize) -> usize {
+/// Where the credential that starts at `value_start` in `lower` ends. A
+/// value that opened with an escaped quote closes with one too: that
+/// backslash is structure and stays, so the excerpt keeps its JSON shape.
+fn value_end_at(lower: &str, value_start: usize, escaped_open: bool) -> usize {
     lower[value_start..]
         .char_indices()
-        .find_map(|(offset, c)| ends_credential(c).then_some(value_start + offset))
+        .find_map(|(offset, c)| {
+            if !ends_credential(c) {
+                return None;
+            }
+            let end = value_start + offset;
+            Some(if escaped_open && lower[..end].ends_with('\\') {
+                end - 1
+            } else {
+                end
+            })
+        })
         .unwrap_or(lower.len())
 }
 
@@ -6659,6 +6678,20 @@ mod tests {
             redact_body_preview(body),
             r#"{"access_token":"***","refresh_token":"***","token":"***","authorization":"Bearer ***","password":"***","api_key":"***","token_type":"Bearer","expires_in":3600}"#
         );
+    }
+
+    /// JSON echoed inside a JSON string — an upstream error quoting the
+    /// request — escapes every quote, the key's closing one too. The value
+    /// side already read `\"`; the key side did not, so the pair was never
+    /// reached and nothing was masked.
+    #[test]
+    fn redact_body_preview_masks_json_escaped_inside_a_string() {
+        let body = r#"{"error":"invalid key: {\"api_key\":\"sk-12345\",\"password\":\"pw-6\"}"}"#;
+        let redacted = redact_body_preview(body);
+        assert!(!redacted.contains("sk-12345"), "{redacted}");
+        assert!(!redacted.contains("pw-6"), "{redacted}");
+        assert!(redacted.contains(r#"{\"api_key\":\"***\""#), "{redacted}");
+        assert!(redacted.contains(r#"\"password\":\"***\""#), "{redacted}");
     }
 
     #[test]

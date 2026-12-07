@@ -37,15 +37,6 @@ pub struct RuleSet {
     pub deny: Vec<String>,
 }
 
-/// Whether a redirect writes to a file. Descriptor duplication (`2>&1`,
-/// `1>&2`) rearranges the command's own streams, and input redirects
-/// (`<`, `<&`) read: neither is a write.
-fn is_output_redirect(redirect: &crate::bash_ast::Redirect) -> bool {
-    !redirect.operator.contains('<')
-        && !redirect.operator.contains(">&")
-        && !redirect.target.starts_with('&')
-}
-
 impl ExecPolicyConfig {
     #[allow(clippy::should_implement_trait)]
     pub fn from_str(contents: &str) -> Result<Self> {
@@ -110,18 +101,17 @@ impl ExecPolicyConfig {
             );
         }
 
-        // An output redirect makes the invocation a file write, and the
+        // A file redirect makes the invocation a file write, and the
         // arity-aware prefix match reads `>` and its target as ordinary
         // arguments: `allow = ["ls"]` auto-approved `ls > ~/.zshrc`. For a
-        // segment that redirects output, only a rule that spells the
-        // redirect (`cat > file.txt`) or uses a wildcard may allow it.
-        let has_output_redirect = match &facts {
-            Some(facts) => facts
-                .segments
-                .iter()
-                .any(|segment| segment.redirects.iter().any(is_output_redirect)),
-            None => true,
-        };
+        // segment that redirects to a file, only a rule that spells the
+        // redirect (`cat > file.txt`) or uses a wildcard may allow it. Every
+        // redirect the AST keeps writes a file (`>`, `>>`, `2>`, `&>`,
+        // `>&word`, `<>`): descriptor duplication and input redirects are
+        // dropped when the redirect is collected.
+        let has_output_redirect = facts
+            .as_ref()
+            .is_none_or(|facts| facts.segments.iter().any(|s| !s.redirects.is_empty()));
 
         // Compound commands (`a && b`, `a; b`, `a | b`): every segment must
         // be allowed by *some* rule — a rule like `git status` never
@@ -133,14 +123,14 @@ impl ExecPolicyConfig {
         // inside it is data, not a boundary).
         let segments = split_command_segments(command);
         if segments.len() > 1 {
-            // Which segments redirect output. When the AST's top-level
+            // Which segments redirect to a file. When the AST's top-level
             // segments do not line up with the split (the legacy splitter
             // ran), a redirect anywhere counts for every segment.
             let top_level = facts.as_ref().and_then(|facts| facts.top_level_segments());
             let segment_redirects: Vec<bool> = match top_level {
                 Some(top_level) if top_level.len() == segments.len() => top_level
                     .iter()
-                    .map(|segment| segment.redirects.iter().any(is_output_redirect))
+                    .map(|segment| !segment.redirects.is_empty())
                     .collect(),
                 _ => vec![has_output_redirect; segments.len()],
             };
@@ -610,6 +600,20 @@ mod tests {
             config.evaluate("ls -la && git status > out.txt"),
             ExecPolicyDecision::AskUser(_)
         ));
+        // The other writes the walker keeps: the descriptor-less `>&word`
+        // (bash's `>word 2>&1`) and the read-write `<>`. Both rode the
+        // rule while the guard took every `>&` for descriptor duplication —
+        // a form the walker had already dropped.
+        for command in [
+            "ls >& ~/.zshrc",
+            "ls <> out.txt",
+            "ls -la && git status >& out.txt",
+        ] {
+            assert!(
+                matches!(config.evaluate(command), ExecPolicyDecision::AskUser(_)),
+                "{command}: only a rule that spells the redirect may allow it"
+            );
+        }
     }
 
     #[test]

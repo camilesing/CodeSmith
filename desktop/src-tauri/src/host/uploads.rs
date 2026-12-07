@@ -78,6 +78,14 @@ pub const MAX_ATTACHMENTS_PER_MESSAGE: usize = 8;
 /// equal by hand.
 const MAX_MESSAGE_ATTACHMENT_BYTES: usize = 16 * 1024 * 1024;
 
+/// The bridge's request-body ceiling, kept equal to the runtime's
+/// `MAX_REQUEST_BODY_BYTES` (crates/cli/src/runtime_api.rs) by hand, like the
+/// budget below it: that budget as base64 is ~21.3 MiB, plus the JSON
+/// envelope. At the old 16 MiB a message of 12–16 MiB of files — inside the
+/// budget — was answered by a bare 413 before [`check_message_budget`] could
+/// name the limit.
+pub const MAX_REQUEST_BODY_BYTES: usize = 24 * 1024 * 1024;
+
 /// Staged receipts kept per session: a bound on the bridge's memory. The
 /// newest stay and the oldest are evicted; refusing the upload instead (the
 /// first design — eight per session for the process life) locked a session's

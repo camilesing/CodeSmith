@@ -9,8 +9,10 @@
 //!
 //! - `ToolRegistryBuilder` — wires concrete tool impls and an `LlmClientHandle`.
 //! - `McpToolAdapter` — adapts `crate::mcp` tools to `ToolSpec`.
-//! - `ToolRegistryPluginExt` — `apply_overrides` / `load_plugins`, which reach
-//!   into `crate::config::ToolOverride` and `crate::tools::plugin`.
+//! - `ToolRegistryPluginExt` — `apply_overrides` / `register_plugins`: the
+//!   first reaches into `crate::config::ToolOverride` and
+//!   `crate::tools::plugin`; the second only registers tools that are
+//!   already built (discovery is `core::engine::discover_plugin_tools`).
 //! - The unit tests.
 
 use std::collections::HashMap;
@@ -35,11 +37,14 @@ pub use codesmith_agent_runtime::tools::registry::{
 
 /// CLI-coupled plugin/override operations on a [`ToolRegistry`].
 ///
-/// `apply_overrides` and `load_plugins` reach into `crate::config::ToolOverride`
-/// and `crate::tools::plugin`, which are CLI-only concerns, so they live behind
-/// an extension trait rather than on the agent-runtime core type (whose crate
-/// must not depend on CLI config/plugin loading). Bring the trait into scope to
-/// call the methods: `use crate::tools::ToolRegistryPluginExt;`.
+/// `apply_overrides` reaches into `crate::config::ToolOverride` and
+/// `crate::tools::plugin`, which are CLI-only concerns, so the operations
+/// live behind an extension trait rather than on the agent-runtime core type
+/// (whose crate must not depend on CLI config/plugin loading).
+/// `register_plugins` only registers tools that are already built; finding
+/// them in the plugin directory is `crate::core::engine::discover_plugin_tools`.
+/// Bring the trait into scope to call the methods:
+/// `use crate::tools::ToolRegistryPluginExt;`.
 pub trait ToolRegistryPluginExt {
     /// Apply config.toml tool overrides to this registry.
     ///
@@ -62,14 +67,16 @@ pub trait ToolRegistryPluginExt {
         plugin_dir: &Path,
     ) -> Vec<String>;
 
-    /// Load and register plugin tools from a directory.
+    /// Register plugin tools that are already built.
     ///
-    /// Each script with valid frontmatter (`# name:`, `# description:`, etc.)
-    /// becomes a registered `ScriptPluginTool`. A script whose name matches
-    /// an already-registered tool is refused with a warning (explicit config
-    /// overrides are the sanctioned way to replace a built-in).
+    /// Discovery — reading each script's frontmatter (`# name:`,
+    /// `# description:`, etc.) and building its `ScriptPluginTool` — is
+    /// `crate::core::engine::discover_plugin_tools`. A tool whose name
+    /// matches an already-registered tool is refused with a warning
+    /// (explicit config overrides are the sanctioned way to replace a
+    /// built-in).
     ///
-    /// Returns the names this call actually registered (a shadowing script
+    /// Returns the names this call actually registered (a shadowing tool
     /// is refused, so its name is absent).
     fn register_plugins(&mut self, plugins: Vec<Arc<dyn ToolSpec>>) -> Vec<String>;
 }

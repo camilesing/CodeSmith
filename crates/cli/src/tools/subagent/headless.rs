@@ -405,7 +405,12 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn headless_provider_pins_a_non_auto_child() {
-        for (auto_approve, expected) in [(false, "0"), (true, "unset")] {
+        // An auto child inherits this process's `CODESMITH_YOLO` (the
+        // parent's posture is the ceiling, and a yolo parent runs yolo
+        // children): what it sees is whatever is exported here, not a
+        // fixed "unset".
+        let inherited = std::env::var("CODESMITH_YOLO").unwrap_or_else(|_| "unset".to_string());
+        for (auto_approve, expected) in [(false, "0".to_string()), (true, inherited)] {
             let dir = tempfile::tempdir().unwrap();
             let record = dir.path().join("yolo.txt");
             let script = write_script(

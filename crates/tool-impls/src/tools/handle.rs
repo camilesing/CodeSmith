@@ -279,9 +279,9 @@ fn parse_projection(input: &Value) -> Result<Projection, ToolError> {
     }
     if let Some(slice) = input.get("slice") {
         let start = optional_u64(slice, "start", 0)? as usize;
-        // `end: null` means "to the end", as an omitted `end` does.
+        // An omitted or `null` `end` means "to the end".
         let end = match slice.get("end") {
-            Some(Value::Null) => None,
+            None | Some(Value::Null) => None,
             _ => Some(optional_u64(slice, "end", 0)? as usize),
         };
         if let Some(end) = end
@@ -685,6 +685,38 @@ mod tests {
         assert_eq!(body["content"], "\u{e9}\u{6587}c");
         assert_eq!(body["meta"]["total_chars"], 5);
         assert_eq!(body["truncated"], false);
+    }
+
+    /// An omitted `end` means "to the end" — the schema does not require
+    /// it. It used to read as `0`: `{"start": 1}` was refused and a bare
+    /// `{"start": 0}` returned nothing.
+    #[tokio::test]
+    async fn handle_read_slice_without_end_reads_to_the_end() {
+        let ctx = ctx();
+        let handle = {
+            let mut store = ctx.runtime.handle_store.lock().await;
+            store.insert_text("rlm:test", "notes", "one\ntwo\nthree")
+        };
+        let content = |slice: Value| {
+            let ctx = ctx.clone();
+            let handle = handle.clone();
+            async move {
+                let result = HandleReadTool
+                    .execute(json!({ "handle": handle, "slice": slice }), &ctx)
+                    .await
+                    .expect("execute")
+                    .content;
+                let body: Value = serde_json::from_str(&result).expect("json");
+                body["content"].as_str().unwrap_or_default().to_string()
+            }
+        };
+
+        assert_eq!(content(json!({ "start": 4 })).await, "two\nthree");
+        assert_eq!(content(json!({ "start": 0 })).await, "one\ntwo\nthree");
+        assert_eq!(
+            content(json!({ "start": 1, "unit": "lines" })).await,
+            "two\nthree"
+        );
     }
 
     #[tokio::test]

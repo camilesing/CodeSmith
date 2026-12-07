@@ -239,14 +239,16 @@ fn refresh_blocking(shared: &Shared, budget: RefreshBudget) -> Result<RefreshRep
     Ok(report)
 }
 
-/// Index one file: inventory row always; symbols when a backend supports
-/// the language and the file is within the extraction size cap. Extraction
-/// failures degrade to inventory-only rows (never fail the whole refresh).
 /// Re-extract every indexed file whose text mentions a name first defined
 /// since the last sweep: its occurrences predate the name. Returns how many
-/// files were marked stale.
+/// files were marked stale. No new name means nothing to look for, and no
+/// file is read. Known cost: the first sweep after a cold build has every
+/// defined name to look for, so every indexed file is read once.
 fn restale_files_mentioning_new_names(shared: &Shared) -> Result<usize> {
     let names = std::mem::take(&mut *shared.new_names.lock().unwrap_or_else(|e| e.into_inner()));
+    if names.is_empty() {
+        return Ok(0);
+    }
     let mut marked = 0;
     for record in shared.store.all_files()? {
         let Ok(source) = std::fs::read_to_string(shared.root.join(&record.entry.path)) else {
@@ -260,6 +262,9 @@ fn restale_files_mentioning_new_names(shared: &Shared) -> Result<usize> {
     Ok(marked)
 }
 
+/// Index one file: inventory row always; symbols when a backend supports
+/// the language and the file is within the extraction size cap. Extraction
+/// failures degrade to inventory-only rows (never fail the whole refresh).
 fn index_one(shared: &Shared, entry: &WalkEntry, known: &mut HashSet<String>) -> Result<()> {
     let abs = shared.root.join(&entry.rel_path);
     let mut extraction = Extraction::default();

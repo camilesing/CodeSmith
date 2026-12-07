@@ -451,6 +451,10 @@ fn fake_runtime_router() -> Router<FakeRuntime> {
                 }]))
             }),
         )
+        // The real runtime's body ceiling follows its attachment budget (24
+        // MiB). At axum's 2 MiB default the fake would be the one refusing
+        // a message the bridge rightly forwards.
+        .layer(axum::extract::DefaultBodyLimit::max(64 * 1024 * 1024))
 }
 
 // === The harness ===
@@ -821,7 +825,7 @@ async fn mux_duplicate_stream_id_and_binary_frames_close_the_socket() {
 #[tokio::test]
 async fn oversized_body_is_refused() {
     let (home, client, base, _fake, _host, _ws) = spawn_stack("toolarge").await;
-    let body = vec![b'{'; 17 * 1024 * 1024];
+    let body = vec![b'{'; super::uploads::MAX_REQUEST_BODY_BYTES + 1024 * 1024];
     let response = client
         .post(format!("{base}/api/session/list"))
         .header(reqwest::header::CONTENT_TYPE, "application/json")
@@ -830,6 +834,71 @@ async fn oversized_body_is_refused() {
         .await
         .unwrap();
     assert_eq!(response.status(), reqwest::StatusCode::PAYLOAD_TOO_LARGE);
+    drop(home);
+}
+
+/// Found in the review: the bridge mirrors the runtime's attachment budget
+/// so that a message past it is refused by name, but its own body ceiling
+/// sat under the base64 shape of a message inside the budget. Inline
+/// images ride the page → bridge body (staged files do not): two 7.5 MiB
+/// ones — inside the budget — were a bare 413 before the gate ran.
+#[tokio::test]
+async fn inline_images_inside_the_attachment_budget_reach_the_gate() {
+    use base64::Engine as _;
+
+    let (home, client, base, fake, _host, _ws) = spawn_stack("in-budget").await;
+    // The header `parse_dimensions` reads — signature, IHDR, 1×1 — then
+    // filler to the named size, as canonical base64.
+    let padded_png = |bytes: usize| {
+        let mut png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x13IHDR".to_vec();
+        png.extend_from_slice(&1u32.to_be_bytes());
+        png.extend_from_slice(&1u32.to_be_bytes());
+        png.resize(bytes, 0);
+        base64::engine::general_purpose::STANDARD.encode(png)
+    };
+    let mib = 1024 * 1024;
+    let prompt = |images: Vec<Value>| {
+        rpc(
+            &client,
+            &base,
+            "session/prompt",
+            json!({ "request": { "sessionId": "thr_a", "content": images } }),
+        )
+    };
+    let image = |data: String| json!({ "type": "image", "mediaType": "image/png", "data": data });
+
+    // 15 MiB of files: inside the budget, and past the old 16 MiB ceiling
+    // once base64.
+    let inside: Vec<Value> = (0..2)
+        .map(|_| image(padded_png(7 * mib + 512 * 1024)))
+        .collect();
+    let sent = prompt(inside).await;
+    assert_eq!(sent["ok"], json!(true), "{sent}");
+    let posts = fake.queue_posts.lock().unwrap().clone();
+    assert_eq!(posts.len(), 1, "the message reached the runtime: {posts:?}");
+    assert_eq!(
+        posts[0]["attachments"].as_array().map(Vec::len),
+        Some(2)
+    );
+
+    // 17.6 MiB: past the budget and under the ceiling — the gate names the
+    // budget, where the transport used to refuse the body outright.
+    let over: Vec<Value> = (0..8)
+        .map(|_| image(padded_png(2 * mib + 200 * 1024)))
+        .collect();
+    let refused = prompt(over).await;
+    assert_eq!(refused["ok"], json!(false), "{refused}");
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("at most 16 MiB")),
+        "the refusal names the budget: {refused}"
+    );
+    assert_eq!(
+        fake.queue_posts.lock().unwrap().len(),
+        1,
+        "the runtime was not asked again"
+    );
     drop(home);
 }
 

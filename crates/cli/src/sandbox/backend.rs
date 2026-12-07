@@ -150,12 +150,16 @@ pub(super) fn refuse_case_variant_escape(
     let SandboxPolicy::WorkspaceWrite { .. } = policy else {
         return Ok(());
     };
-    let protected = policy
-        .get_writable_roots(cwd)
-        .iter()
-        .flat_map(|root| root.read_only_subpaths.iter())
-        .any(|subpath| subpath.exists());
-    if case_variant_escapes(protected, directory_folds_case(cwd)) {
+    // Each root is probed on its own filesystem: cwd's case semantics say
+    // nothing about a root that sits on another volume.
+    let escapes = policy.get_writable_roots(cwd).iter().any(|root| {
+        let protected = root
+            .read_only_subpaths
+            .iter()
+            .any(|subpath| subpath.exists());
+        case_variant_escapes(protected, directory_folds_case(&root.root))
+    });
+    if escapes {
         bail!(
             "SANDBOX_UNAVAILABLE: the {backend} backend cannot keep read-only control-plane files \
              read-only on a case-insensitive host filesystem (a case variant of a protected name \

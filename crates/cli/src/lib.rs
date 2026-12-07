@@ -578,18 +578,32 @@ fn write_provider_api_key_to_keyring(
     }
 }
 /// Whether the runtime reads the secret store for `provider` as it is
-/// configured in this file (no CLI or environment override in play).
+/// configured in this file and in the environment (no CLI override in play).
+/// The base URL follows the runtime's own precedence: `CODESMITH_BASE_URL`
+/// ahead of the file for Deepseek, the file first for the other providers.
 fn config_reads_secret_store(store: &ConfigStore, provider: ProviderKind) -> bool {
+    let env_base_url = match codesmith_config::env_base_url_override(provider) {
+        Ok(value) => value,
+        // An environment the runtime would refuse is not one to move a key
+        // through: the key stays where it is.
+        Err(_) => return false,
+    };
     let provider_cfg = store.config.providers.for_provider(provider);
-    let base_url = provider_cfg
-        .base_url
+    let base_url = env_base_url
         .clone()
-        .filter(|value| !value.trim().is_empty())
+        .filter(|_| provider == ProviderKind::Deepseek)
+        .or_else(|| {
+            provider_cfg
+                .base_url
+                .clone()
+                .filter(|value| !value.trim().is_empty())
+        })
         .or_else(|| {
             (provider == ProviderKind::Deepseek)
                 .then(|| store.config.base_url.clone())
                 .flatten()
         })
+        .or(env_base_url)
         .unwrap_or_default();
     let auth_mode = provider_cfg
         .auth_mode
@@ -2089,6 +2103,44 @@ mod tests {
         );
     }
 
+    /// Found in the review: the decision read config.toml alone. A session
+    /// launched with `CODESMITH_BASE_URL` pointing at loopback reads no
+    /// secret store either, and `auth migrate` moved the key to where that
+    /// session could not find it.
+    #[test]
+    fn auth_migrate_keeps_a_key_behind_a_loopback_base_url_from_the_environment() {
+        use codesmith_agent_runtime::test_support::{EnvVarGuard, lock_test_env};
+        use codesmith_secrets::{InMemoryKeyringStore, KeyringStore};
+
+        let _lock = lock_test_env();
+        let _base_url = EnvVarGuard::set("CODESMITH_BASE_URL", "http://127.0.0.1:8000");
+
+        let mut store =
+            ConfigStore::load(Some(temp_store_path("migrate-env-loopback"))).expect("store");
+        store.config.provider = ProviderKind::Deepseek;
+        store.config.api_key = Some("deepseek-key".to_string());
+        let inner = std::sync::Arc::new(InMemoryKeyringStore::new());
+        let secrets = Secrets::new(inner.clone());
+
+        run_auth_command_with_secrets(
+            &mut store,
+            AuthCommand::Migrate { dry_run: false },
+            &secrets,
+        )
+        .expect("migrate should succeed");
+
+        assert_eq!(
+            store.config.api_key.as_deref(),
+            Some("deepseek-key"),
+            "the key stays where the loopback session reads it"
+        );
+        assert_eq!(
+            inner.get("deepseek").unwrap(),
+            None,
+            "nothing moved into the store"
+        );
+    }
+
     #[test]
     fn logout_removes_plaintext_provider_keys() {
         let nanos = chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default();
@@ -2174,8 +2226,16 @@ mod tests {
 
     #[test]
     fn auth_migrate_moves_plaintext_keys_into_keyring_and_strips_file() {
+        use codesmith_agent_runtime::test_support::{EnvVarGuard, lock_test_env};
         use codesmith_secrets::{InMemoryKeyringStore, KeyringStore};
         use std::sync::Arc;
+
+        // The decision reads the environment's base URL overrides the way
+        // the runtime does; this one is about the default endpoints.
+        let _lock = lock_test_env();
+        let _deepseek = EnvVarGuard::remove("CODESMITH_BASE_URL");
+        let _openrouter = EnvVarGuard::remove("OPENROUTER_BASE_URL");
+        let _novita = EnvVarGuard::remove("NOVITA_BASE_URL");
 
         let nanos = chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default();
         let path = std::env::temp_dir().join(format!(

@@ -1292,10 +1292,15 @@ fn bridge_router(host: SharedHost) -> Router {
         .route("/open-in-app/open", post(open_in_app::open))
         .route("/api/{*endpoint}", post(unary_handler))
         .layer(cors)
-        // The runtime's per-file attachment cap is 10MB; the same bytes as
-        // canonical base64 (the unary `fileUploads/upload` path) are ~13.7MB
-        // of JSON — both past axum's 2MB default.
-        .layer(axum::extract::DefaultBodyLimit::max(16 * 1024 * 1024))
+        // The runtime's per-file attachment cap is 10MB, and a message's
+        // inline attachments ride this route as canonical base64 (~21.3MB
+        // for the 16 MiB budget) — both past axum's 2MB default. The 16MB
+        // that stood here was under that shape too: a message inside the
+        // budget was a bare 413 before `uploads::check_message_budget`
+        // could name the limit.
+        .layer(axum::extract::DefaultBodyLimit::max(
+            uploads::MAX_REQUEST_BODY_BYTES,
+        ))
         // Outermost: the gate runs before any route sees the request.
         .layer(axum::middleware::from_fn(page_gate))
         .with_state(host)

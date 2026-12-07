@@ -2612,7 +2612,6 @@ impl RuntimeThreadManager {
         // may call a model, and the claim-to-op window below should stay
         // small (an idle-wake turn the engine synthesizes inside it simply
         // runs first; the single event reader attributes both).
-        let mode = parse_mode(req_mode.as_deref().unwrap_or(&thread.mode));
         let requested_model = req_model.unwrap_or_else(|| thread.model.clone());
         let auto_model = requested_model.trim().eq_ignore_ascii_case("auto");
         let (model, reasoning_effort) = if auto_model {
@@ -2637,6 +2636,7 @@ impl RuntimeThreadManager {
         // waited on the engine load or the route must govern the turn it
         // launches — turning `auto_approve` off is the case that matters.
         thread = self.get_thread(thread_id).await?;
+        let mode = parse_mode(req_mode.as_deref().unwrap_or(&thread.mode));
         let allow_shell = req_allow_shell.unwrap_or(thread.allow_shell);
         let trust_mode = req_trust_mode.unwrap_or(thread.trust_mode);
         let auto_approve = req_auto_approve.unwrap_or(thread.auto_approve);

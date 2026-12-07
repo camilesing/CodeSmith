@@ -202,7 +202,8 @@ impl LandlockSandbox {
     ///   Landlock path-beneath rules only ever ADD access (rule union), so
     ///   the protected control-plane subpaths
     ///   ([`WritableRoot::read_only_subpaths`]) stay writable inside a
-    ///   workspace-writable root. Seatbelt and bwrap enforce them.
+    ///   workspace-writable root. Seatbelt enforces them, and bwrap the
+    ///   ones that already exist.
     /// - Paths that do not exist are skipped (skip-missing semantics in
     ///   `add_rule`); every other rule failure propagates, and the caller
     ///   (`SandboxManager::prepare`) turns it into a refusal to spawn.

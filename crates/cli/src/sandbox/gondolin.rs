@@ -724,7 +724,21 @@ mod tests {
     async fn both_entry_points_refuse_before_a_session_boots() {
         let (_tmp, cwd, folded) = workspace_with_protected_file();
         if !folded {
-            // Nothing on this host for the refusal to catch.
+            // Case-sensitive here (every Linux runner): the refusal has
+            // nothing to catch, and the entry points would go on to boot a
+            // real session. What they share with the refusing host is the
+            // admission, so that is what is asserted — the shape the
+            // sibling test pins — rather than returning having asserted
+            // nothing.
+            let spec = admit(&request(workspace_write(), "true", &cwd))
+                .expect("nothing to refuse on a case-sensitive filesystem");
+            assert!(
+                spec.mounts
+                    .iter()
+                    .any(|mount| mount.ends_with("/AGENTS.md:ro")),
+                "{:?}",
+                spec.mounts
+            );
             return;
         }
         let backend = GondolinBackend::new();

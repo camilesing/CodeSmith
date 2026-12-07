@@ -32,6 +32,55 @@ pub(super) async fn load_trusted_external_paths(workspace: &std::path::Path) -> 
     .unwrap_or_default()
 }
 
+/// The task store the config or the active team names, when either does.
+pub(super) fn configured_task_v2_manager(
+    config: &EngineConfig,
+) -> Option<crate::tools::task_v2::SharedTaskV2Manager> {
+    config.task_v2_manager.clone().or_else(|| {
+        config
+            .team_context
+            .as_ref()
+            .and_then(|team| team.try_lock().ok())
+            .and_then(|team| team.as_ref().map(|ctx| ctx.task_v2_manager.clone()))
+    })
+}
+
+/// The session's own task store, the fallback when
+/// [`configured_task_v2_manager`] is `None`. `TaskV2Manager::new` makes a
+/// directory, so the per-turn dispatcher opens it on the blocking pool.
+pub(super) async fn session_task_v2_fallback(
+    session_id: &str,
+) -> Option<crate::tools::task_v2::SharedTaskV2Manager> {
+    let session_id = session_id.to_string();
+    tokio::task::spawn_blocking(move || open_session_task_store(&session_id))
+        .await
+        .unwrap_or_else(|err| {
+            task_store_unavailable(format!("task failed: {err}"));
+            None
+        })
+}
+
+/// Open the session's own task store; `None` (with a warning) when it cannot
+/// be created. Blocking — [`session_task_v2_fallback`] moves it off the
+/// runtime, the sync test-only registry builder calls it inline.
+pub(super) fn open_session_task_store(
+    session_id: &str,
+) -> Option<crate::tools::task_v2::SharedTaskV2Manager> {
+    match crate::tools::task_v2::new_shared_task_v2_manager(session_id) {
+        Ok(manager) => Some(manager),
+        Err(err) => {
+            task_store_unavailable(err);
+            None
+        }
+    }
+}
+
+fn task_store_unavailable(err: impl std::fmt::Display) {
+    crate::logging::warn(format!(
+        "task store unavailable; task_create_v2 and friends stay unregistered: {err}"
+    ));
+}
+
 /// Build a [`ToolContext`] from explicit inputs rather than an `&Engine`
 /// borrow.
 ///
@@ -232,6 +281,8 @@ pub(super) fn build_tool_context_for(
     ctx
 }
 
+// Eight inputs: the session's task store rides in from the blocking pool.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn build_turn_tool_registry_builder_for(
     session: &Session,
     config: &EngineConfig,
@@ -240,28 +291,16 @@ pub(super) fn build_turn_tool_registry_builder_for(
     todo_list: SharedTodoList,
     plan_state: SharedPlanState,
     mod_reload: Option<crate::mod_ops::ModReloadCtx>,
+    task_v2_fallback: Option<crate::tools::task_v2::SharedTaskV2Manager>,
 ) -> ToolRegistryBuilder {
     // The base prompt tells the model to use the `task_*_v2` tools in agent
     // and plan mode, but the registry only mounts them behind a manager —
     // and no production `EngineConfig` ever set one, so every call answered
     // "not registered". The active team's store is the one teammates claim
-    // from; a session without a team keeps its tasks under its own id.
-    let task_v2_manager = config.task_v2_manager.clone().or_else(|| {
-        config
-            .team_context
-            .as_ref()
-            .and_then(|team| team.try_lock().ok())
-            .and_then(|team| team.as_ref().map(|ctx| ctx.task_v2_manager.clone()))
-            .or_else(|| match crate::tools::task_v2::new_shared_task_v2_manager(&session.id) {
-                Ok(manager) => Some(manager),
-                Err(err) => {
-                    crate::logging::warn(format!(
-                        "task store unavailable; task_create_v2 and friends stay unregistered: {err}"
-                    ));
-                    None
-                }
-            })
-    });
+    // from; a session without a team keeps its tasks under its own id (the
+    // caller opens that store — off the runtime, see
+    // `session_task_v2_fallback`).
+    let task_v2_manager = configured_task_v2_manager(config).or(task_v2_fallback);
     let mut builder = if mode == AppMode::Plan {
         ToolRegistryBuilder::new()
             .with_read_only_file_tools()

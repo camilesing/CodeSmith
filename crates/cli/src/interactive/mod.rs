@@ -845,7 +845,9 @@ enum LeftoverFlush {
 /// two turns in which the engine reads as idle. A leftover that a previous
 /// leftover's turn already steered in is not sent twice, and whatever is
 /// typed while these turns run belongs after the line the user already
-/// wrote. Nothing is lost on the way out: a send that fails puts its message
+/// wrote. Nothing is lost on the way out, with one exception: a leftover
+/// the `message_submit` hook blocks is dropped, as a typed line it blocks
+/// is — the hook gate already said no. A send that fails puts its message
 /// back on the queue, and the ones never reached were never taken off it.
 async fn send_leftovers_first(
     state: &mut ReplState,

@@ -174,12 +174,14 @@ function offlineCatalog(): RpcResult {
     { value: 'danger-full-access', name: 'danger-full-access' },
   ]
   const stored = OFFLINE_SETTINGS.permission.value.defaultPreset
-  const defaultPreset = stored === 'read-only' || stored === 'plan'
-    ? 'read-only'
-    : stored === 'danger-full-access' || stored === 'yolo'
-      ? 'danger-full-access'
-      : 'workspace-write'
-  return ok({ options, defaultOptions: options, defaultPreset })
+  return ok({ options, defaultOptions: options, defaultPreset: normalizePreset(stored) })
+}
+
+// A legacy mode-shaped preset value, normalized to the preset it names.
+function normalizePreset(stored: unknown): string {
+  if (stored === 'read-only' || stored === 'plan') return 'read-only'
+  if (stored === 'danger-full-access' || stored === 'yolo') return 'danger-full-access'
+  return 'workspace-write'
 }
 
 const UNARY: Record<string, (payload?: unknown) => RpcResult> = {

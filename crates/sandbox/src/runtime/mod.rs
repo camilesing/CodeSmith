@@ -1184,9 +1184,9 @@ impl SandboxManager {
         // Use platform default. On Linux, bwrap wins whenever installed: its
         // mount-namespace isolation also denies network (Landlock here is
         // filesystem-only) and keeps the protected control-plane subpaths
-        // read-only inside writable roots, which Landlock's rule-union
-        // semantics cannot express. Landlock (kernel 5.13+) is the enforcing
-        // fallback when bwrap is absent.
+        // that already exist read-only inside writable roots, which
+        // Landlock's rule-union semantics cannot express. Landlock
+        // (kernel 5.13+) is the enforcing fallback when bwrap is absent.
         #[cfg(target_os = "linux")]
         {
             if self.prefer_bwrap {

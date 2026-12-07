@@ -102,8 +102,7 @@ const STALE_ACTIVE_GRACE: Duration = Duration::from_secs(30);
 /// panic while the lock is held, the whole surface would otherwise freeze —
 /// `snapshot()` lying "no retry" while a banner stays Active, and every
 /// mutator no-op'ing until process restart. `RetryState` is a plain enum
-/// with no panic-sensitive invariant, so recovering the guard is safe (the
-/// same recovery `test_guard` below already demonstrates).
+/// with no panic-sensitive invariant, so recovering the guard is safe.
 #[must_use]
 pub fn snapshot() -> RetryState {
     let mut state = cell().lock().unwrap_or_else(|e| e.into_inner());

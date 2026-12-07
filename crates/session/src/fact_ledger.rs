@@ -567,7 +567,9 @@ fn scrub_credentials(text: &str) -> String {
         // `AWS_SECRET_ACCESS_KEY=`. The keyword is a `_`/`-`-separated
         // segment of the name (`max_tokens=4096` stays: "tokens" is not
         // "token"), and the name may continue after it (`…_SECRET_KEY`).
-        const SECRET_ASSIGNMENT: &str = r#"(?i)(\b(?:[a-z0-9_-]*[_-])?(?:api[_-]?key|access[_-]?key|secret|password|passwd|token)(?:[_-][a-z0-9_-]*)?['"]?)(\s*[=:]\s*)['"]?[^\s'"]{8,}"#;
+        // The compound keywords also come without their separator
+        // (`authtoken=`, `accesstoken=`, `clientsecret=`).
+        const SECRET_ASSIGNMENT: &str = r#"(?i)(\b(?:[a-z0-9_-]*[_-])?(?:api[_-]?key|access[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|secret|password|passwd|token)(?:[_-][a-z0-9_-]*)?['"]?)(\s*[=:]\s*)['"]?[^\s'"]{8,}"#;
         const AWS_KEY: &str = r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b";
         const SK_KEY: &str = r"\bsk-[A-Za-z0-9_\-]{16,}";
         [
@@ -946,6 +948,23 @@ mod tests {
             "MY_APP_PRIVATE_TOKEN=",
         ] {
             assert!(env.contains(name), "{name} was dropped: {env}");
+        }
+        // The names with no separator at all: the segment-aware rewrite
+        // kept the bare and the prefixed keywords and lost these three,
+        // which the optional-separator rows before it had matched.
+        let joined = scrub_credentials(
+            "authtoken=sup3rs3cr3tone accesstoken=sup3rs3cr3ttwo clientsecret=sup3rs3cr3tthree",
+        );
+        for (name, secret) in [
+            ("authtoken=", "sup3rs3cr3tone"),
+            ("accesstoken=", "sup3rs3cr3ttwo"),
+            ("clientsecret=", "sup3rs3cr3tthree"),
+        ] {
+            assert!(!joined.contains(secret), "{secret} survived: {joined}");
+            assert!(
+                joined.contains(&format!("{name}[REDACTED]")),
+                "{name} was not masked: {joined}"
+            );
         }
         // A name that merely contains the word is not a secret.
         assert_eq!(

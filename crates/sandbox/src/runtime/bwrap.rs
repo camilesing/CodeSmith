@@ -112,7 +112,9 @@ pub fn build_bwrap_command(
         // Re-bind protected control-plane subpaths read-only after the parent
         // bind so bubblewrap's later mount wins for the narrower path.
         // Protected entries are listed whether or not they exist; a bind
-        // needs a source, so a missing one is skipped.
+        // needs a source, so a missing one is skipped. Known limitation: a
+        // command under bwrap can still create a missing control-plane
+        // entry (`AGENTS.md`, `.claude/`) inside a writable root.
         for read_only in writable_root.read_only_subpaths {
             if !read_only.exists() {
                 continue;

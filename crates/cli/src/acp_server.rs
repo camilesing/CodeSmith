@@ -1846,13 +1846,31 @@ async fn pump_events<W>(
                 match decision {
                     Permission::AllowAlways => {
                         // Persist first: a failed write must not look like
-                        // "remembered" (the REPL's rule).
+                        // "remembered" (the REPL's rule) — the client is
+                        // told, and the grant holds for this run only.
                         let trust_workspace = workspace;
                         let trust_path = path;
-                        let _ = tokio::task::spawn_blocking(move || {
+                        let stored = tokio::task::spawn_blocking(move || {
                             crate::workspace_trust::add(&trust_workspace, &trust_path)
                         })
-                        .await;
+                        .await
+                        .unwrap_or_else(|err| Err(anyhow::anyhow!("save task failed: {err}")));
+                        if let Err(err) = stored
+                            && !pump_emit(
+                                &writer,
+                                &shared,
+                                &session_id,
+                                chunk_update(
+                                    "agent_message_chunk",
+                                    format!(
+                                        "could not save the grant ({err}) — allowing it for this run only"
+                                    ),
+                                ),
+                            )
+                            .await
+                        {
+                            return;
+                        }
                         let _ = engine.approve_tool_call(id).await;
                     }
                     Permission::Allow => {
@@ -1943,20 +1961,26 @@ async fn pump_events<W>(
                 publish_acp_live(&engine, &shared, &session_id).await;
             }
             Event::TurnStarted { synthesized, .. } => {
-                {
+                // A cancel latched after `run_turn` passed the send point
+                // and before this turn started belongs to it: the turn is
+                // live now, so the latch is spent on the engine directly.
+                let latched_cancel = {
                     let mut sessions = lock_sessions(&shared.sessions);
+                    let mut latched = false;
                     if let Some(session) = sessions.get_mut(&session_id) {
                         session.prompt_turn_live = !synthesized && session.pending_prompt.is_some();
                         if !synthesized {
-                            // The turn started: a latch set from here on belongs
-                            // to a later prompt, not to this one.
-                            session.cancel_requested = false;
+                            latched = std::mem::take(&mut session.cancel_requested);
                         }
                         // A synthesized turn (idle wake, goal round) is work too.
                         if let Some(live) = session.live.as_mut() {
                             live.turn_started_at = Some(chrono::Utc::now());
                         }
                     }
+                    latched
+                };
+                if latched_cancel {
+                    engine.cancel();
                 }
                 publish_acp_live(&engine, &shared, &session_id).await;
             }
@@ -4621,6 +4645,63 @@ mod tests {
                 .pending_prompt
                 .is_none(),
             "the slot is released"
+        );
+    }
+
+    /// A `session/cancel` that lands after `run_turn` passed the send point
+    /// and before the prompt's turn started is latched for that turn. The
+    /// pump used to wipe the latch at `TurnStarted`, and the cancelled turn
+    /// ran to the end.
+    #[tokio::test]
+    async fn a_latched_cancel_cancels_the_turn_that_then_starts() {
+        let (tmp, store) = temp_store();
+        let mut server = server_over(store);
+        open_session(&mut server, "acp-latched", &tmp.path().join("proj"));
+        let mock = crate::core::engine::mock_engine_handle();
+        {
+            let mut sessions = lock_sessions(&server.shared.sessions);
+            let session = sessions.get_mut("acp-latched").expect("session");
+            session.engine = Some(mock.handle.clone());
+            session.cancel_requested = true;
+        }
+        let pump = tokio::spawn(pump_events(
+            mock.handle.clone(),
+            server.shared.clone(),
+            "acp-latched".to_string(),
+            sink(),
+        ));
+
+        // A synthesized turn (idle wake) is not the prompt's: the latch
+        // stays for the turn it belongs to.
+        mock.tx_event
+            .send(Event::TurnStarted {
+                turn_id: "wake-1".to_string(),
+                synthesized: true,
+            })
+            .await
+            .expect("event channel");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(
+            !mock.cancel_token.is_cancelled(),
+            "a synthesized turn does not consume the latch"
+        );
+
+        mock.tx_event
+            .send(Event::TurnStarted {
+                turn_id: "real-1".to_string(),
+                synthesized: false,
+            })
+            .await
+            .expect("event channel");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        pump.abort();
+        assert!(
+            mock.cancel_token.is_cancelled(),
+            "the latched cancel reaches the turn it was waiting for"
+        );
+        assert!(
+            !lock_sessions(&server.shared.sessions)["acp-latched"].cancel_requested,
+            "the latch is spent"
         );
     }
 

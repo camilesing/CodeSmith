@@ -742,6 +742,12 @@ fn literal_rm_root_delete_reason(command: &str) -> Option<&'static str> {
         let reason = match words.get(index).map(String::as_str) {
             Some("/" | "/*") => "Attempts to recursively delete root filesystem",
             Some("~" | "$HOME" | "${HOME}") => "Attempts to recursively delete home directory",
+            // Every other tilde spelling expands at run time too: `~alice`
+            // is a home directory, `~+` and `~-` the shell's working
+            // directories.
+            Some(target) if target.starts_with('~') => {
+                "Attempts to recursively delete a tilde-expanded directory"
+            }
             _ => continue,
         };
         return Some(reason);
@@ -2642,6 +2648,27 @@ mod tests {
             assert!(
                 matches!(analyze_command(command).level, SafetyLevel::Dangerous),
                 "{command}"
+            );
+        }
+    }
+
+    /// `~` leads every tilde spelling: `~+` (the cwd — in a session, the
+    /// workspace), `~-`, `~user`. The substring rows blocked them all; the
+    /// word-aware scan kept only the bare `~` and `$HOME`, and the AST
+    /// fallback knows no other form, so they fell to the tier auto-approve
+    /// grants.
+    #[test]
+    fn rm_rf_of_a_tilde_spelling_is_a_home_deletion() {
+        for command in [
+            "rm -rf ~+",
+            "rm -fr ~-",
+            "sudo rm -rf ~alice",
+            "bash -c 'rm -rf ~+'",
+        ] {
+            let analysis = analyze_command(command);
+            assert!(
+                matches!(analysis.level, SafetyLevel::Dangerous),
+                "{command}: {analysis:?}"
             );
         }
     }

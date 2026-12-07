@@ -31,8 +31,8 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use super::tool_setup::{
-    build_tool_context_for, build_turn_tool_registry_builder_for, load_trusted_external_paths,
-    sandbox_policy_for_mode,
+    build_tool_context_for, build_turn_tool_registry_builder_for, configured_task_v2_manager,
+    load_trusted_external_paths, sandbox_policy_for_mode, session_task_v2_fallback,
 };
 use super::{
     Event, Op, TOOL_SEARCH_NAME, apply_tool_selection, build_model_tool_catalog,
@@ -317,6 +317,13 @@ impl HostServices for super::EngineHost {
                 })
                 .await;
         }
+        // Opening the session's own task store makes a directory: only when
+        // nothing else names one, and on the blocking pool.
+        let task_v2_fallback = if configured_task_v2_manager(config).is_some() {
+            None
+        } else {
+            session_task_v2_fallback(&session.id).await
+        };
         let mut builder = build_turn_tool_registry_builder_for(
             session,
             config,
@@ -325,6 +332,7 @@ impl HostServices for super::EngineHost {
             todo_list,
             plan_state,
             self.mod_reload.clone(),
+            task_v2_fallback,
         );
 
         let fork_context_for_runtime = if config.features.enabled(Feature::Subagents) {

@@ -770,9 +770,10 @@ fn read_events_jsonl(path: &Path, since: Option<DateTime<Utc>>, rollup: &mut Rol
                     stats.elapsed_samples += 1;
                 }
             }
-            // Every approval request is recorded; one that a decision follows
-            // was a prompt that got answered, one that nothing follows was
-            // granted by the turn's own posture (auto mode / trust).
+            // Every approval request is recorded; one that a decision or a
+            // timeout follows was a prompt the user was asked (a timed-out
+            // call is denied), one that nothing follows was granted by the
+            // turn's own posture (auto mode / trust).
             "approval.required" => {
                 if let Some(approval_id) =
                     v.pointer("/payload/approval_id").and_then(|id| id.as_str())
@@ -784,7 +785,7 @@ fn read_events_jsonl(path: &Path, since: Option<DateTime<Utc>>, rollup: &mut Rol
                     pending_approvals.insert(approval_id.to_string(), tool_name.to_string());
                 }
             }
-            "approval.decided" => {
+            "approval.decided" | "approval.timeout" => {
                 let answered = v
                     .pointer("/payload/approval_id")
                     .and_then(|id| id.as_str())
@@ -1488,6 +1489,56 @@ mod tests {
             "a1 was never decided: the turn's own posture granted it"
         );
         assert_eq!(exec_shell.prompted, 0);
+    }
+
+    /// An approval nobody answers times out and the call is denied
+    /// (`approval.timeout`). The reader had no arm for it: the approval
+    /// stayed pending and was counted as auto-approved — as if the tool had
+    /// run without a prompt.
+    #[test]
+    fn a_timed_out_approval_is_prompted_not_auto_approved() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let line = |seq: u64, event: &str, payload: serde_json::Value| {
+            serde_json::json!({
+                "schema_version": 1,
+                "seq": seq,
+                "timestamp": "2026-10-25T12:00:00Z",
+                "thread_id": "thr",
+                "turn_id": "turn",
+                "event": event,
+                "payload": payload,
+            })
+        };
+        let body = [
+            line(
+                1,
+                "approval.required",
+                serde_json::json!({ "id": "a1", "approval_id": "a1", "tool_name": "exec_shell" }),
+            ),
+            line(
+                2,
+                "approval.timeout",
+                serde_json::json!({ "approval_id": "a1", "timeout_secs": 300 }),
+            ),
+        ]
+        .iter()
+        .map(|l| serde_json::to_string(l).unwrap())
+        .collect::<Vec<_>>()
+        .join("\n");
+        std::fs::write(dir.path().join("thr.jsonl"), body).unwrap();
+
+        let mut rollup = Rollup::default();
+        read_runtime_events(dir.path(), None, &mut rollup);
+
+        let exec_shell = &rollup.tools["exec_shell"];
+        assert_eq!(
+            exec_shell.prompted, 1,
+            "the prompt was shown; nobody answered it"
+        );
+        assert_eq!(
+            exec_shell.auto_approved, 0,
+            "a denied call did not run without asking"
+        );
     }
 
     // ── Duration parser edges ──

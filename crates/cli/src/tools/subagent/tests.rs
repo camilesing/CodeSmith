@@ -4144,10 +4144,14 @@ async fn cwd_through_a_trusted_root_with_dotdot_is_refused() {
         .expect_err("the foreground run applies the same rule");
     assert!(err.to_string().contains("cwd must be inside"), "{err}");
 
-    // The trusted root itself is still allowed.
+    // The trusted root itself is still allowed. The spawn goes through, so
+    // the child parks on a client that never answers — on `stub_runtime()`'s
+    // real provider client it would reach the network.
+    let mut runtime = stub_runtime();
+    runtime.client = Arc::new(HangingClient);
     let outcome = AgentSpawnTool::new(
         Arc::new(tokio::sync::RwLock::new(SubAgentManager::new(workspace, 4))),
-        stub_runtime(),
+        runtime,
     )
     .execute(
         json!({"prompt": "x", "cwd": trusted.display().to_string()}),

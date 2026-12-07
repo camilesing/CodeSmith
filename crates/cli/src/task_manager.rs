@@ -1093,7 +1093,17 @@ impl TaskManager {
                 return Ok(());
             };
             for event in events {
-                streamed_only &= self.apply_execution_event(task, event)?;
+                // One event's failure (an artifact that would not write)
+                // must not drop the rest of the batch: each is applied on
+                // its own. A failed one still leaves the record worth
+                // writing, so the batch no longer counts as stream-only.
+                match self.apply_execution_event(task, event) {
+                    Ok(delta_only) => streamed_only &= delta_only,
+                    Err(err) => {
+                        tracing::error!("Failed to apply a task event for {task_id}: {err}");
+                        streamed_only = false;
+                    }
+                }
             }
             let now = std::time::Instant::now();
             let due = !streamed_only
@@ -2457,6 +2467,53 @@ mod tests {
         assert_eq!(call.id, "toolu_1");
         assert_eq!(call.status, TaskToolStatus::Success);
         assert!(call.ended_at.is_some());
+        Ok(())
+    }
+
+    /// A tool output past the artifact threshold is written to a file
+    /// first; when that write fails the event cannot be applied. It used to
+    /// abort the drained batch with `?`, and the events queued behind it —
+    /// already consumed — never reached the record.
+    #[tokio::test]
+    async fn a_failing_event_does_not_drop_its_batch_siblings() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("deepseek-task-test-{}", Uuid::new_v4()));
+        let manager =
+            TaskManager::start_with_executor(test_config(root), Arc::new(MockExecutor)).await?;
+        let task = manager
+            .add_task(NewTaskRequest::from_prompt("test a failing batch event"))
+            .await?;
+        wait_for_terminal_state(&manager, &task.id, Duration::from_secs(10)).await?;
+
+        // A file where the task's artifact directory goes: `create_dir_all`
+        // fails, so the artifact write of any large tool output does.
+        std::fs::write(manager.artifacts_dir.join(&task.id), b"not a directory")?;
+        manager
+            .apply_execution_events(
+                &task.id,
+                vec![
+                    TaskExecutionEvent::ToolCompleted {
+                        id: "toolu_1".to_string(),
+                        name: "read_file".to_string(),
+                        success: true,
+                        output: "x".repeat(ARTIFACT_THRESHOLD + 1),
+                        metadata: None,
+                    },
+                    TaskExecutionEvent::Status {
+                        message: "still running".to_string(),
+                    },
+                ],
+            )
+            .await?;
+
+        let record = manager.get_task(&task.id).await?;
+        assert!(
+            record
+                .timeline
+                .iter()
+                .any(|entry| entry.kind == "status" && entry.summary.contains("still running")),
+            "the event behind the failed one is applied: {:?}",
+            record.timeline
+        );
         Ok(())
     }
 

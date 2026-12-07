@@ -432,8 +432,11 @@ fn discover_tools_with_bm25_like(catalog: &[Tool], query: &str, max_results: usi
         if !required.iter().all(|term| hay.contains(term)) {
             continue;
         }
+        // A required term scores too: a query made only of `+terms` has no
+        // other keyword, and every candidate that passed the filter would
+        // score 0 — and be dropped.
         let mut score = 0i64;
-        for term in &terms {
+        for term in required.iter().chain(&terms) {
             if hay.contains(term) {
                 score += 1;
             }
@@ -837,6 +840,14 @@ mod apply_tool_selection_tests {
         };
         // Both mention "diff"; only `git_diff` carries "git".
         assert_eq!(found("+git diff"), serde_json::json!(["git_diff"]));
+        // A query made only of required terms still answers: every
+        // candidate passed the filter, and with no keyword left to score
+        // each one scored 0 — and was dropped.
+        assert_eq!(found("+git"), serde_json::json!(["git_diff"]));
+        assert_eq!(
+            found("+diff"),
+            serde_json::json!(["git_diff", "apply_patch"])
+        );
         // A required term nothing matches finds nothing.
         assert_eq!(found("+nosuchword diff"), serde_json::json!([]));
         // Without a required term the keywords rank both.

@@ -509,6 +509,12 @@ impl RhaiTurnExecutor {
         // `run_tools` batch counts against the same repeated-call and
         // consecutive-failure thresholds.
         let mut loop_guard = LoopGuard::default();
+        // Steers that arrived while a round streamed tool uses wait here
+        // until the script's `run_tools` lands the tool results — the
+        // builtin loop's rule, so a user turn never sits between a tool use
+        // and its results. A script that never dispatches the tools still
+        // owes them a transcript slot: the serve end flushes the rest.
+        let mut deferred_steers: Vec<SteerInput> = Vec::new();
 
         let script = self.spawn_script_thread(tx, Arc::clone(&aborted));
 
@@ -564,6 +570,7 @@ impl RhaiTurnExecutor {
                                 &mut children,
                                 &mut next_handle,
                                 &mut loop_guard,
+                                &mut deferred_steers,
                             )
                             .await;
                         if let Some(stop) = answered {
@@ -587,6 +594,9 @@ impl RhaiTurnExecutor {
             let _ = script.join();
         })
         .await;
+        self.host
+            .flush_pending_steers(&mut deferred_steers, history)
+            .await;
         // Children the script spawned but never evaluated must not
         // outlive the turn as detached tasks: their tokens stop on the
         // cancel path, and this reaps every other exit (a normal `Done`,
@@ -613,6 +623,7 @@ impl RhaiTurnExecutor {
         children: &mut HashMap<u64, tokio::task::JoinHandle<ChildTurnOutcome>>,
         next_handle: &mut u64,
         loop_guard: &mut LoopGuard,
+        deferred_steers: &mut Vec<SteerInput>,
     ) -> Option<StopReason> {
         match call {
             LoopCall::Llm { prompt } => {
@@ -659,6 +670,7 @@ impl RhaiTurnExecutor {
                         extension,
                         stream_retry_attempts,
                         context_recovery_attempts,
+                        deferred_steers,
                     )
                     .await
                 {
@@ -685,6 +697,11 @@ impl RhaiTurnExecutor {
                     .await
                 {
                     Ok(round) => {
+                        // The tool results are in the transcript: a steer
+                        // queued while their tool uses streamed lands now.
+                        self.host
+                            .flush_pending_steers(deferred_steers, history)
+                            .await;
                         let _ = reply.send(LoopReply::Tools(round));
                         None
                     }
@@ -950,6 +967,7 @@ impl RhaiTurnExecutor {
         extension: &Option<Arc<codesmith_extensions::ExtensionRunner>>,
         stream_retry_attempts: &mut u32,
         context_recovery_attempts: &mut u8,
+        deferred_steers: &mut Vec<SteerInput>,
     ) -> anyhow::Result<LlmRound> {
         let client = self.host.client_handle();
         let _tools: Arc<ToolSet> = self.host.tool_set();
@@ -1143,11 +1161,20 @@ impl RhaiTurnExecutor {
             });
         }
         // Mid-stream steers were acknowledged as queued while the model
-        // streamed: land them in the transcript now, as the builtin loop
-        // does after the stream.
-        self.host
-            .flush_pending_steers(&mut pending_steers, history)
-            .await;
+        // streamed. The builtin loop lands them after the stream only when
+        // the round has no tool uses; otherwise after the tool results. A
+        // round that hands tool uses to the script parks its steers (older
+        // parked ones first) until `serve_one` dispatches `run_tools`.
+        if tool_uses.is_empty() {
+            self.host
+                .flush_pending_steers(deferred_steers, history)
+                .await;
+            self.host
+                .flush_pending_steers(&mut pending_steers, history)
+                .await;
+        } else {
+            deferred_steers.append(&mut pending_steers);
+        }
 
         // Speculatively-started early tasks the script does not dispatch
         // are aborted by `EarlyToolTask`'s own `Drop` — dropping the map is
@@ -2878,6 +2905,137 @@ mod tests {
             landed,
             "the acknowledged steer reaches the transcript: {:?}",
             history.messages()
+        );
+    }
+
+    /// A steer typed while the model streams a round that ends in tool
+    /// calls lands after the tool results, as in the builtin loop's
+    /// post-tool flush. Flushing it at the round's end put a user message
+    /// between the assistant's tool_use and its tool_result — a shape the
+    /// Anthropic API rejects, and the transcript keeps it for the rest of
+    /// the session.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn mid_stream_steer_on_a_tool_round_lands_after_the_tool_results() {
+        /// Pushes a steer as the first stream opens (a tool-call round);
+        /// the second round is text only.
+        struct SteerOnToolRoundLlm(mpsc::Sender<SteerInput>, std::sync::atomic::AtomicUsize);
+        impl LlmClient for SteerOnToolRoundLlm {
+            fn provider_name(&self) -> &'static str {
+                "mock"
+            }
+            fn model(&self) -> &str {
+                "mock-v0"
+            }
+            fn create_message(
+                &self,
+                _request: MessageRequest,
+            ) -> Pin<
+                Box<
+                    dyn Future<Output = anyhow::Result<codesmith_agent::models::MessageResponse>>
+                        + Send
+                        + '_,
+                >,
+            > {
+                Box::pin(async { anyhow::bail!("mock does not implement create_message") })
+            }
+            fn create_message_stream(
+                &self,
+                _request: MessageRequest,
+            ) -> Pin<Box<dyn Future<Output = anyhow::Result<StreamEventBox>> + Send + '_>>
+            {
+                let tx = self.0.clone();
+                let first = self.1.fetch_add(1, Ordering::SeqCst) == 0;
+                Box::pin(async move {
+                    let mut events = Vec::new();
+                    if first {
+                        let _ = tx.try_send(SteerInput::from("STEER-ME-MID-STREAM"));
+                        events.extend(text_block(0, "let me echo"));
+                        events.extend(tool_use_block(1, "t1", "echo", r#"{"text":"world"}"#));
+                        events.extend(finish("tool_use"));
+                    } else {
+                        events.extend(text_block(0, "done"));
+                        events.extend(finish("end_turn"));
+                    }
+                    Ok(
+                        Box::pin(futures_util::stream::iter(events.into_iter().map(Ok)))
+                            as StreamEventBox,
+                    )
+                })
+            }
+        }
+
+        let (tx_steer, rx_steer) = mpsc::channel::<SteerInput>(8);
+        let client = Arc::new(SteerOnToolRoundLlm(
+            tx_steer,
+            std::sync::atomic::AtomicUsize::new(0),
+        ));
+        let mut tools = ToolSet::new();
+        tools.register(Arc::new(EchoTool));
+        let host = Arc::new(HostAgentExecutor::new(
+            client.clone(),
+            Arc::new(tools),
+            Arc::new(codesmith_agent::callback::CallbackSet::new()),
+            AgentExecutorConfig::default(),
+            None,
+            None,
+            Some(Arc::new(tokio::sync::Mutex::new(rx_steer))),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        ));
+        let rhai_mod = codesmith_extensions::script::RhaiMod::load_source(
+            "test-loop-mod",
+            "Test Loop",
+            "0.1.0",
+            r#"
+                register_loop("main");
+                fn main() {
+                    let r = llm_request();
+                    if r.interrupted { return (); }
+                    run_tools(r.tool_uses);
+                    llm_request();
+                }
+            "#
+            .to_string(),
+            codesmith_extensions::script::kv::ModKvStore::ephemeral(),
+            std::sync::Arc::new(codesmith_agent::extension::MessageProjectionHub::new()),
+        )
+        .expect("loop mod compiles");
+        let executor = RhaiTurnExecutor {
+            host,
+            rhai_mod: Arc::new(rhai_mod),
+            entry: "main".to_string(),
+            settings: RhaiLoopSettings::default(),
+            spawn: test_spawn_deps(client, None, 3),
+        };
+
+        let mut history = VecChatHistory::new();
+        executor
+            .run(&mut history, "hello".to_string())
+            .await
+            .expect("the scripted turn runs");
+
+        let messages = history.messages();
+        let position = |matches: fn(&ContentBlock) -> bool| {
+            messages
+                .iter()
+                .position(|message| message.content.iter().any(matches))
+        };
+        let tool_use_at = position(|block| matches!(block, ContentBlock::ToolUse { .. }))
+            .expect("the assistant's tool_use is in the transcript");
+        let tool_result_at = position(|block| matches!(block, ContentBlock::ToolResult { .. }))
+            .expect("the tool result is in the transcript");
+        let steer_at = position(|block| {
+            matches!(block, ContentBlock::Text { text, .. } if text.contains("STEER-ME-MID-STREAM"))
+        })
+        .expect("the acknowledged steer reaches the transcript");
+        assert!(
+            tool_use_at < tool_result_at && tool_result_at < steer_at,
+            "assistant(tool_use) → user(tool_result) → user(steer); got tool_use@{tool_use_at} \
+             tool_result@{tool_result_at} steer@{steer_at}: {messages:?}"
         );
     }
 

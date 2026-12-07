@@ -476,12 +476,6 @@ pub(crate) struct SwebenchExportArgs {
     model_name_or_path: Option<String>,
 }
 
-/// Whether a terminating signal ends the process now. Ctrl+C does not
-/// while the REPL's turn pump holds it: every SIGINT listener is notified
-/// at once, so exiting there ended the session on the first press instead
-/// of letting the pump cancel the turn (a second press quits). `130` is
-/// the Ctrl+C exit code on every platform [`wait_for_terminating_signal`]
-/// serves.
 /// `(auto_approve, trust_mode)` for a headless run. `--auto` (and the YOLO
 /// opt-in) automate approvals; only the YOLO opt-in buys what `trust_mode`
 /// means — the unsandboxed shell and unconfined paths. Passing `--auto` as
@@ -502,6 +496,12 @@ pub(crate) fn headless_mode(trust_mode: bool) -> crate::app_state::AppMode {
     }
 }
 
+/// Whether a terminating signal ends the process now. Ctrl+C does not
+/// while the REPL's turn pump holds it: every SIGINT listener is notified
+/// at once, so exiting there ended the session on the first press instead
+/// of letting the pump cancel the turn (a second press quits). `130` is
+/// the Ctrl+C exit code on every platform [`wait_for_terminating_signal`]
+/// serves.
 fn signal_ends_process(exit_code: i32, turn_pump_holds_sigint: bool) -> bool {
     exit_code != 130 || !turn_pump_holds_sigint
 }
@@ -3579,12 +3579,19 @@ mod doctor_memory_tests {
 
     #[test]
     fn memory_summary_reports_the_switch_a_session_honours() {
+        use codesmith_agent_runtime::test_support::EnvVarGuard;
+
         let _guard = codesmith_agent_runtime::test_support::lock_test_env();
-        unsafe { std::env::remove_var("CODESMITH_DISABLE_AUTO_MEMORY") };
+        // `memory_decision` reads four variables at call time: clear them
+        // all, and put back whatever this host exports.
+        let _disable = EnvVarGuard::remove("CODESMITH_DISABLE_AUTO_MEMORY");
+        let _simple = EnvVarGuard::remove("CODESMITH_SIMPLE");
+        let _remote = EnvVarGuard::remove("CODESMITH_REMOTE");
+        let _remote_memory_dir = EnvVarGuard::remove("CODESMITH_REMOTE_MEMORY_DIR");
+
         let enabled_by_default = memory_summary(&Config::default())["enabled"].clone();
-        unsafe { std::env::set_var("CODESMITH_DISABLE_AUTO_MEMORY", "1") };
+        let _switched_off = EnvVarGuard::set("CODESMITH_DISABLE_AUTO_MEMORY", "1");
         let disabled = memory_summary(&Config::default())["enabled"].clone();
-        unsafe { std::env::remove_var("CODESMITH_DISABLE_AUTO_MEMORY") };
 
         assert_eq!(enabled_by_default, serde_json::json!(true));
         assert_eq!(disabled, serde_json::json!(false));
@@ -6989,8 +6996,6 @@ fn exec_outcome(status: Option<&str>, error: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-/// `codesmith team-teammate` — run a single teammate turn in this process.
-///
 /// What the team-teammate loop does with a sandbox-denied tool. A pane
 /// teammate has no human to ask: a run that does not auto-approve is denied
 /// outright (`None`), and an auto-approving one elevates only on the

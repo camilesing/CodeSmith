@@ -162,9 +162,13 @@ impl ReplHelper {
         if bang > pos || bang > line.len() {
             return None;
         }
-        let typed = &line[bang..pos];
-        let candidates = shell_history_candidates(ctx, typed);
-        (!candidates.is_empty()).then_some((bang, candidates))
+        // History entries are trimmed, so spaces typed after the `!`
+        // (`! git st`) are not part of the lookup; the replacement is
+        // anchored where the command starts and keeps them.
+        let typed_full = &line[bang..pos];
+        let lead = typed_full.len() - typed_full.trim_start().len();
+        let candidates = shell_history_candidates(ctx, &typed_full[lead..]);
+        (!candidates.is_empty()).then_some((bang + lead, candidates))
     }
 
     /// `@path` candidates for the word at the cursor, or `None` when the
@@ -783,6 +787,15 @@ mod tests {
             .expect("history candidate");
         assert_eq!(displays(&pairs), ["git status"]);
         assert_eq!(start, 1, "the replacement is anchored after the `!`");
+        assert_eq!(pairs[0].replacement, "git status ");
+
+        // `! git st`: the space after the `!` is not part of the lookup
+        // (history entries are trimmed), and the replacement keeps it.
+        let (start, pairs) = helper(vec![])
+            .complete("! gi", 4, &ctx)
+            .expect("history candidate");
+        assert_eq!(displays(&pairs), ["git status"]);
+        assert_eq!(start, 2, "anchored after the `! `");
         assert_eq!(pairs[0].replacement, "git status ");
 
         let (_, pairs) = helper(vec![])

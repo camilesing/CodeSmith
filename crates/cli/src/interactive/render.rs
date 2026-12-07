@@ -495,7 +495,8 @@ fn record_always_approved(approved: &mut HashSet<String>, grouping_key: &str) {
 }
 
 /// Whether a call is covered by the session's `[a]` answers or a persisted
-/// grant: **every** part of the key must be approved.
+/// grant: the whole key (`/permissions allow "a && b"` stores a compound as
+/// one key), or **every** part of the key.
 ///
 /// This is the coverage half of [`record_always_approved`] — a compound
 /// command needs all of its families approved, so `[a]` on `cargo build` never
@@ -507,21 +508,25 @@ fn approval_always_granted(
     workspace_key: &str,
     grouping_key: &str,
 ) -> bool {
-    grouping_parts(grouping_key)
-        .into_iter()
-        .all(|part| approved.contains(&part) || grants.is_granted(workspace_key, &part))
+    approved.contains(grouping_key)
+        || grants.is_granted(workspace_key, grouping_key)
+        || grouping_parts(grouping_key)
+            .into_iter()
+            .all(|part| approved.contains(&part) || grants.is_granted(workspace_key, &part))
 }
 
 /// Whether a call is blocked by the session's denials: the exact key (what
-/// the prompt's `[e]` records), the whole grouping key, or **any** of the
-/// call's shell families (what `/permissions deny <command>` records — the
-/// same `shell:<family>` keys `/permissions allow` writes).
+/// the prompt's `[e]` records), the whole grouping key (what
+/// `/permissions deny "a && b"` records), or **any** of the call's shell
+/// families (what `/permissions deny <command>` records — the same
+/// `shell:<family>` keys `/permissions allow` writes).
 ///
 /// The inverse of [`approval_always_granted`]: a grant needs every part
 /// approved, a denial vetoes when any family is denied — so `deny git status`
 /// also refuses a later `git status && cargo build`.
 fn approval_session_denied(denied: &HashSet<String>, exact_key: &str, grouping_key: &str) -> bool {
     denied.contains(exact_key)
+        || denied.contains(grouping_key)
         || grouping_parts(grouping_key)
             .into_iter()
             .any(|family| denied.contains(&family))
@@ -1695,20 +1700,31 @@ async fn persist_session_turn_boundary(state: &mut ReplState) {
     let Some(session) = saved_session_from_state(state) else {
         return;
     };
-    let Ok(manager) = codesmith_session::store::FileSessionStore::default_location() else {
-        return;
-    };
     let saved_id = session.metadata.id.clone();
-    let saver = manager.clone();
-    let saved = tokio::task::spawn_blocking(move || saver.save_session(&session)).await;
-    let saved = saved.unwrap_or_else(|err| Err(std::io::Error::other(err)));
-    if let Err(err) = saved {
-        println!(
-            "{}",
-            format!("warning: could not auto-save session: {err}").yellow()
-        );
-        return;
-    }
+    // The store's directory tree, the stored record's metadata and the
+    // whole-session write all block: one task on the blocking pool. No store
+    // to save to is the silent miss; a failed save is the printed one.
+    let saved: Result<Option<_>, std::io::Error> = tokio::task::spawn_blocking(move || {
+        let Ok(manager) = codesmith_session::store::FileSessionStore::default_location() else {
+            return Ok(None);
+        };
+        let mut session = session;
+        with_stored_metadata(&mut session, &manager);
+        manager.save_session(&session).map(|_| Some(manager))
+    })
+    .await
+    .unwrap_or_else(|err| Err(std::io::Error::other(err)));
+    let manager = match saved {
+        Ok(Some(manager)) => manager,
+        Ok(None) => return,
+        Err(err) => {
+            println!(
+                "{}",
+                format!("warning: could not auto-save session: {err}").yellow()
+            );
+            return;
+        }
+    };
     // Adopt the id so subsequent turns update the same session file
     // instead of minting a new one per turn.
     state.current_session_id = Some(saved_id);
@@ -1743,15 +1759,24 @@ async fn save_crash_recovery_checkpoint(state: &ReplState) {
     let Some(session) = saved_session_from_state(state) else {
         return;
     };
-    let Ok(manager) = codesmith_session::store::FileSessionStore::default_location() else {
-        return;
-    };
-    // Another whole-session write with an fsync: off the runtime.
-    let _ = tokio::task::spawn_blocking(move || manager.save_checkpoint(&session)).await;
+    // The store's directory tree, the stored record's metadata and the
+    // whole-session write (temp + fsync + rename) all block: one task on
+    // the blocking pool.
+    let _ = tokio::task::spawn_blocking(move || {
+        let Ok(manager) = codesmith_session::store::FileSessionStore::default_location() else {
+            return;
+        };
+        let mut session = session;
+        with_stored_metadata(&mut session, &manager);
+        let _ = manager.save_checkpoint(&session);
+    })
+    .await;
 }
 
 /// Build the persistable session record from REPL state, or `None` when
-/// there is nothing worth persisting yet.
+/// there is nothing worth persisting yet. Pure — nothing here touches a
+/// file; what only the stored record knows is merged in by
+/// [`with_stored_metadata`], off the runtime.
 fn saved_session_from_state(state: &ReplState) -> Option<codesmith_session::store::SavedSession> {
     use codesmith_session::store::create_saved_session_with_id_and_mode;
 
@@ -1771,25 +1796,6 @@ fn saved_session_from_state(state: &ReplState) -> Option<codesmith_session::stor
         state.system_prompt.as_ref(),
         Some(state.mode.label()),
     );
-    // Keep what only the stored record knows. The constructor derives the
-    // title from the first user message and stamps "now": saved under the
-    // existing id after every turn, that overwrote a `/rename` title, the
-    // creation time, a branch's lineage and the cost high-water marks (the
-    // `/rename` and `/branch` paths load, then update, for the same reason).
-    if let Some(session_id) = state.current_session_id.as_deref()
-        && let Ok(manager) = codesmith_session::store::FileSessionStore::default_location()
-        && let Ok(stored) = manager.load_session(session_id)
-    {
-        let metadata = &mut session.metadata;
-        metadata.title = stored.metadata.title;
-        metadata.created_at = stored.metadata.created_at;
-        metadata.parent_session_id = stored.metadata.parent_session_id;
-        metadata.forked_from_message_count = stored.metadata.forked_from_message_count;
-        metadata.cost.displayed_cost_high_water_usd =
-            stored.metadata.cost.displayed_cost_high_water_usd;
-        metadata.cost.displayed_cost_high_water_cny =
-            stored.metadata.cost.displayed_cost_high_water_cny;
-    }
     session.metadata.cost.session_cost_usd = state.session.session_cost;
     session.metadata.cost.session_cost_cny = state.session.session_cost_cny;
     session.metadata.cost.subagent_cost_usd = state.session.subagent_cost;
@@ -1808,6 +1814,30 @@ fn saved_session_from_state(state: &ReplState) -> Option<codesmith_session::stor
     // (store path + hash) and which were refused, per message.
     session.context_references = state.context_references.clone();
     Some(session)
+}
+
+/// Keep what only the stored record knows. The constructor derives the
+/// title from the first user message and stamps "now": saved under the
+/// existing id after every turn, that overwrote a `/rename` title, the
+/// creation time, a branch's lineage and the cost high-water marks (the
+/// `/rename` and `/branch` paths load, then update, for the same reason).
+/// Reads the stored record — a record that was never saved has none.
+fn with_stored_metadata(
+    session: &mut codesmith_session::store::SavedSession,
+    manager: &codesmith_session::store::FileSessionStore,
+) {
+    let Ok(stored) = manager.load_session(&session.metadata.id) else {
+        return;
+    };
+    let metadata = &mut session.metadata;
+    metadata.title = stored.metadata.title;
+    metadata.created_at = stored.metadata.created_at;
+    metadata.parent_session_id = stored.metadata.parent_session_id;
+    metadata.forked_from_message_count = stored.metadata.forked_from_message_count;
+    metadata.cost.displayed_cost_high_water_usd =
+        stored.metadata.cost.displayed_cost_high_water_usd;
+    metadata.cost.displayed_cost_high_water_cny =
+        stored.metadata.cost.displayed_cost_high_water_cny;
 }
 
 /// Fire the observer `turn_end` hook (every outcome) and `on_error` (failed
@@ -2586,7 +2616,10 @@ mod tests {
                 Some("sess-parent")
             );
             assert_eq!(saved.metadata.forked_from_message_count, Some(3));
-            assert_eq!(stored.metadata.cost.displayed_cost_high_water_usd, 2.5);
+            assert_eq!(
+                saved.metadata.cost.displayed_cost_high_water_usd, 2.5,
+                "the cost high-water mark survives"
+            );
         })
         .await;
     }
@@ -3586,6 +3619,32 @@ mod tests {
             approval_always_granted(&HashSet::new(), &grants, "/w", &chain),
             "two persisted single-command grants cover the chain"
         );
+
+        // `/permissions allow "cargo build && git status"` and a compound
+        // `[sandbox] auto_allow` rule are written as the whole compound key
+        // (`/permissions list` prints it as the key the gate looks up): they
+        // cover that compound, and only that compound.
+        let mut whole = HashSet::new();
+        whole.insert(chain.clone());
+        assert!(
+            approval_always_granted(&whole, &ApprovalGrants::default(), "/w", &chain),
+            "a rule written for the whole compound covers it"
+        );
+        let mut grants = ApprovalGrants::default();
+        grants.grant("/w", &chain);
+        assert!(
+            approval_always_granted(&HashSet::new(), &grants, "/w", &chain),
+            "a persisted compound grant covers the compound it names"
+        );
+        assert!(
+            !approval_always_granted(
+                &HashSet::new(),
+                &grants,
+                "/w",
+                &key_of("cargo build && git push origin main")
+            ),
+            "and never a compound with another family in it"
+        );
     }
 
     /// `[e]` and `/permissions deny` fill the same denial set through two key
@@ -3635,6 +3694,20 @@ mod tests {
             "shell:exec_shell:deadbeef",
             &grouping_of("cargo build")
         ));
+
+        // `/permissions deny "cargo build && git status"` writes the whole
+        // compound key: the identical compound is refused again, matched as
+        // the whole key (neither family is denied on its own).
+        let mut denied = HashSet::new();
+        denied.insert(grouping_of("cargo build && git status"));
+        assert!(
+            approval_session_denied(
+                &denied,
+                "shell:exec_shell:deadbeef",
+                &grouping_of("cargo build && git status")
+            ),
+            "a denial of the compound vetoes the compound: {denied:?}"
+        );
     }
 
     /// The two plan tools are the only results that move this session's mode, and
