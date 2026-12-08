@@ -119,6 +119,13 @@ pub enum Op {
         workspace: PathBuf,
     },
 
+    /// The transcript just synced was loaded from disk (resume, `/load`, a
+    /// thread load): RLM kernels, var_handles, background tasks and the
+    /// read-before-edit record live in the process that wrote it and were
+    /// not reloaded. The next user message's `<turn_meta>` says so once.
+    /// Starts no turn.
+    SessionResumed,
+
     /// Run context compaction immediately (default full mode).
     CompactContext,
 

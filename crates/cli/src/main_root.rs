@@ -6575,6 +6575,10 @@ pub(crate) async fn run_exec_agent(
                 workspace: saved.metadata.workspace,
             })
             .await?;
+        // Resumed from disk: the turn below tells the model that the
+        // transcript's RLM contexts, handles, background work and file reads
+        // are not loaded in this process.
+        engine_handle.send(Op::SessionResumed).await?;
         loaded_session_id = Some(saved_id.clone());
         if output_format == ExecOutputFormat::Text && !json_output {
             eprintln!("resumed session: {saved_id}");

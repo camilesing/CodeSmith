@@ -366,7 +366,11 @@ killed turn recovers to the last completed tool call, losing only the
 in-flight call and the unfinished streamed output; this also covers the
 first turn, before any session file exists yet. Unknown content-block types
 written by a newer CodeSmith build are ignored at load instead of failing
-the whole session.
+the whole session. A resumed transcript describes the process that wrote it:
+RLM contexts, var_handles, background tasks and the read-before-edit record
+live in memory and are not reloaded, so the first turn after a resume
+(`--continue`, `--resume`, `/resume`, `/load`, `exec --resume`) says so in
+its `<turn_meta>`.
 
 Inside the REPL, `/undo` drops the last exchange from the transcript and
 `/retry` drops it and re-sends the same user message. `revert_turn` is a

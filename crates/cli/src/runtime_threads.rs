@@ -3619,7 +3619,11 @@ impl RuntimeThreadManager {
             .system_prompt
             .as_ref()
             .map(|s| SystemPrompt::Text(s.clone()));
-        if !session_messages.is_empty() || sys_prompt.is_some() {
+        // Stored turns were written by another engine (often another
+        // process): their RLM contexts, handles, background work and file
+        // reads are not loaded here, and the next turn tells the model so.
+        let resumed = !session_messages.is_empty();
+        if resumed || sys_prompt.is_some() {
             engine
                 .send(Op::SyncSession {
                     session_id: None,
@@ -3631,6 +3635,12 @@ impl RuntimeThreadManager {
                 })
                 .await
                 .map_err(|e| anyhow!("Failed to sync thread session: {e}"))?;
+            if resumed {
+                engine
+                    .send(Op::SessionResumed)
+                    .await
+                    .map_err(|e| anyhow!("Failed to mark the thread resumed: {e}"))?;
+            }
         }
 
         let mut active = self.active.lock().await;

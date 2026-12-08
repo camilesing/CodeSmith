@@ -77,7 +77,9 @@ prompt carries the `[image]` text placeholder providers round-trip.
 **Saved sessions are shared.** An ACP session is the same
 `~/.codesmith/sessions/<uuid>.json` record the REPL writes. A conversation
 started in the editor continues with `/resume` in the terminal, and the
-other way round. `session/load` adopts the record's model.
+other way round. `session/load` adopts the record's model, and the loaded
+session's first prompt carries a note that its RLM contexts, handles,
+background tasks and earlier file reads were not reloaded.
 
 ## MCP servers
 

@@ -296,16 +296,19 @@ switch from you: while it is open, writes and shell are refused call by call
 immediately, so the same turn goes on to implement.
 
 Agent mode is the default for most contribution work. In the REPL it lets
-CodeSmith read, run checks, and edit files in the workspace without a prompt:
-`edit_file`, `write_file`, `apply_patch` and `fim_edit` run unprompted while
-every path they name is an ordinary file inside the workspace — the active
-worktree included — and you follow each change as an inline diff. The prompt
-stays for everything else: shell commands, sub-agent spawns, a path outside the
-workspace, and the files that decide what later sessions are told or allowed
-(`AGENTS.md`, `CLAUDE.md`, `.claude/`, `.codesmith/`, `skills/`, and `.git/`,
-whose hooks and config run code at your next git command). ACP sessions, the
-runtime API and `codesmith exec` keep asking for every write — a client that
-supervises approvals has to see them.
+CodeSmith edit files in the workspace without a prompt: `edit_file`,
+`write_file`, `apply_patch` and `fim_edit` run unprompted while every path
+they name is an ordinary file inside the workspace — the active worktree
+included — and you follow each change as an inline diff. The prompt stays for
+everything else: shell commands (registered only with `allow_shell = true`, and
+asked for call by call unless `[sandbox] auto_allow_bash_if_sandboxed = true`
+lets a command the sandbox confines run unprompted), the RLM kernel
+(`rlm_open`, `rlm_eval`) and `run_tests`, a path outside the workspace, and
+the files that decide what later sessions are told or allowed (`AGENTS.md`,
+`CLAUDE.md`, `.claude/`, `.codesmith/`, `skills/`, and `.git/`, whose hooks
+and config run code at your next git command). Opening a sub-agent session does
+not ask. ACP sessions, the runtime API and `codesmith exec` keep asking for
+every write — a client that supervises approvals has to see them.
 
 YOLO mode is for trusted workspaces where you intentionally want the model to
 act without stopping for approvals. Do not use it in a repository you do not
@@ -402,7 +405,9 @@ refuses with a reason: type `[r] <feedback>` — or
 just type your sentence — and it refuses that one call and sends your text to the
 running turn, so the model hears what to change instead of guessing why you said
 no. Only the four keys (`y`/`a`/`o`/`e`) answer the question itself. An empty
-line — or a bare `n` — skips the call silently, telling the model nothing.
+line — or a bare `n` — skips the call silently, telling the model nothing. A
+call that is a program (`rlm_eval`'s `code`, `workflow`'s `script`) prints the
+whole program before the question — the one-line header names only the context.
 
 `[a]` remembers one **grouping key**, and the prompt spells out what that key
 covers: `this command family` for shell commands (`git status` covers
@@ -412,9 +417,9 @@ its families was approved), `this exact call` for a command the safety analyzer
 calls dangerous (`… | sh`, a multi-line script), `patches to the same paths` for a
 patch, `requests to the same host` for a fetch, and `every <tool> call` for a tool
 with no such family — one `write_file` answer covers its later calls, and one
-`agent_open` answer covers every spawn for the rest of the run. So `[a]` on one
-tool never silences a different tool's prompt; answer it once per tool you are
-happy to stop being asked about. `[e]` is always the exact call: that one
+`rlm_eval` answer covers every later call, whatever its Python does. So `[a]` on
+one tool never silences a different tool's prompt; answer it once per tool you
+are happy to stop being asked about. `[e]` is always the exact call: that one
 invocation is denied and nothing else. `[a]` and `[e]` last until the process
 exits; `/permissions allow <command prefix>` is the form written to
 `~/.codesmith/approvals.toml` that survives a restart. A workspace write that

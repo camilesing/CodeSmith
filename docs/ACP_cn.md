@@ -67,7 +67,9 @@ provider 能往返的 `[image]` 文本占位符。
 
 **会话记录共享。** ACP 会话就是 REPL 写的同一份
 `~/.codesmith/sessions/<uuid>.json`。编辑器里开始的对话可以在终端用
-`/resume` 继续，反之亦然。`session/load` 会采用记录里的模型。
+`/resume` 继续，反之亦然。`session/load` 会采用记录里的模型，加载会话后的
+第一个 prompt 会带一条说明：此前的 RLM 上下文、var_handle、后台任务和
+文件读取都没有被重新加载。
 
 ## MCP 服务器
 

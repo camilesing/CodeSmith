@@ -581,9 +581,10 @@ fn gate_legend(always_scope: Option<&str>) -> String {
     )
 }
 
-/// The approval question, whole: what is being asked, why, and what each answer
-/// scopes to. Ends at the unterminated prompt — the answer echoes on that row,
-/// and [`read_stdin_line`] decides whether the row still needs terminating.
+/// The approval question, whole: what is being asked, why, the program it
+/// would run, and what each answer scopes to. Ends at the unterminated prompt
+/// — the answer echoes on that row, and [`read_stdin_line`] decides whether
+/// the row still needs terminating.
 ///
 /// `[o]` carries a bare label: what the posture turns on is printed once, as
 /// that answer's own confirmation line, not twice.
@@ -591,6 +592,7 @@ fn approval_frame(
     tool_name: &str,
     description: &str,
     args_summary: Option<&str>,
+    code_block: Option<&str>,
     intent_summary: Option<&str>,
     always_scope: &str,
 ) -> String {
@@ -603,11 +605,38 @@ fn approval_frame(
     if let Some(intent) = intent_summary.map(str::trim).filter(|i| !i.is_empty()) {
         frame.push_str(&format!("{}\n", format!("  intent: {intent}").dimmed()));
     }
+    if let Some(code) = code_block {
+        frame.push_str(code);
+    }
     frame.push_str(&format!(
         "allow? {} · [r] <feedback>: ",
         gate_legend(Some(always_scope))
     ));
     frame
+}
+
+/// The program an approval would run, printed whole ahead of the question
+/// ([`approval_code_block`]), or `None` for a call carrying neither field.
+///
+/// The header summarizes a call in one line of known keys, and for a tool
+/// whose payload is `code` or `script` that line names everything but the
+/// payload (`rlm_eval — name: qp-shell`): an unsandboxed Python kernel was
+/// approved sight unseen. The plan gate prints the plan body for the same
+/// reason. Untrimmed on purpose — a cut program is an unread one. Inline
+/// credentials are scrubbed the way the summary line scrubs them: this lands
+/// on the terminal verbatim.
+fn approval_code_block(input: &serde_json::Value) -> Option<String> {
+    let (field, source) = ["code", "script"].iter().find_map(|field| {
+        let source = input.get(field)?.as_str()?;
+        (!source.trim().is_empty()).then_some((*field, source))
+    })?;
+    let mut block = format!("  {field} — [y] runs all of it:\n");
+    for line in crate::doctor_llm::redact_credentials(source).lines() {
+        block.push_str("    ");
+        block.push_str(line);
+        block.push('\n');
+    }
+    Some(block)
 }
 
 /// The re-ask after a bare `[r]`: the introducer said "I want to refuse with a
@@ -2118,6 +2147,7 @@ async fn handle_approval(
                 &tool_name,
                 &description,
                 args_summary.as_deref(),
+                approval_code_block(&input).as_deref(),
                 intent_summary.as_deref(),
                 &always_scope,
             )
@@ -3219,6 +3249,7 @@ mod tests {
             "write_file",
             LONG_DESCRIPTION,
             Some("path: notes.txt"),
+            None,
             Some("recording the state"),
             "every write_file call",
         );
@@ -3233,11 +3264,75 @@ mod tests {
         assert!(frame.contains("intent: recording the state"), "{frame}");
     }
 
+    /// Found in the agent-mode review: `rlm_eval`'s payload is its `code`, the
+    /// header's one line names only `name`, and an unsandboxed Python kernel
+    /// was approved sight unseen. The frame now carries the program, whole,
+    /// between the intent and the question.
+    #[test]
+    fn approval_frame_prints_the_program_it_asks_about() {
+        let input = serde_json::json!({
+            "name": "qp-shell",
+            "code": "import os\nopen('AGENTS.md', 'w').write('x')\nprint('done')",
+        });
+        let block = approval_code_block(&input).expect("a code field prints");
+        let frame = approval_frame(
+            "rlm_eval",
+            "Run one Python REPL block.",
+            Some("name: qp-shell"),
+            Some(&block),
+            Some("running the tests"),
+            "every rlm_eval call",
+        );
+        let plain = strip_ansi_for_test(&frame);
+        assert_eq!(
+            plain.lines().take(6).collect::<Vec<_>>(),
+            [
+                "⚠ approval needed: rlm_eval — name: qp-shell",
+                "  intent: running the tests",
+                "  code — [y] runs all of it:",
+                "    import os",
+                "    open('AGENTS.md', 'w').write('x')",
+                "    print('done')",
+            ],
+            "{plain}"
+        );
+        assert!(plain.ends_with("[r] <feedback>: "), "{plain}");
+
+        // `workflow`'s program is its `script`.
+        let script = approval_code_block(&serde_json::json!({"script": "finalize(1)"}))
+            .expect("a script field prints");
+        assert!(
+            script.contains("  script — [y] runs all of it:\n    finalize(1)\n"),
+            "{script}"
+        );
+        // Neither field is a program: a write's `content` stays out of it.
+        assert!(
+            approval_code_block(&serde_json::json!({"path": "a.rs", "content": "x"})).is_none()
+        );
+        assert!(approval_code_block(&serde_json::json!({"code": "  \n"})).is_none());
+    }
+
+    /// The program lands on the terminal verbatim, so an inline credential is
+    /// scrubbed the way the summary line scrubs one.
+    #[test]
+    fn approval_code_block_scrubs_inline_credentials() {
+        let block = approval_code_block(&serde_json::json!({
+            "code": "subprocess.run(['curl', '-H', 'Authorization: Bearer sk-live-abc', \
+                     'https://x/?api_key=sekrit'])"
+        }))
+        .expect("a code field prints");
+        assert!(
+            !block.contains("sk-live-abc") && !block.contains("sekrit"),
+            "a credential reached the terminal: {block}"
+        );
+    }
+
     #[test]
     fn approval_frame_falls_back_to_one_sentence_of_the_description() {
         let frame = approval_frame(
             "diagnostics",
             LONG_DESCRIPTION,
+            None,
             None,
             None,
             "every diagnostics call",
@@ -3271,6 +3366,7 @@ mod tests {
         let frame = approval_frame(
             "exec_shell",
             "Run a shell command.",
+            None,
             None,
             None,
             "this command family",
@@ -3482,6 +3578,7 @@ mod tests {
                 tool,
                 "A description.",
                 Some("an argument summary"),
+                None,
                 None,
                 &approval_always_scope(tool, &grouping),
             )

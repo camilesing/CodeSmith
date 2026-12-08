@@ -1575,6 +1575,13 @@ where
             })
             .await
             .context("sync the resumed session into the engine")?;
+        // Loaded from disk: the next prompt's `<turn_meta>` tells the model
+        // that the transcript's RLM contexts, handles, background work and
+        // file reads are not loaded in this process.
+        engine
+            .send(Op::SessionResumed)
+            .await
+            .context("mark the session resumed")?;
     }
     let pump = tokio::spawn(pump_events(
         engine.clone(),

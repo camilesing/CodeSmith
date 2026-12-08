@@ -303,6 +303,11 @@ pub struct Engine {
     /// another turn (queued behind a synthesized one) is already running.
     /// Surfaced through `EngineHandle::turn_in_flight`.
     pub(crate) turn_in_flight: Arc<AtomicBool>,
+    /// Set by `Op::SessionResumed` and spent on the next user message: its
+    /// `<turn_meta>` carries [`turn_meta::RESUMED_SESSION_NOTICE`] once, so
+    /// the model does not reuse an RLM context or a handle the transcript
+    /// shows as live. Read and cleared in [`Self::handle_send_message`].
+    pub(crate) resume_notice_pending: bool,
     /// Diagnostics collected by [`Engine::run_post_edit_lsp_hook`] (engine-
     /// level tests only: a turn's live flush is the executor's `LspProbe`).
     /// Drained by `flush_pending_lsp_diagnostics` into one synthetic user
@@ -1033,6 +1038,9 @@ impl Engine {
                         .send(Event::status("Session context synced".to_string()))
                         .await;
                 }
+                Op::SessionResumed => {
+                    self.resume_notice_pending = true;
+                }
                 Op::CompactContext => {
                     self.handle_manual_compaction(crate::ops::CompactMode::Full)
                         .await;
@@ -1672,6 +1680,9 @@ impl Engine {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .prompt_paths();
+        // Spent here, ahead of the borrow the builder below takes: the
+        // notice rides this one message and no later one.
+        let resumed = std::mem::take(&mut self.resume_notice_pending);
         let mut user_msg = self
             .user_text_message_with_turn_metadata_offloaded(
                 content,
@@ -1681,6 +1692,9 @@ impl Engine {
                 reasoning_effort_auto,
             )
             .await;
+        if resumed {
+            turn_meta::append_section(&mut user_msg.content[0], turn_meta::RESUMED_SESSION_NOTICE);
+        }
         append_image_blocks(&mut user_msg, &image_paths);
         // TODO-50: remember the attachments outside the transcript so the
         // post-compaction re-inject hook can re-send them once compaction
@@ -4169,6 +4183,7 @@ impl Engine {
             synthesizing: false,
             pending_round: None,
             turn_in_flight: Arc::new(AtomicBool::new(false)),
+            resume_notice_pending: false,
             cancel_token,
             lifetime_cancel: CancellationToken::new(),
             shared_cancel_token,

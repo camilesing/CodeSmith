@@ -571,11 +571,10 @@ impl ReplState {
         } else if leaving_coordinator {
             // Restore the config-derived approval posture rather than
             // hardcoding Suggest — a user with `approval_policy = "auto"`
-            // kept losing it on every hop through coordinator mode.
-            // `allow_shell` returns to its opted-out default, matching the
-            // leaving_yolo convention.
+            // kept losing it on every hop through coordinator mode. Shell
+            // returns to its configured opt-in the same way (`leaving_yolo`).
             self.approval_mode = self.configured_approval_mode();
-            self.allow_shell = false;
+            self.allow_shell = self.config.allow_shell();
         }
 
         if entering_yolo {
@@ -583,7 +582,11 @@ impl ReplState {
             self.trust_mode = true;
             self.approval_mode = ApprovalMode::Auto;
         } else if leaving_yolo {
-            self.allow_shell = false;
+            // The startup value again (`yolo || config.allow_shell()`): a
+            // hardcoded `false` dropped the shell tool for the rest of the
+            // process for a user who opted in, and the model — with no shell
+            // left — ran its commands through the unsandboxed `rlm_eval`.
+            self.allow_shell = self.config.allow_shell();
             self.trust_mode = false;
             // The config-derived posture again, as after coordinator mode:
             // hardcoded `Suggest` made a user with `approval_policy = "auto"`
@@ -1130,6 +1133,10 @@ pub async fn resume_session(
             workspace: state.workspace.clone(),
         })
         .await?;
+    // The transcript describes the process that wrote it: its next turn
+    // tells the model that earlier RLM contexts, handles, background work
+    // and file reads are not loaded here.
+    engine.send(Op::SessionResumed).await?;
     println!(
         "resumed session {}",
         codesmith_session::store::truncate_id(&saved_id)

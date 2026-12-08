@@ -1449,6 +1449,45 @@ mod tests {
         }
     }
 
+    /// Under `trust_mode` a path that does not exist yet resolves to the raw
+    /// `cwd.join(raw)`, so `<workspace>/../../elsewhere.rs` passed the
+    /// containment check as if it were inside — a new file outside the
+    /// workspace was written unprompted.
+    ///
+    /// The context takes the tempdir's canonical path because that is what a
+    /// real workspace resolves to: the raw tempdir sits behind a symlink
+    /// (`/var` → `/private/var` on macOS), where an un-canonicalized new path
+    /// reads as outside and keeps its prompt whatever this check decides.
+    #[test]
+    fn trust_mode_keeps_a_path_outside_the_workspace_behind_the_prompt() {
+        let (workspace, mut registry) = workspace_write_registry();
+        let canonical = workspace.path().canonicalize().expect("canonical tempdir");
+        registry.context_mut().workspace = canonical.clone();
+        registry.context_mut().cwd = canonical;
+        registry.context_mut().trust_mode = true;
+        let write = |path: &str| {
+            registry.approval_requirement_for(
+                "write_file",
+                &serde_json::json!({"path": path, "content": "x"}),
+            )
+        };
+        assert_eq!(
+            write("src/new.rs"),
+            Some(ApprovalRequirement::Auto),
+            "an ordinary workspace file still runs unprompted"
+        );
+        assert_eq!(
+            write("../../elsewhere/new.rs"),
+            Some(ApprovalRequirement::Suggest),
+            "`..` must not pass as inside the workspace"
+        );
+        assert_eq!(
+            write("src/../AGENTS.md"),
+            Some(ApprovalRequirement::Suggest),
+            "control plane is still read through the `..`"
+        );
+    }
+
     #[test]
     fn set_context_and_context_mut_replace_effective_context() {
         let mut registry = approval_probe_registry();

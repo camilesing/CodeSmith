@@ -35,6 +35,7 @@ use crate::working_set::WorkingSet;
 /// fields (skill frontmatter, working-set paths) are defused against this
 /// tag so they cannot close the block early.
 const TURN_META_TAG: &str = "turn_meta";
+const TURN_META_CLOSE: &str = "</turn_meta>";
 
 /// Render the matched conditional-skills block for the working set's top
 /// paths. Mirrors the retired `Engine::conditional_skills_block`
@@ -138,7 +139,7 @@ pub(crate) fn turn_metadata_block(
         // / SKILL.md frontmatter content, none of which may close
         // `<turn_meta>` early.
         text: format!(
-            "<turn_meta>\n{}\n</turn_meta>",
+            "<{TURN_META_TAG}>\n{}\n{TURN_META_CLOSE}",
             defuse_closing_tag(&summary, TURN_META_TAG)
         ),
         cache_control: None,
@@ -179,5 +180,35 @@ pub(crate) fn user_text_message_with_turn_metadata(
                 cache_control: None,
             },
         ],
+    }
+}
+
+/// The `<turn_meta>` section the first user message after `Op::SessionResumed`
+/// carries ([`append_section`]).
+///
+/// A saved transcript describes the process that wrote it. RLM kernels,
+/// var_handles, background tasks and the read-before-edit record live in
+/// memory and are not reloaded, and nothing else tells the model: it reused
+/// an RLM context name the transcript showed as live, and read an edit
+/// rejected as unread as a contradiction. Every clause is conditional because
+/// the host decides when the note is sent — an in-process `/load` sends it
+/// too, where earlier kernels may still be open.
+pub(crate) const RESUMED_SESSION_NOTICE: &str = "\
+## Session Resumed
+This session was loaded from a saved transcript. State that lived only in the process that wrote it was not reloaded:
+- RLM contexts it shows as open may be closed: if `rlm_eval` reports an unknown context, call `rlm_open` again.
+- var_handles it returned may not resolve: re-run the call that produced one.
+- Background tasks and sub-agents it shows as running may have ended: check before waiting on them.
+- File reads from earlier turns may not count: if an edit is rejected as not read in this session, call `read_file` on the file first.";
+
+/// Append `section` inside an already-built `<turn_meta>` block — for a fact
+/// only the sender of one message knows, too late for the host-agnostic
+/// [`turn_metadata_block`]. No-op on any other block.
+pub(crate) fn append_section(block: &mut ContentBlock, section: &str) {
+    let ContentBlock::Text { text, .. } = block else {
+        return;
+    };
+    if let Some(body) = text.strip_suffix(TURN_META_CLOSE) {
+        *text = format!("{body}\n{section}\n{TURN_META_CLOSE}");
     }
 }

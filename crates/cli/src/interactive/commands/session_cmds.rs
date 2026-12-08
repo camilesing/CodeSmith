@@ -512,6 +512,9 @@ async fn adopt_loaded_session(
         },
     )
     .await;
+    // Loaded from disk: the next turn tells the model that the transcript's
+    // RLM contexts, handles, background work and file reads are not loaded.
+    send_session_op(state, Op::SessionResumed).await;
     // The loaded session may carry a different model; its compaction trigger
     // is model-derived, so push the adopted threshold/window to the engine.
     super::config_cmds::apply_compaction(state).await;

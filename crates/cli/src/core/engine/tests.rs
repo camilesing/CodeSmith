@@ -6592,6 +6592,83 @@ async fn sync_session_moves_cwd_into_next_turn_meta() {
     );
 }
 
+/// The `<turn_meta>` block of the last user message in the latest snapshot.
+fn last_user_turn_meta(events: &[Event]) -> String {
+    let snapshot = events
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            Event::SessionUpdated { messages, .. } => Some(messages.clone()),
+            _ => None,
+        })
+        .expect("a SessionUpdated snapshot after the turn");
+    snapshot
+        .iter()
+        .rev()
+        .find(|m| m.role == "user")
+        .and_then(|m| {
+            m.content.iter().find_map(|b| match b {
+                ContentBlock::Text { text, .. } if text.contains("<turn_meta>") => {
+                    Some(text.clone())
+                }
+                _ => None,
+            })
+        })
+        .expect("turn_meta block in the last user message")
+}
+
+/// Found in the agent-mode review: a session resumed in a new process shows
+/// RLM contexts, handles and file reads the transcript recorded, none of which
+/// is loaded here — and nothing told the model, which reused a dead context
+/// name and read an edit rejected as unread as a contradiction. The host says
+/// the transcript came from disk; the next user message says so, once.
+#[tokio::test]
+async fn session_resumed_notice_rides_the_next_turn_meta_once() {
+    let _env = HermeticEnv::new();
+    let tmp = tempdir().expect("tempdir");
+
+    let mock = MockLlmClient::new(vec![
+        canned::simple_text_turn("ok"),
+        canned::simple_text_turn("ok"),
+    ]);
+    let config = test_engine_config(tmp.path());
+    let (handle, _mock_arc) = spawn_engine_with_mock(config, mock);
+
+    handle
+        .send(Op::SyncSession {
+            session_id: None,
+            messages: Vec::new(),
+            system_prompt: None,
+            system_prompt_override: false,
+            model: "mock-model".to_string(),
+            workspace: tmp.path().to_path_buf(),
+        })
+        .await
+        .expect("sync op");
+    handle.send(Op::SessionResumed).await.expect("resumed op");
+
+    handle
+        .send(make_send_op("continue"))
+        .await
+        .expect("send op");
+    let first = last_user_turn_meta(&collect_until_turn_complete(&handle).await);
+    assert!(
+        first.contains("## Session Resumed") && first.contains("rlm_open"),
+        "the first message after a resume carries the notice: {first}"
+    );
+    assert!(
+        first.ends_with("</turn_meta>"),
+        "the notice sits inside the block: {first}"
+    );
+
+    handle.send(make_send_op("next")).await.expect("send op");
+    let second = last_user_turn_meta(&collect_until_turn_complete(&handle).await);
+    assert!(
+        !second.contains("Session Resumed"),
+        "the notice rides one message: {second}"
+    );
+}
+
 /// Found through the desktop: a thread resumed after the runtime restarted
 /// ran every later turn without a system prompt. `Op::SyncSession` replaces
 /// the session's prompt — a thread without a custom one syncs `None` — but

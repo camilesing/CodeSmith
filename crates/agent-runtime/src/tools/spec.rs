@@ -597,7 +597,10 @@ impl ToolContext {
     ///
     /// Known limitation: the containment is resolved here and not re-checked
     /// when the tool writes — the same TOCTOU window [`Self::resolve_path`]
-    /// documents for every workspace path.
+    /// documents for every workspace path. Under `trust_mode` a path that
+    /// does not exist yet stays un-canonicalized, so behind a symlinked
+    /// workspace root (`/tmp` on macOS) it reads as outside and keeps its
+    /// prompt.
     #[must_use]
     pub fn is_unprompted_workspace_write(&self, raw: &str) -> bool {
         if !self.unprompted_workspace_writes {
@@ -606,6 +609,10 @@ impl ToolContext {
         let Ok(resolved) = self.resolve_path(raw) else {
             return false;
         };
+        // Under `trust_mode` a path that does not exist yet comes back as the
+        // raw `cwd.join(raw)`, `..` included — and `<workspace>/../x` passes
+        // the component-prefix check below as if it were inside.
+        let resolved = normalize_path(&resolved);
         let workspace = normalize_path(
             &self
                 .workspace

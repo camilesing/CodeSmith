@@ -1777,6 +1777,37 @@ mod tests {
         );
     }
 
+    /// Found in the agent-mode review: leaving Yolo hardcoded `allow_shell =
+    /// false`, so a user who opted in with `allow_shell = true` lost
+    /// `exec_shell` for the rest of the process after one `/yolo` →
+    /// `/mode agent` hop — and the model, with no shell left, ran its
+    /// commands through the unsandboxed `rlm_eval`.
+    #[test]
+    fn leaving_yolo_keeps_the_configured_shell_opt_in() {
+        let config = crate::config::Config {
+            allow_shell: Some(true),
+            ..Default::default()
+        };
+        let mut state = ReplState::new(test_options(), &config);
+        state.set_mode(AppMode::Yolo);
+        assert!(state.allow_shell, "yolo turns shell on");
+        state.set_mode(AppMode::Agent);
+        assert!(
+            state.allow_shell,
+            "the configured opt-in returns with the mode"
+        );
+        // A user who never opted in still gets no shell back.
+        let mut plain = ReplState::new(test_options(), &crate::config::Config::default());
+        plain.set_mode(AppMode::Yolo);
+        plain.set_mode(AppMode::Agent);
+        assert!(!plain.allow_shell);
+        // The coordinator hop restores it the same way.
+        let mut coordinator = ReplState::new(test_options(), &config);
+        coordinator.set_mode(AppMode::Coordinator);
+        coordinator.set_mode(AppMode::Agent);
+        assert!(coordinator.allow_shell);
+    }
+
     /// The op a posture sync sends is the posture `submit` would put on the
     /// next real turn. A Yolo switch turns shell, trust and auto-approve on
     /// together, and the active tool lists ride along.
