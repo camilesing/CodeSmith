@@ -50,6 +50,7 @@ use codesmith_agent_runtime::ops::{Op, TurnPosture};
 use codesmith_agent_runtime::tool_state::goal::{
     GoalSnapshot, SharedGoalState, new_shared_goal_state, new_shared_goal_state_from_host,
 };
+use codesmith_session::store::SavedSession;
 
 mod subagent_journal;
 
@@ -471,6 +472,13 @@ impl RuntimeThreadStore {
 
     pub fn save_thread(&self, thread: &ThreadRecord) -> Result<()> {
         write_json_atomic(&self.thread_path(&thread.id)?, thread)
+    }
+
+    /// Whether a thread record exists. A corrupt record still counts as
+    /// present: an import must not overwrite it (it would fail loud on read
+    /// instead), and a newer-schema record must stay untouched.
+    pub fn thread_exists(&self, thread_id: &str) -> Result<bool> {
+        Ok(self.thread_path(thread_id)?.exists())
     }
 
     pub fn save_turn(&self, turn: &TurnRecord) -> Result<()> {
@@ -1748,6 +1756,12 @@ impl RuntimeThreadManager {
         Ok(thread)
     }
 
+    /// Whether a thread record exists (used by the saved-session importer to
+    /// skip sessions already surfaced as threads).
+    pub fn has_thread(&self, thread_id: &str) -> Result<bool> {
+        self.store.thread_exists(thread_id)
+    }
+
     pub async fn list_threads(
         &self,
         filter: ThreadListFilter,
@@ -2436,17 +2450,109 @@ impl RuntimeThreadManager {
         Ok((forked, original_user_text))
     }
 
+    /// Import one saved REPL session as a runtime thread, idempotently.
+    ///
+    /// The thread id IS the saved session id: the desktop's session list and
+    /// the CLI's saved-session store then name the same conversation, and a
+    /// later start that finds the thread already present leaves it untouched
+    /// (no duplicate rows). The saved file is a one-way snapshot — turns
+    /// added through the runtime API are not written back to it.
+    ///
+    /// `model`/`mode` overrides apply only when the thread is created.
+    pub async fn import_saved_session(
+        &self,
+        session: &SavedSession,
+        model: Option<String>,
+        mode: Option<String>,
+    ) -> Result<ThreadRecord> {
+        let id = session.metadata.id.trim();
+        validated_record_id(id, "session id")?;
+        // A corrupt/newer-schema record still counts as present: fail loud on
+        // read rather than overwrite someone else's thread.
+        if self.store.thread_exists(id)? {
+            return self.get_thread(id).await;
+        }
+        let model = model
+            .filter(|m| !m.trim().is_empty())
+            .or_else(|| {
+                let saved = session.metadata.model.trim();
+                (!saved.is_empty()).then(|| saved.to_string())
+            })
+            .unwrap_or_else(|| self.config.default_model());
+        let mode = mode
+            .filter(|m| !m.trim().is_empty())
+            .or_else(|| {
+                session
+                    .metadata
+                    .mode
+                    .as_ref()
+                    .filter(|m| !m.trim().is_empty())
+                    .cloned()
+            })
+            .unwrap_or_else(|| "agent".to_string());
+        // The REPL stores display labels (`YOLO`, `PLAN`); the runtime and
+        // the desktop's permission projections read lowercase spellings.
+        let mode = mode.trim().to_ascii_lowercase();
+        let thread = ThreadRecord {
+            schema_version: CURRENT_RUNTIME_SCHEMA_VERSION,
+            id: id.to_string(),
+            created_at: session.metadata.created_at,
+            updated_at: session.metadata.updated_at,
+            model,
+            workspace: session.metadata.workspace.clone(),
+            mode: mode.clone(),
+            allow_shell: parse_mode(&mode).shell_allowed(),
+            trust_mode: false,
+            auto_approve: false,
+            latest_turn_id: None,
+            latest_response_bookmark: None,
+            archived: false,
+            system_prompt: session.system_prompt.clone(),
+            task_id: None,
+            title: Some(session.metadata.title.trim().to_string()).filter(|t| !t.is_empty()),
+            coherence_state: CoherenceState::default(),
+            queue: Vec::new(),
+            origin: None,
+            parent_id: None,
+            agent_type: None,
+            spawn_depth: None,
+            subagent_mode: None,
+            subagent_status: None,
+            subagent_descriptor_seq: None,
+        };
+        self.store.save_thread(&thread)?;
+        self.emit_event(
+            &thread.id,
+            None,
+            None,
+            "thread.started",
+            json!({ "thread": thread }),
+        )
+        .await?;
+        self.seed_thread_from_messages(id, &session.messages, session.metadata.updated_at)
+            .await?;
+        // The seed stamps its own clock; the sidebar orders by this field, so
+        // the imported conversation keeps its real recency.
+        self.update_thread_record(id, |thread| {
+            thread.created_at = session.metadata.created_at;
+            thread.updated_at = session.metadata.updated_at;
+        })
+        .await?;
+        self.get_thread(id).await
+    }
+
     /// Seed a thread with messages from a saved session so subsequent turns
-    /// continue with the prior conversation context.
+    /// continue with the prior conversation context. `at` stamps the
+    /// synthesized turns/items (imports keep the saved session's clock).
     pub async fn seed_thread_from_messages(
         &self,
         thread_id: &str,
         messages: &[Message],
+        at: DateTime<Utc>,
     ) -> Result<()> {
         // Checked to exist; updated at the end by field (see
         // `update_thread_record`), never written back from this copy.
         self.get_thread(thread_id).await?;
-        let now = Utc::now();
         let mut last_turn_id = None;
 
         let mut user_buf: Vec<String> = Vec::new();
@@ -2502,8 +2608,8 @@ impl RuntimeThreadManager {
                     detail: Some(user_text),
                     metadata: None,
                     artifact_refs: Vec::new(),
-                    started_at: Some(now),
-                    ended_at: Some(now),
+                    started_at: Some(at),
+                    ended_at: Some(at),
                 })?;
                 item_ids.push(item_id);
             }
@@ -2529,8 +2635,8 @@ impl RuntimeThreadManager {
                     detail: Some(assistant_text),
                     metadata: None,
                     artifact_refs: Vec::new(),
-                    started_at: Some(now),
-                    ended_at: Some(now),
+                    started_at: Some(at),
+                    ended_at: Some(at),
                 })?;
                 item_ids.push(item_id);
             }
@@ -2541,9 +2647,9 @@ impl RuntimeThreadManager {
                 thread_id: thread_id.to_string(),
                 status: RuntimeTurnStatus::Completed,
                 input_summary: summary,
-                created_at: now,
-                started_at: Some(now),
-                ended_at: Some(now),
+                created_at: at,
+                started_at: Some(at),
+                ended_at: Some(at),
                 duration_ms: Some(0),
                 usage: None,
                 error: None,
@@ -2560,7 +2666,7 @@ impl RuntimeThreadManager {
         self.update_thread_record(thread_id, |thread| {
             if let Some(turn_id) = last_turn_id {
                 thread.latest_turn_id = Some(turn_id);
-                thread.updated_at = now;
+                thread.updated_at = at;
             }
         })
         .await?;
@@ -5667,6 +5773,68 @@ pub(crate) mod tests {
             PathBuf::from("."),
             test_manager_config(data_dir),
         )
+    }
+
+    /// A saved REPL session becomes one runtime thread whose id IS the
+    /// session id, carrying the session's title/workspace/model/clock. A
+    /// second import (the next server start) must neither duplicate the
+    /// turns nor overwrite state the UI changed in the meantime.
+    #[tokio::test]
+    async fn import_saved_session_is_one_thread_and_idempotent() -> Result<()> {
+        let manager = test_manager(test_runtime_dir())?;
+        let text = |role: &str, body: &str| Message {
+            role: role.to_string(),
+            content: vec![ContentBlock::Text {
+                text: body.to_string(),
+                cache_control: None,
+            }],
+        };
+        let messages = vec![
+            text("user", "first question"),
+            text("assistant", "first answer"),
+            text("user", "second question"),
+            text("assistant", "second answer"),
+        ];
+        let mut session = codesmith_session::store::create_saved_session_with_id_and_mode(
+            "sess_import_1".to_string(),
+            &messages,
+            "claude-sonnet-4-5",
+            std::path::Path::new("/tmp/legacy-workspace"),
+            42,
+            None,
+            Some("PLAN"),
+        );
+        session.metadata.title = "Legacy chat".to_string();
+        session.metadata.created_at = Utc::now() - chrono::Duration::hours(2);
+        session.metadata.updated_at = Utc::now() - chrono::Duration::hours(1);
+
+        let thread = manager.import_saved_session(&session, None, None).await?;
+        assert_eq!(thread.id, "sess_import_1");
+        assert_eq!(thread.title.as_deref(), Some("Legacy chat"));
+        assert_eq!(thread.workspace, PathBuf::from("/tmp/legacy-workspace"));
+        assert_eq!(thread.model, "claude-sonnet-4-5");
+        assert_eq!(thread.mode, "plan");
+        assert_eq!(thread.created_at, session.metadata.created_at);
+        assert_eq!(thread.updated_at, session.metadata.updated_at);
+
+        let detail = manager.get_thread_detail("sess_import_1").await?;
+        assert_eq!(detail.turns.len(), 2, "user/assistant pairs become turns");
+        assert_eq!(detail.items.len(), 4);
+        assert!(detail.thread.latest_turn_id.is_some());
+
+        // The next start finds the thread and leaves it alone, including a
+        // UI-side rename that the saved file knows nothing about.
+        manager
+            .update_thread_record("sess_import_1", |thread| {
+                thread.title = Some("Renamed in UI".to_string())
+            })
+            .await?;
+        let again = manager.import_saved_session(&session, None, None).await?;
+        assert_eq!(again.title.as_deref(), Some("Renamed in UI"));
+        let detail = manager.get_thread_detail("sess_import_1").await?;
+        assert_eq!(detail.turns.len(), 2);
+        assert_eq!(detail.items.len(), 4);
+        Ok(())
     }
 
     fn sample_thread(thread_id: &str) -> ThreadRecord {

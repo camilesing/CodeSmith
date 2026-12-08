@@ -37,6 +37,21 @@ Tauri App (desktop/)
 - Unimplemented endpoints answer `gateway/method-unavailable` (the client
   renders an error state; it never pretends success).
 
+### Session history
+
+The backend imports every saved REPL/ACP session (`~/.codesmith/sessions/*.json`)
+that has no runtime thread yet when the server starts. The thread id IS the
+saved session id, so the sidebar lists conversations started in the terminal
+alongside UI-created ones (a directory with no Workspace registration shows
+under Ungrouped), and a later start skips sessions that are already imported.
+The thread list waits for this pass (only the first start pays for it, and
+`/health` stays immediately available). The import replays text messages only:
+tool calls and reasoning blocks in the saved file are not shown as runtime
+items. It is also a one-way snapshot: turns added in the UI are not written
+back to the saved session, so a later `codesmith --resume` of that file
+continues from its pre-import state. `POST /v1/sessions/{id}/resume-thread` is
+the same idempotent import and keeps the session's own workspace.
+
 ## Vendor pipeline and rebranding
 
 `desktop/scripts/vendor_client.py` copies the built client closure from a

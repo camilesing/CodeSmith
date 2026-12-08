@@ -35,6 +35,19 @@ Tauri App (desktop/)
 - 未实现的端点按 `gateway/method-unavailable` 语义返回错误态
   （客户端渲染错误态，不假装成功）。
 
+### 会话历史
+
+后端在服务启动时，会把尚无运行时线程的已保存 REPL/ACP 会话
+（`~/.codesmith/sessions/*.json`）逐个导入。线程 id 就是保存的会话 id，
+因此侧栏会把终端里开始的对话与 UI 创建的对话并列展示（未注册为
+Workspace 的目录归入「未分组」）；下次启动会跳过已导入的会话。线程列表
+会等待这一轮导入（只有首次启动有开销，`/health` 始终立即可用）。导入只
+回放文本消息：保存文件中的工具调用与思考块不会显示为运行时条目。导入
+同时是单向快照：在 UI 中追加的轮次不会写回保存的会话文件，之后用
+`codesmith --resume` 打开该文件时仍从导入前的状态继续。
+`POST /v1/sessions/{id}/resume-thread` 就是同一个幂等导入，并保留会话
+自己的工作目录。
+
 ## vendor 管线与去品牌
 
 `desktop/scripts/vendor_client.py` 从本地上游 checkout（经 `--upstream` 或

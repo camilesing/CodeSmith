@@ -64,6 +64,12 @@ pub struct RuntimeApiState {
     sessions: std::sync::Arc<codesmith_session::store::FileSessionStore>,
     mcp_config_path: PathBuf,
     automations: SharedAutomationManager,
+    /// Flips true once the startup saved-session import finished. The thread
+    /// list handlers wait on it, so the desktop's first list contains the
+    /// imported history while `/health` stays immediately available (the
+    /// import writes one turn/item file per message and can exceed the
+    /// desktop's 10s readiness window).
+    saved_sessions_ready: tokio::sync::watch::Receiver<bool>,
     runtime_token: Option<String>,
     skill_state: Arc<Mutex<SkillStateStore>>,
     auth_required: bool,
@@ -470,6 +476,22 @@ pub async fn run_http_server(
             },
         )?,
     );
+    // The desktop client lists runtime threads; REPL/ACP conversations live
+    // in the saved-session store. Import them in the background so `/health`
+    // answers inside the desktop's readiness window (the first import writes
+    // one file per synthesized turn/item and can take seconds); the thread
+    // list handlers wait for the pass to finish.
+    let (saved_sessions_ready_tx, saved_sessions_ready_rx) = tokio::sync::watch::channel(false);
+    {
+        let import_threads = runtime_threads.clone();
+        let import_sessions = sessions.clone();
+        tokio::spawn(async move {
+            import_saved_sessions(import_threads.as_ref(), &import_sessions).await;
+            // A closed receiver means nobody will wait any more; the failed
+            // send is not an error.
+            let _ = saved_sessions_ready_tx.send(true);
+        });
+    }
     let state = RuntimeApiState {
         config: config.clone(),
         workspace,
@@ -479,6 +501,7 @@ pub async fn run_http_server(
         sessions,
         mcp_config_path: config.mcp_config_path(),
         automations,
+        saved_sessions_ready: saved_sessions_ready_rx,
         runtime_token: runtime_token.clone(),
         skill_state: Arc::new(Mutex::new(skill_state)),
         auth_required: auth_enabled,
@@ -540,6 +563,65 @@ pub async fn run_http_server(
     scheduler_cancel.cancel();
     scheduler_handle.abort();
     serve_result
+}
+
+/// Import every saved REPL/ACP session that has no runtime thread yet.
+///
+/// The desktop sidebar reads only `/v1/threads`; without this pass a
+/// conversation started in the terminal never appears there. Best-effort:
+/// one unreadable/corrupt file logs and the rest still import, so a single
+/// bad session cannot stop the server from starting.
+async fn import_saved_sessions(
+    runtime_threads: &RuntimeThreadManager,
+    sessions: &std::sync::Arc<codesmith_session::store::FileSessionStore>,
+) {
+    use codesmith_session::store::SessionStore;
+    // The trait object carries the store path opened at startup (metadata
+    // only for the skip check below; full load only for new sessions).
+    let store: std::sync::Arc<dyn SessionStore> = sessions.clone();
+    let metadata = match store.list().await {
+        Ok(metadata) => metadata,
+        Err(err) => {
+            tracing::warn!("runtime API: saved-session import skipped: {err:#}");
+            return;
+        }
+    };
+    let mut imported = 0usize;
+    for meta in metadata {
+        match runtime_threads.has_thread(&meta.id) {
+            Ok(true) => continue,
+            Ok(false) => {}
+            Err(err) => {
+                tracing::warn!(session = %meta.id, "runtime API: saved-session import: {err:#}");
+                continue;
+            }
+        }
+        let session = match store.load(&meta.id).await {
+            Ok(session) => session,
+            Err(err) => {
+                tracing::warn!(
+                    session = %meta.id,
+                    "runtime API: saved-session import: cannot load: {err:#}"
+                );
+                continue;
+            }
+        };
+        match runtime_threads
+            .import_saved_session(&session, None, None)
+            .await
+        {
+            Ok(_) => imported += 1,
+            Err(err) => {
+                tracing::warn!(
+                    session = %meta.id,
+                    "runtime API: saved-session import failed: {err:#}"
+                );
+            }
+        }
+    }
+    if imported > 0 {
+        tracing::info!("runtime API: imported {imported} saved session(s) as runtime threads");
+    }
 }
 
 /// `host:port` concatenation cannot express a bare IPv6 literal (`::1:8787`
@@ -916,37 +998,16 @@ async fn resume_session_thread(
         .await
         .map_err(|e| map_session_store_err(&id, &e, "read"))?;
 
-    let model = req.model.unwrap_or_else(|| session.metadata.model.clone());
-    let mode = req.mode.unwrap_or_else(|| {
-        session
-            .metadata
-            .mode
-            .clone()
-            .unwrap_or_else(|| "agent".to_string())
-    });
-
+    // Idempotent: the thread id is the saved session id, so a second call
+    // (or a session already imported at server start) returns the same
+    // thread instead of duplicating the conversation.
     let thread = state
         .runtime_threads
-        .create_thread(CreateThreadRequest {
-            model: Some(model),
-            workspace: Some(state.workspace.clone()),
-            mode: Some(mode),
-            allow_shell: None,
-            trust_mode: None,
-            auto_approve: None,
-            archived: false,
-            system_prompt: session.system_prompt.clone(),
-            task_id: None,
-        })
+        .import_saved_session(&session, req.model, req.mode)
         .await
-        .map_err(|e| ApiError::internal(format!("Failed to create thread: {e}")))?;
+        .map_err(|e| ApiError::internal(format!("Failed to resume session: {e}")))?;
 
     let msg_count = session.messages.len();
-    state
-        .runtime_threads
-        .seed_thread_from_messages(&thread.id, &session.messages)
-        .await
-        .map_err(|e| ApiError::internal(format!("Failed to seed thread history: {e}")))?;
 
     let summary = format!(
         "Resumed session '{}' ({} messages) into thread {}",
@@ -1117,10 +1178,21 @@ async fn create_thread(
     Ok((StatusCode::CREATED, Json(thread)))
 }
 
+/// Wait for the startup saved-session import before reading the thread list.
+/// A dropped sender (the task panicked or the process is shutting down)
+/// stops the wait instead of hanging the request.
+async fn wait_for_saved_sessions(state: &RuntimeApiState) {
+    let mut ready = state.saved_sessions_ready.clone();
+    if !*ready.borrow() {
+        let _ = ready.wait_for(|ready| *ready).await;
+    }
+}
+
 async fn list_threads(
     State(state): State<RuntimeApiState>,
     Query(query): Query<ThreadsQuery>,
 ) -> Result<Json<Vec<ThreadRecord>>, ApiError> {
+    wait_for_saved_sessions(&state).await;
     let filter = resolve_thread_filter(query.include_archived, query.archived_only);
     let threads = state
         .runtime_threads
@@ -1134,6 +1206,7 @@ async fn list_threads_summary(
     State(state): State<RuntimeApiState>,
     Query(query): Query<ThreadSummaryQuery>,
 ) -> Result<Json<Vec<ThreadSummary>>, ApiError> {
+    wait_for_saved_sessions(&state).await;
     let limit = query.limit.unwrap_or(50).clamp(1, 500);
     let search = query.search.as_deref().map(str::to_ascii_lowercase);
     let filter = resolve_thread_filter(query.include_archived, query.archived_only);
@@ -3100,6 +3173,9 @@ mod tests {
             )?),
             mcp_config_path: root.join("mcp.json"),
             automations,
+            // Test harnesses do not run the startup import; the already-true
+            // channel keeps the list handlers from waiting.
+            saved_sessions_ready: tokio::sync::watch::channel(true).1,
             runtime_token,
             skill_state: Arc::new(Mutex::new(
                 SkillStateStore::load_from(root.join("skills_state.toml")).unwrap_or_default(),
@@ -4747,6 +4823,9 @@ mod tests {
         let thread_id = resumed["thread_id"]
             .as_str()
             .context("missing resumed thread id")?;
+        // The thread id IS the saved session id, so the desktop row and the
+        // CLI's session store address the same conversation.
+        assert_eq!(thread_id, "sess_test_resume");
         let detail: serde_json::Value = client
             .get(format!("http://{addr}/v1/threads/{thread_id}"))
             .send()
@@ -4757,10 +4836,95 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(detail["thread"]["id"], thread_id);
+        assert_eq!(detail["thread"]["workspace"], "/tmp/test");
+        assert_eq!(detail["thread"]["title"], "Test resume session");
+        assert_eq!(detail["turns"].as_array().map_or(0, Vec::len), 1);
+        assert_eq!(detail["items"].as_array().map_or(0, Vec::len), 2);
+
+        // A retry is idempotent: same thread, same turns — the desktop can
+        // re-open a row without growing a duplicate conversation.
+        let retry = client
+            .post(format!(
+                "http://{addr}/v1/sessions/sess_test_resume/resume-thread"
+            ))
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(retry.status(), StatusCode::CREATED);
+        let retry: serde_json::Value = retry.json().await.unwrap();
+        assert_eq!(retry["thread_id"], thread_id);
+        let detail: serde_json::Value = client
+            .get(format!("http://{addr}/v1/threads/{thread_id}"))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()?
+            .json()
+            .await
+            .unwrap();
         assert_eq!(detail["turns"].as_array().map_or(0, Vec::len), 1);
         assert_eq!(detail["items"].as_array().map_or(0, Vec::len), 2);
 
         handle.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn startup_import_surfaces_saved_sessions_idempotently() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("deepseek-session-import-{}", Uuid::new_v4()));
+        let sessions_dir = root.join("sessions");
+        fs::create_dir_all(&sessions_dir)?;
+        let store = codesmith_session::store::FileSessionStore::new(sessions_dir.clone())?;
+        let messages = vec![
+            crate::models::Message {
+                role: "user".to_string(),
+                content: vec![crate::models::ContentBlock::Text {
+                    text: "hello".to_string(),
+                    cache_control: None,
+                }],
+            },
+            crate::models::Message {
+                role: "assistant".to_string(),
+                content: vec![crate::models::ContentBlock::Text {
+                    text: "hi".to_string(),
+                    cache_control: None,
+                }],
+            },
+        ];
+        let mut session = codesmith_session::store::create_saved_session_with_id_and_mode(
+            "sess_startup".to_string(),
+            &messages,
+            "deepseek-v4-pro",
+            sessions_dir.as_path(),
+            10,
+            None,
+            Some("agent"),
+        );
+        // A session created in another directory keeps its own workspace.
+        session.metadata.workspace = PathBuf::from("/tmp/legacy-startup");
+        store.save_session(&session)?;
+
+        let runtime_threads = RuntimeThreadManager::open(
+            Config::default(),
+            PathBuf::from("."),
+            isolated_manager_config(&root),
+        )?;
+        let sessions = Arc::new(store);
+        import_saved_sessions(&runtime_threads, &sessions).await;
+        assert!(runtime_threads.has_thread("sess_startup")?);
+        let detail = runtime_threads.get_thread_detail("sess_startup").await?;
+        assert_eq!(detail.turns.len(), 1);
+        assert_eq!(
+            detail.thread.workspace,
+            PathBuf::from("/tmp/legacy-startup")
+        );
+
+        // The next server start skips the existing thread: one conversation,
+        // not a duplicate per launch.
+        import_saved_sessions(&runtime_threads, &sessions).await;
+        let detail = runtime_threads.get_thread_detail("sess_startup").await?;
+        assert_eq!(detail.turns.len(), 1);
         Ok(())
     }
 
@@ -6003,6 +6167,7 @@ mod tests {
             )?),
             mcp_config_path: root.join("mcp.json"),
             automations,
+            saved_sessions_ready: tokio::sync::watch::channel(true).1,
             runtime_token: None,
             skill_state: Arc::new(Mutex::new(
                 SkillStateStore::load_from(root.join("skills_state.toml")).unwrap_or_default(),

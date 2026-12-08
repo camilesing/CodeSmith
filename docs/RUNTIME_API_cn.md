@@ -186,6 +186,13 @@ URL。传入 `--host 127.0.0.1` 可将移动页限制为仅环回访问。如果
 - `DELETE /v1/sessions/{id}`
 - `POST /v1/sessions/{id}/resume-thread`
 
+服务启动时，每个尚无运行时线程的已保存会话都会导入为一个线程（线程 id
+即会话 id）；线程列表会等待这一轮导入，而 `/health` 始终立即应答。
+`resume-thread` 就是同一个导入，且幂等——已有线程时返回原线程而不是新建
+重复会话，并保留会话自己的工作目录。导入只回放文本消息（不含工具调用或
+思考条目），且是单向快照：经 `/v1/threads/{id}/turns` 追加的轮次不会写回
+已保存的会话文件。
+
 **线程**（持久运行时数据模型）
 - `GET /v1/threads?limit=50&include_archived=false&archived_only=false`
 - `GET /v1/threads/summary?limit=50&search=<optional>&include_archived=false&archived_only=false`
