@@ -637,8 +637,6 @@ pub struct SandboxToml {
     #[serde(default)]
     pub excluded_commands: Option<Vec<String>>,
     #[serde(default)]
-    pub auto_allow_bash_if_sandboxed: Option<bool>,
-    #[serde(default)]
     pub prefer_bwrap: Option<bool>,
     /// Container-family backend controls (docker / gvisor / firecracker).
     #[serde(default)]

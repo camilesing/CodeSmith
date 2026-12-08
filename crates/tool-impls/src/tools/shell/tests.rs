@@ -191,7 +191,6 @@ fn network_restricted_context(tmp: &std::path::Path) -> ToolContext {
         .with_sandbox_runtime(SandboxRuntimeConfig {
             enabled: true,
             fail_if_unavailable: false,
-            auto_allow_bash_if_sandboxed: true,
             ..SandboxRuntimeConfig::default()
         })
 }
@@ -233,12 +232,18 @@ fn policy_off(context: ToolContext) -> ToolContext {
     context.with_features(features)
 }
 
-/// This one is about the policy gate, so the feature stays on: the home is
-/// an empty temp dir, where no `execpolicy.toml` exists — not the real one,
-/// and not a neighbor's.
+/// The mode is the whole source of the shell posture (the
+/// `auto_allow_bash_if_sandboxed` config key is gone): Agent runs a command
+/// without a prompt only when the effective sandbox confines it, Plan never
+/// does, and a session with no effective sandbox asks for every command.
+/// The policy feature stays on so the mode-and-sandbox path is what grants
+/// the Auto, with the home at an empty temp dir: no `execpolicy.toml`
+/// exists there — not the real one, and not a neighbor's.
 #[cfg(unix)]
 #[test]
 fn exec_shell_auto_allows_only_when_sandbox_would_enforce() {
+    use codesmith_agent_runtime::mode::AppMode;
+
     let _guard = lock_test_env();
     let _restore = EnvRestore::new(&["CODESMITH_HOME"]);
     let home = tempdir().expect("tempdir");
@@ -248,29 +253,38 @@ fn exec_shell_auto_allows_only_when_sandbox_would_enforce() {
     let tmp = tempdir().expect("tempdir");
     let tool = ExecShellTool;
     let input = json!({ "command": "printf ok" });
+    let confined = |mode| {
+        ToolContext::new(tmp.path())
+            .with_mode(mode)
+            .with_elevated_sandbox_policy(ExecutionSandboxPolicy::ExternalSandbox {
+                network_access: true,
+            })
+            .with_sandbox_backend(std::sync::Arc::new(StubSandboxBackend))
+    };
 
+    assert_eq!(
+        tool.approval_requirement_for_input(&input, &confined(AppMode::Agent)),
+        ApprovalRequirement::Auto,
+        "Agent mode: a confined command is the project's own shell"
+    );
+    assert_eq!(
+        tool.approval_requirement_for_input(&input, &confined(AppMode::Yolo)),
+        ApprovalRequirement::Auto
+    );
+    assert_eq!(
+        tool.approval_requirement_for_input(&input, &confined(AppMode::Plan)),
+        ApprovalRequirement::Required,
+        "Plan mode never rides the sandbox auto-allow"
+    );
+
+    // No effective sandbox: nothing confines the command, so it asks.
     let unsandboxed = ToolContext::new(tmp.path()).with_sandbox_runtime(SandboxRuntimeConfig {
         enabled: false,
-        auto_allow_bash_if_sandboxed: true,
         ..SandboxRuntimeConfig::default()
     });
     assert_eq!(
         tool.approval_requirement_for_input(&input, &unsandboxed),
         ApprovalRequirement::Required
-    );
-
-    let external = ToolContext::new(tmp.path())
-        .with_elevated_sandbox_policy(ExecutionSandboxPolicy::ExternalSandbox {
-            network_access: true,
-        })
-        .with_sandbox_backend(std::sync::Arc::new(StubSandboxBackend))
-        .with_sandbox_runtime(SandboxRuntimeConfig {
-            auto_allow_bash_if_sandboxed: true,
-            ..SandboxRuntimeConfig::default()
-        });
-    assert_eq!(
-        tool.approval_requirement_for_input(&input, &external),
-        ApprovalRequirement::Auto
     );
 
     // DangerFullAccess must NOT ride the sandbox auto-allow even with a
@@ -279,11 +293,7 @@ fn exec_shell_auto_allows_only_when_sandbox_would_enforce() {
     // never justifies.
     let full_access = ToolContext::new(tmp.path())
         .with_elevated_sandbox_policy(ExecutionSandboxPolicy::DangerFullAccess)
-        .with_sandbox_backend(std::sync::Arc::new(StubSandboxBackend))
-        .with_sandbox_runtime(SandboxRuntimeConfig {
-            auto_allow_bash_if_sandboxed: true,
-            ..SandboxRuntimeConfig::default()
-        });
+        .with_sandbox_backend(std::sync::Arc::new(StubSandboxBackend));
     assert_eq!(
         tool.approval_requirement_for_input(&input, &full_access),
         ApprovalRequirement::Required
@@ -319,11 +329,7 @@ async fn execpolicy_ask_user_is_enforced_not_recorded() {
         .with_elevated_sandbox_policy(ExecutionSandboxPolicy::ExternalSandbox {
             network_access: true,
         })
-        .with_sandbox_backend(std::sync::Arc::new(StubSandboxBackend))
-        .with_sandbox_runtime(SandboxRuntimeConfig {
-            auto_allow_bash_if_sandboxed: true,
-            ..SandboxRuntimeConfig::default()
-        });
+        .with_sandbox_backend(std::sync::Arc::new(StubSandboxBackend));
     assert_eq!(
         tool.approval_requirement_for_input(&input, &sandboxed),
         ApprovalRequirement::Required,

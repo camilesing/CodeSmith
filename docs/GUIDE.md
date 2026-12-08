@@ -299,16 +299,18 @@ Agent mode is the default for most contribution work. In the REPL it lets
 CodeSmith edit files in the workspace without a prompt: `edit_file`,
 `write_file`, `apply_patch` and `fim_edit` run unprompted while every path
 they name is an ordinary file inside the workspace — the active worktree
-included — and you follow each change as an inline diff. The prompt stays for
-everything else: shell commands (registered only with `allow_shell = true`, and
-asked for call by call unless `[sandbox] auto_allow_bash_if_sandboxed = true`
-lets a command the sandbox confines run unprompted), the RLM kernel
-(`rlm_open`, `rlm_eval`) and `run_tests`, a path outside the workspace, and
-the files that decide what later sessions are told or allowed (`AGENTS.md`,
+included — and you follow each change as an inline diff. The shell belongs to
+the mode the same way — there is no config key: a command the sandbox confines
+to the workspace runs without a prompt, and with no effective sandbox every
+command asks. The prompt stays for everything else: a shell command the sandbox
+does not confine, the RLM kernel (`rlm_open`, `rlm_eval`) and `run_tests`, a
+path outside the workspace, and the
+files that decide what later sessions are told or allowed (`AGENTS.md`,
 `CLAUDE.md`, `.claude/`, `.codesmith/`, `skills/`, and `.git/`, whose hooks
 and config run code at your next git command). Opening a sub-agent session does
 not ask. ACP sessions, the runtime API and `codesmith exec` keep asking for
-every write — a client that supervises approvals has to see them.
+every write — a client that supervises approvals has to see them — and follow
+the same shell rule.
 
 YOLO mode is for trusted workspaces where you intentionally want the model to
 act without stopping for approvals. Do not use it in a repository you do not

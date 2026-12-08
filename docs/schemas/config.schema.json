@@ -178,12 +178,6 @@
         "null"
       ]
     },
-    "allow_shell": {
-      "type": [
-        "boolean",
-        "null"
-      ]
-    },
     "approval_policy": {
       "type": [
         "string",
@@ -958,13 +952,6 @@
           "items": {
             "type": "string"
           },
-          "default": null
-        },
-        "auto_allow_bash_if_sandboxed": {
-          "type": [
-            "boolean",
-            "null"
-          ],
           "default": null
         },
         "auto_allow": {
@@ -3141,12 +3128,6 @@
           "description": "Personality overlay for the system prompt: `\"calm\"` (default) or\n`\"playful\"`. Case-insensitive; invalid values fail `validate` at\nstartup so typos surface immediately instead of silently falling\nback to calm. Presentation-only — voice and tone, never behavior.",
           "type": [
             "string",
-            "null"
-          ]
-        },
-        "allow_shell": {
-          "type": [
-            "boolean",
             "null"
           ]
         },

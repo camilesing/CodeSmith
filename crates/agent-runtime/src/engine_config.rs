@@ -80,7 +80,9 @@ pub struct EngineConfig {
     pub context_window_override: Option<u32>,
     /// Workspace root for tool execution and file operations.
     pub workspace: PathBuf,
-    /// Allow shell tool execution when true.
+    /// Whether the shell tools are registered. A host derives it from the
+    /// session's mode (`AppMode::shell_allowed`): Plan has no shell, every
+    /// other mode does. Each `Op::SendMessage` restates it for its turn.
     pub allow_shell: bool,
     /// Enable trust mode (skip approvals) when true.
     pub trust_mode: bool,
@@ -426,10 +428,9 @@ impl Default for EngineConfig {
             model: DEFAULT_TEXT_MODEL.to_string(),
             context_window_override: None,
             workspace: PathBuf::from("."),
-            // Fail-closed library default: shell access must be opted into.
-            // Every CLI entry point already sets this explicitly from
-            // `Config::allow_shell()` (itself defaulting to false);
-            // embedders get the same posture instead of silent shell.
+            // Fail-closed library default: a host that runs turns derives
+            // this from its mode (`AppMode::shell_allowed`) and an embedder
+            // that never sets it gets no shell instead of silent shell.
             allow_shell: false,
             trust_mode: false,
             notes_path: PathBuf::from("notes.txt"),

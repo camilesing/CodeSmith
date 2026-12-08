@@ -75,6 +75,18 @@ fn command_would_be_sandboxed(context: &ToolContext, command: &str) -> bool {
     decide_sandbox(&manager, &runtime, &policy, command, &spec.program).sandbox_effective
 }
 
+/// Whether this call runs without a prompt: the mode allows shell and the
+/// effective sandbox confines the command (Agent mode's "shell inside the
+/// project"; founder decision 2026-12-08 — the mode is the only source of
+/// the shell posture, there is no config key). The prediction in
+/// [`command_would_be_sandboxed`] is the whole justification, so the live
+/// run consults this same predicate to go fail-closed and to flag an
+/// unsandboxed fallback. Plan mode registers no shell tool at all; a
+/// context built by hand stays behind the prompt through `shell_allowed`.
+fn auto_approved_by_sandbox(context: &ToolContext, command: &str) -> bool {
+    context.mode.shell_allowed() && command_would_be_sandboxed(context, command)
+}
+
 // === ToolSpec Implementations ===
 
 use async_trait::async_trait;
@@ -737,9 +749,7 @@ impl ToolSpec for ExecShellTool {
         {
             return ApprovalRequirement::Required;
         }
-        if context.sandbox_runtime.auto_allow_bash_if_sandboxed
-            && command_would_be_sandboxed(context, command)
-        {
+        if auto_approved_by_sandbox(context, command) {
             ApprovalRequirement::Auto
         } else {
             self.approval_requirement()
@@ -888,9 +898,7 @@ impl ToolSpec for ExecShellTool {
         // UNCONFINED — arbitrary code the user never approved. Flip this
         // call's copy to fail-closed so the refusal happens instead of the
         // post-hoc violation annotation.
-        if context.sandbox_runtime.auto_allow_bash_if_sandboxed
-            && command_would_be_sandboxed(context, command)
-        {
+        if auto_approved_by_sandbox(context, command) {
             effective_runtime.fail_if_unavailable = true;
         }
         let working_dir = match input
@@ -979,11 +987,11 @@ impl ToolSpec for ExecShellTool {
             let mut policy = policy_override.clone().unwrap_or({
                 // Derive from the runtime network setting instead of
                 // hard-coding `true`: the default sandbox posture is
-                // network-denied (`SandboxPolicy::default`), and with
-                // `auto_allow_bash_if_sandboxed` the "sandboxed" claim is
-                // the justification for skipping approval — silently
-                // granting network under that skip isn't what the user
-                // approved. Opt back in via `[sandbox.network] enabled`.
+                // network-denied (`SandboxPolicy::default`), and the
+                // "sandboxed" prediction is the justification for skipping
+                // approval — silently granting network under that skip
+                // isn't what the user approved. Opt back in via
+                // `[sandbox.network] enabled`.
                 ExecutionSandboxPolicy::ExternalSandbox {
                     network_access: effective_runtime.network.enabled.unwrap_or(false),
                 }
@@ -1405,11 +1413,9 @@ impl ToolSpec for ExecShellTool {
                 // user never gave, so fail the result and say so loudly.
                 // (A `sandbox_denied` result never executed — fail-closed
                 // already — and is not a violation.)
-                let sandbox_auto_approval_violated =
-                    context.sandbox_runtime.auto_allow_bash_if_sandboxed
-                        && command_would_be_sandboxed(context, command)
-                        && !result.sandbox_effective
-                        && !result.sandbox_denied;
+                let sandbox_auto_approval_violated = auto_approved_by_sandbox(context, command)
+                    && !result.sandbox_effective
+                    && !result.sandbox_denied;
                 if sandbox_auto_approval_violated {
                     metadata["sandbox_auto_approval_violated"] = json!(true);
                     output = format!(

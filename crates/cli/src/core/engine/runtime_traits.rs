@@ -490,10 +490,10 @@ impl HostServices for super::EngineHost {
                         session.model.clone(),
                         subagent_context.clone(),
                         // Inherit the session's shell gate rather than
-                        // hard-coding it on: `set_mode` forces `allow_shell`
-                        // on Coordinator entry (mirroring the Yolo branch),
-                        // so a user who opted out of shell keeps workers
-                        // shell-less — the gate stays truthful.
+                        // hard-coding it on: a host may keep a worker
+                        // shell-less by sending a restrictive `allow_shell`
+                        // (an unattended task does), so the gate stays
+                        // truthful. Its ordinary source is the mode.
                         session.allow_shell,
                         Some(req.tx_event.clone()),
                         Arc::clone(&self.subagent_manager),

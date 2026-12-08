@@ -7742,10 +7742,11 @@ async fn result_verifier_gates_approval_required_replays_and_injects_verdict() {
 
     // `cargo test --help` is prefix-eligible ("cargo test") and
     // completes in well under a second without needing a Cargo project.
-    // Without a platform sandbox in the test env, its per-input approval
-    // classification is `Required`, so the original call ran on a
-    // per-invocation grant — the replay must be skipped, not re-executed
-    // (the verdict + injection pipeline is what stays under test).
+    // The sandbox runtime is off below, so nothing confines the command
+    // and its per-input approval classification is `Required` on every
+    // platform: the original call ran on a per-invocation grant — the
+    // replay must be skipped, not re-executed (the verdict + injection
+    // pipeline is what stays under test).
     let turn1 = canned::tool_call_turn(
         "call_1",
         "exec_shell",
@@ -7758,6 +7759,12 @@ async fn result_verifier_gates_approval_required_replays_and_injects_verdict() {
 
     let mut config = test_engine_config(tmp.path());
     config.allow_shell = true;
+    // Agent mode runs a sandbox-confined command without a prompt, and the
+    // verifier replays an `Auto` input. This test is about the other path:
+    // with the sandbox off the classification is `Required` wherever the
+    // test runs, instead of depending on the host having no platform
+    // sandbox.
+    config.sandbox_runtime.enabled = false;
     let (handle, mock_arc) = spawn_engine_with_mock(config, mock);
 
     handle
@@ -7768,11 +7775,11 @@ async fn result_verifier_gates_approval_required_replays_and_injects_verdict() {
 
     let (verdict, claim, command, exit_code, failure_type) =
         await_result_verification_event(&handle).await;
-    // This test environment has no platform sandbox, so `exec_shell`'s
-    // per-input classification is `Required` — the original call ran on a
-    // per-invocation approval from the auto-approving harness. The replay
-    // gate must respect that: a second unattended run of an input that
-    // requires approval is skipped as a verify-error, never executed.
+    // The sandbox is off (above), so `exec_shell`'s per-input classification
+    // is `Required` — the original call ran on a per-invocation approval
+    // from the auto-approving harness. The replay gate must respect that: a
+    // second unattended run of an input that requires approval is skipped
+    // as a verify-error, never executed.
     assert_eq!(
         verdict,
         codesmith_agent_runtime::events::ResultVerdict::VerifyError

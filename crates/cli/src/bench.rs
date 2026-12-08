@@ -310,7 +310,7 @@ async fn bench_turn_first_token(workspace: &Path, history: Vec<Message>) -> Resu
             crate::core::engine::HeadlessEngineOptions {
                 model: "bench-model".to_string(),
                 workspace: workspace.to_path_buf(),
-                auto_approve: true,
+                mode: codesmith_agent_runtime::mode::AppMode::Agent,
                 trust_mode: true,
                 max_subagents: 1,
                 override_system_prompt: None,

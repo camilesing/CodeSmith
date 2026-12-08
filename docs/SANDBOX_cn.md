@@ -242,9 +242,11 @@ CLI 会让它继续运行）；网络"开"
   不支持交互/TTY/stdin 执行，并如实拒绝。
 - **排除去掉约束，不去掉容器化。** 配置了后端时，`excluded_commands`
   条目在后端内无约束 flag 运行——没有可供"解除沙箱"的本地执行。
-- **免审批诚实。** `auto_allow_bash_if_sandboxed` 只在生效策略确实
-  会约束时授予 Auto；即使配置了后端，`danger-full-access` 策略也
-  绝不搭沙箱免审批的车。
+- **免审批诚实。** Agent 模式只在生效策略确实会约束时授予 Auto——
+  shell 归模式管，没有对应的配置键（`auto_allow_bash_if_sandboxed` 已
+  退役）。即使配置了后端，`danger-full-access` 策略也绝不搭沙箱免审批
+  的车；沙箱未生效时（`enabled = false`、`simple` 预设），每条命令都会
+  询问。
 - **孤儿清理。** 任务容器携带逐引擎的 `codesmith.engine` 标签和一个
   稳定的 `codesmith.sandbox` 产品标签。管理器释放时会结束仍在运行的任务；
   `prepare()` 清除崩溃 CLI 留下的、带产品标签且已退出的容器——
@@ -279,7 +281,6 @@ enabled = true
 fail_if_unavailable = true        # 默认：要求约束的策略无法强制执行时拒绝（SANDBOX_UNAVAILABLE）；false = 无约束运行（降级）
 enabled_platforms = ["macos", "linux"]
 excluded_commands = []            # program names or command prefixes
-auto_allow_bash_if_sandboxed = true
 # prefer_bwrap — deprecated & ignored (see above)
 
 [sandbox.filesystem]
@@ -321,7 +322,6 @@ image = "ubuntu:24.04"            # 必须本地存在（需含 bash）；绝不
 - `CODESMITH_SANDBOX_FAIL_IF_UNAVAILABLE=true|false` → `[sandbox].fail_if_unavailable`
 - `CODESMITH_SANDBOX_ENABLED_PLATFORMS=macos,linux` → `[sandbox].enabled_platforms`
 - `CODESMITH_SANDBOX_EXCLUDED_COMMANDS=cmd1,cmd2` → `[sandbox].excluded_commands`
-- `CODESMITH_AUTO_ALLOW_BASH_IF_SANDBOXED=true|false` → `[sandbox].auto_allow_bash_if_sandboxed`
 
 ## 检测沙箱拒绝
 

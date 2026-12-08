@@ -947,7 +947,10 @@ impl AcpServer {
     /// `session/set_mode` — switch between `agent` and `plan`. The mode
     /// rides the next prompt's `SendMessage`; `current_mode_update` keeps
     /// the client's picker in step. No auto-approving mode is offered: a
-    /// client that supervises approvals must stay able to see them.
+    /// client that supervises approvals must stay able to see them. Known
+    /// consequence of the mode owning the shell: in `agent` a command the
+    /// sandbox confines to the workspace runs without an approval card;
+    /// every other gated call still reaches the client.
     async fn set_session_mode<W>(
         &mut self,
         params: Value,
@@ -1367,7 +1370,7 @@ where
                 reasoning_effort,
                 reasoning_effort_auto: route.auto_model,
                 auto_model: route.auto_model,
-                allow_shell: config.allow_shell(),
+                allow_shell: mode.shell_allowed(),
                 trust_mode: false,
                 auto_approve: false,
                 translation_enabled: false,
@@ -1494,7 +1497,7 @@ async fn ensure_engine<W>(
 where
     W: AsyncWrite + Unpin + Send + 'static,
 {
-    let (existing, workspace, history, system_prompt, generation, session_mcp) = {
+    let (existing, workspace, history, system_prompt, generation, session_mcp, mode) = {
         let sessions = lock_sessions(&shared.sessions);
         let Some(session) = sessions.get(session_id) else {
             anyhow::bail!("unknown sessionId {session_id:?}");
@@ -1506,6 +1509,7 @@ where
             session.system_prompt.clone(),
             session.generation,
             session.mcp_config_path.clone(),
+            session.mode,
         )
     };
     if let Some(engine) = existing {
@@ -1536,7 +1540,10 @@ where
         HeadlessEngineOptions {
             model: model.to_string(),
             workspace: workspace.clone(),
-            auto_approve: false,
+            // The session's mode decides the shell like everywhere else:
+            // `agent` has it (a confined command runs unprompted), `plan`
+            // has none.
+            mode,
             trust_mode: false,
             max_subagents: config.max_subagents(),
             override_system_prompt: None,

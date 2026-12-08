@@ -236,6 +236,13 @@ URL。传入 `--host 127.0.0.1` 可将移动页限制为仅环回访问。如果
 }
 ```
 
+`allow_shell`——无论出现在创建、PATCH 还是 turn 请求里——都是可选的，请求
+省略它时由模式决定：`agent` 与 `yolo` 有 shell，`plan` 没有；PATCH 模式时它
+随模式一起移动。请求里显式给出时，它对该线程或该回合覆盖模式（无人值守的
+自动化会有意发送 `false`）。`/mobile` 控制页的 `shell` 勾选框就是这样的
+显式值：不勾选时，线程即使在 `agent` 模式下也没有 shell。较早版本存下的
+线程保留其记录值，直到它的模式被 PATCH。
+
 **Turn**（线程内）
 - `POST /v1/threads/{id}/turns` —— 请求体
   `{ "prompt": "…", "attachments": [...] }`。`attachments` 可省略（省略即本路由

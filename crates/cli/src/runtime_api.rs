@@ -2137,7 +2137,8 @@ async fn stream_turn(
         .clone()
         .unwrap_or_else(|| state.workspace.clone());
     let mode = req.mode.clone().unwrap_or_else(|| "agent".to_string());
-    let allow_shell = req.allow_shell.unwrap_or(state.config.allow_shell());
+    // The thread manager derives the shell from the mode when the request
+    // states none of its own.
     let trust_mode = req.trust_mode.unwrap_or(false);
     let auto_approve = req.auto_approve.unwrap_or(false);
     let prompt = req.prompt;
@@ -2148,7 +2149,7 @@ async fn stream_turn(
             model: Some(model.clone()),
             workspace: Some(workspace.clone()),
             mode: Some(mode.clone()),
-            allow_shell: Some(allow_shell),
+            allow_shell: req.allow_shell,
             trust_mode: Some(trust_mode),
             auto_approve: Some(auto_approve),
             archived: true,
@@ -2167,7 +2168,7 @@ async fn stream_turn(
                 input_summary: None,
                 model: Some(model.clone()),
                 mode: Some(mode.clone()),
-                allow_shell: Some(allow_shell),
+                allow_shell: req.allow_shell,
                 trust_mode: Some(trust_mode),
                 auto_approve: Some(auto_approve),
                 attachments: Vec::new(),
@@ -3051,7 +3052,6 @@ mod tests {
                 default_workspace: PathBuf::from("."),
                 default_model: DEFAULT_TEXT_MODEL.to_string(),
                 default_mode: "agent".to_string(),
-                allow_shell: false,
                 trust_mode: false,
                 max_subagents: 2,
             },
@@ -5956,7 +5956,6 @@ mod tests {
                 default_workspace: root.clone(),
                 default_model: DEFAULT_TEXT_MODEL.to_string(),
                 default_mode: "agent".to_string(),
-                allow_shell: false,
                 trust_mode: false,
                 max_subagents: 2,
             },

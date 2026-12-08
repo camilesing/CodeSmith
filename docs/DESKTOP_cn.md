@@ -666,10 +666,11 @@ fail-loud 并附构建指引；`[desktop] enabled = false` 显式退出。被拉
   后台 watcher（线程事件流），自行把审批/问题浮出来；队列启动的 turn 会
   重新挂上它。早于 watcher 的 prompt（外部 HTTP 客户端、重启前的 turn）
   仍需要 follow 流才会浮现。
-- 桌面会话继承配置顶层 `allow_shell`（默认 `false`，
-  GHSA-72w5-pf8h-xfp4）：关闭时模型没有 shell 工具，审批卡来自写工具
-  （`write_file`/`edit_file`）。桥面绝不擅自翻转该安全默认值，由用户在
-  配置里显式开启。
+- 桌面会话遵循与所有宿主相同的 shell 规则——由线程的模式决定，没有对应的
+  配置键：`agent` 会话有 shell，沙箱约束在工作区内的命令不弹审批卡直接
+  运行。审批卡来自写工具（`write_file`/`edit_file`）、RLM 内核以及沙箱
+  约束不住的命令。较早版本存下的线程保留其记录的 `allow_shell`，直到它的
+  模式被 PATCH。
 - 流统一走每客户端一条 WebSocket（`/api/remote.mux`，即 vendored mux
   客户端的协议；一元调用仍是 HTTP POST，与上游一致），因此无论开多少条
   流，一个客户端只占一条桥连接——原 fetch+NDJSON 载体每条流占一个连接，

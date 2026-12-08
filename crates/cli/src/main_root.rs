@@ -4351,6 +4351,20 @@ fn warn_unknown_config_keys(config: &Config) {
          keys): {}",
         config.unknown_keys.join(", ")
     );
+    // A retired key names its replacement: these two used to decide whether
+    // the model had a shell, which the mode decides now.
+    if config.unknown_keys.iter().any(|key| {
+        matches!(
+            key.as_str(),
+            "allow_shell" | "sandbox.auto_allow_bash_if_sandboxed"
+        )
+    }) {
+        eprintln!(
+            "note: `allow_shell` and `[sandbox] auto_allow_bash_if_sandboxed` are retired — the \
+             mode decides the shell now: Plan has none, Agent runs a command the sandbox confines \
+             to the workspace without a prompt and asks for the rest, YOLO runs everything."
+        );
+    }
 }
 
 pub(crate) fn load_config_from_cli(cli: &Cli) -> Result<Config> {
@@ -5757,9 +5771,6 @@ pub(crate) fn merge_project_config(config: &mut Config, workspace: &Path) {
     {
         config.max_subagents = Some((v as usize).clamp(1, crate::config::MAX_SUBAGENTS));
     }
-    if let Some(v) = table.get("allow_shell").and_then(toml::Value::as_bool) {
-        config.allow_shell = Some(v);
-    }
 
     // #454: instructions array — project replaces user. Empty arrays
     // count: explicit `instructions = []` clears the user's list for
@@ -5786,7 +5797,6 @@ pub(crate) fn merge_project_config(config: &mut Config, workspace: &Path) {
         "approval_policy",
         "sandbox_mode",
         "max_subagents",
-        "allow_shell",
         "instructions",
         "api_key",
         "base_url",
@@ -6042,7 +6052,6 @@ pub(crate) async fn run_interactive(
         workspace,
         config_path: cli.config.clone(),
         config_profile: cli.profile.clone(),
-        allow_shell: yolo || config.allow_shell(),
         skills_dir,
         memory_path: config.memory_path(),
         mcp_config_path: config.mcp_config_path(),
@@ -6525,13 +6534,16 @@ pub(crate) async fn run_exec_agent(
         .await
         .unwrap_or_default();
 
+    // The mode decides the shell here too: Agent has it, confined by the
+    // sandbox; `--trust` is the YOLO opt-in.
+    let mode = headless_mode(trust_mode);
     let engine_config = headless_engine_config(
         config,
         &settings,
         HeadlessEngineOptions {
             model: effective_model.clone(),
             workspace: workspace.clone(),
-            auto_approve,
+            mode,
             trust_mode,
             max_subagents,
             override_system_prompt: system_prompt_override,
@@ -6547,7 +6559,6 @@ pub(crate) async fn run_exec_agent(
         config,
         crate::core::engine::EngineHost::default(),
     );
-    let mode = headless_mode(trust_mode);
 
     let mut loaded_session_id = None;
     if let Some(session_id) = resume_session_id.as_deref() {
@@ -6597,7 +6608,7 @@ pub(crate) async fn run_exec_agent(
             reasoning_effort: effective_reasoning_effort,
             reasoning_effort_auto: auto_model,
             auto_model,
-            allow_shell: auto_approve || config.allow_shell(),
+            allow_shell: mode.shell_allowed(),
             trust_mode,
             auto_approve,
             translation_enabled: false,
@@ -7185,13 +7196,14 @@ pub(crate) async fn run_team_teammate(config: &Config, args: TeamTeammateArgs) -
     let role_append = teammate_role_append(&args.agent_type)?;
 
     let trust_mode = args.trust_mode;
+    let mode = headless_mode(trust_mode);
     let engine_config = headless_engine_config(
         config,
         &settings,
         HeadlessEngineOptions {
             model: effective_model.clone(),
             workspace: cwd.clone(),
-            auto_approve,
+            mode,
             trust_mode,
             max_subagents: config.max_subagents(),
             override_system_prompt: None,
@@ -7208,7 +7220,6 @@ pub(crate) async fn run_team_teammate(config: &Config, args: TeamTeammateArgs) -
         ..Default::default()
     };
     let engine_handle = spawn_engine(engine_config, config, engine_host);
-    let mode = headless_mode(trust_mode);
 
     engine_handle
         .send(Op::SendMessage {
@@ -7222,7 +7233,7 @@ pub(crate) async fn run_team_teammate(config: &Config, args: TeamTeammateArgs) -
             reasoning_effort: effective_reasoning_effort,
             reasoning_effort_auto: route.auto_model,
             auto_model: route.auto_model,
-            allow_shell: auto_approve || config.allow_shell(),
+            allow_shell: mode.shell_allowed(),
             trust_mode,
             auto_approve,
             translation_enabled: false,
@@ -8444,17 +8455,15 @@ sandbox_mode = "read-only"
     }
 
     #[test]
-    fn project_overlay_overrides_max_subagents_and_allow_shell() {
+    fn project_overlay_overrides_max_subagents() {
         let tmp = workspace_with_project_config(
             r#"
 max_subagents = 4
-allow_shell = false
 "#,
         );
         let mut config = Config::default();
         merge_project_config(&mut config, tmp.path());
         assert_eq!(config.max_subagents, Some(4));
-        assert_eq!(config.allow_shell, Some(false));
     }
 
     #[test]

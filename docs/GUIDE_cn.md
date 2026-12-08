@@ -220,7 +220,7 @@ Plan 模式以自己的审批提示收尾：`exit_plan_mode` 先打印计划正�
 
 模型也可以**自己**在任务中途开一个计划会话（`enter_plan_mode`）：你让它先规划一下，它可能就会这么做。这种形式不需要你切模式——会话开着的时候，写入和 shell 会被逐次调用拒绝（计划文件、清单、只读子代理会话仍然可用）；而 `exit_plan_mode`——和任何计划一样由你批准——立刻解除该限制，于是同一个回合就能接着实现。
 
-Agent 模式是大多数贡献工作的默认模式。在 REPL 里，CodeSmith 可以不经提示直接编辑工作区内的文件：只要一次调用写到的每个路径都是工作区内的普通文件（含当前 worktree），`edit_file`、`write_file`、`apply_patch` 和 `fim_edit` 就直接执行，你通过内联 diff 跟踪每处改动。其余情况仍然会问：shell 命令（只有配置了 `allow_shell = true` 才会注册，并且逐次询问，除非 `[sandbox] auto_allow_bash_if_sandboxed = true` 让沙箱确实约束的命令免审）、RLM 内核（`rlm_open`、`rlm_eval`）和 `run_tests`、工作区之外的路径，以及决定后续会话“被告知什么、被允许什么”的文件（`AGENTS.md`、`CLAUDE.md`、`.claude/`、`.codesmith/`、`skills/`，以及 `.git/`——它的 hooks 和 config 会在你下一次执行 git 命令时运行代码）。打开子代理会话不会询问。ACP 会话、runtime API 和 `codesmith exec` 对每次写入仍然逐次询问——负责监督审批的客户端必须能看到它们。
+Agent 模式是大多数贡献工作的默认模式。在 REPL 里，CodeSmith 可以不经提示直接编辑工作区内的文件：只要一次调用写到的每个路径都是工作区内的普通文件（含当前 worktree），`edit_file`、`write_file`、`apply_patch` 和 `fim_edit` 就直接执行，你通过内联 diff 跟踪每处改动。shell 同样归模式管——没有对应的配置键：沙箱约束在工作区内的命令不弹提示直接运行；沙箱未生效时每条命令都会询问。其余情况仍然会问：沙箱约束不住的 shell 命令、RLM 内核（`rlm_open`、`rlm_eval`）和 `run_tests`、工作区之外的路径，以及决定后续会话“被告知什么、被允许什么”的文件（`AGENTS.md`、`CLAUDE.md`、`.claude/`、`.codesmith/`、`skills/`，以及 `.git/`——它的 hooks 和 config 会在你下一次执行 git 命令时运行代码）。打开子代理会话不会询问。ACP 会话、runtime API 和 `codesmith exec` 对每次写入仍然逐次询问——负责监督审批的客户端必须能看到它们——shell 规则则与此处相同。
 
 YOLO 模式适用于你有意让模型不停下来等待审批就行动的受信任工作区。不要在你不信任的仓库中使用它。
 

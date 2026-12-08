@@ -146,7 +146,6 @@ pub struct ReplState {
     pub is_simple: bool,
     pub translation_enabled: bool,
     pub ui_locale: Locale,
-    pub allow_shell: bool,
     pub max_subagents: usize,
     pub trust_mode: bool,
     pub yolo: bool,
@@ -294,7 +293,6 @@ impl ReplState {
             workspace,
             config_path,
             config_profile,
-            allow_shell,
             max_subagents,
             skills_dir: global_skills_dir,
             memory_path,
@@ -384,12 +382,9 @@ impl ReplState {
             })
         };
 
-        // Coordinator entry mirrors the Yolo coercion `set_mode` applies:
-        // workers need shell and run auto-approved, and a session that
-        // STARTS in coordinator (env var / default_mode / preset) must not
-        // bypass that — `approval_prompt_for_mode` asserts the invariant.
-        let allow_shell =
-            allow_shell || matches!(initial_mode, AppMode::Yolo | AppMode::Coordinator);
+        // The shell is the mode's (`AppMode::shell_allowed`): there is no
+        // stored flag to keep in step, so a session that STARTS in Yolo or
+        // coordinator has it the same way a switch into them does.
         let shell_manager = new_shared_shell_manager(workspace.clone());
         let hooks = HookExecutor::new(config.hooks_config(), workspace.clone());
         let plan_state = new_shared_plan_state();
@@ -441,7 +436,6 @@ impl ReplState {
             is_simple: settings.is_simple,
             translation_enabled: false,
             ui_locale: resolve_locale(&settings.locale),
-            allow_shell,
             max_subagents,
             trust_mode: initial_mode == AppMode::Yolo,
             yolo: initial_mode == AppMode::Yolo,
@@ -561,32 +555,20 @@ impl ReplState {
 
         if entering_coordinator {
             // Coordinator mode requires auto-approve so workers can execute
-            // their tools without prompting for each one — and its workers
-            // need shell, so the gate is forced on here (mirroring the
-            // Yolo branch) instead of being bypassed at the runtime layer:
-            // a user who opted out of shell sees the opt-in change modes,
-            // and `/status` stays truthful.
+            // their tools without prompting for each one. Its workers' shell
+            // is the mode's (`AppMode::shell_allowed`), like every mode's.
             self.approval_mode = ApprovalMode::Auto;
-            self.allow_shell = true;
         } else if leaving_coordinator {
             // Restore the config-derived approval posture rather than
             // hardcoding Suggest — a user with `approval_policy = "auto"`
-            // kept losing it on every hop through coordinator mode. Shell
-            // returns to its configured opt-in the same way (`leaving_yolo`).
+            // kept losing it on every hop through coordinator mode.
             self.approval_mode = self.configured_approval_mode();
-            self.allow_shell = self.config.allow_shell();
         }
 
         if entering_yolo {
-            self.allow_shell = true;
             self.trust_mode = true;
             self.approval_mode = ApprovalMode::Auto;
         } else if leaving_yolo {
-            // The startup value again (`yolo || config.allow_shell()`): a
-            // hardcoded `false` dropped the shell tool for the rest of the
-            // process for a user who opted in, and the model — with no shell
-            // left — ran its commands through the unsandboxed `rlm_eval`.
-            self.allow_shell = self.config.allow_shell();
             self.trust_mode = false;
             // The config-derived posture again, as after coordinator mode:
             // hardcoded `Suggest` made a user with `approval_policy = "auto"`
@@ -914,7 +896,7 @@ pub fn build_engine_config(state: &ReplState, config: &Config) -> anyhow::Result
         model: state.model.clone(),
         context_window_override: config.context_window_override(),
         workspace: state.workspace.clone(),
-        allow_shell: state.allow_shell,
+        allow_shell: state.mode.shell_allowed(),
         trust_mode: state.trust_mode,
         // Round 10 TODO-69 — the REPL drains engine events while at the
         // prompt (`interactive::unattended`), so idle-wake turns are safe
@@ -1234,7 +1216,6 @@ mod restore_tests {
             workspace: std::env::temp_dir(),
             config_path: None,
             config_profile: None,
-            allow_shell: false,
             max_subagents: 2,
             skills_dir: std::env::temp_dir(),
             memory_path: std::env::temp_dir().join("memory.md"),
@@ -1301,7 +1282,6 @@ mod restore_tests {
             workspace: tmp.path().join("ws"),
             config_path: None,
             config_profile: None,
-            allow_shell: false,
             max_subagents: 2,
             skills_dir: tmp.path().join("skills"),
             memory_path: tmp.path().join("memory.md"),
@@ -1354,7 +1334,6 @@ mod restore_tests {
                 workspace: std::env::temp_dir(),
                 config_path: None,
                 config_profile: None,
-                allow_shell: false,
                 max_subagents: 2,
                 skills_dir: std::env::temp_dir(),
                 memory_path: std::env::temp_dir().join("memory.md"),
@@ -1530,7 +1509,6 @@ mod restore_tests {
             workspace: std::env::temp_dir(),
             config_path: None,
             config_profile: None,
-            allow_shell: false,
             max_subagents: 2,
             skills_dir: std::env::temp_dir(),
             memory_path: std::env::temp_dir().join("memory.md"),
@@ -1575,7 +1553,6 @@ mod agent_count_tests {
             workspace: std::env::temp_dir(),
             config_path: None,
             config_profile: None,
-            allow_shell: false,
             max_subagents: 2,
             skills_dir: std::env::temp_dir(),
             memory_path: std::env::temp_dir().join("memory.md"),
@@ -1740,6 +1717,9 @@ mod posture_sync_tests {
         assert_eq!(posture.mode, state.mode);
         assert_ne!(posture.mode, AppMode::Yolo, "the ring left yolo");
         assert!(!posture.trust_mode && !posture.auto_approve);
+        // Leaving YOLO drops trust and auto-approve, not the shell: Agent
+        // keeps it, confined by the sandbox.
+        assert!(posture.allow_shell);
     }
 
     /// The approval gate's `[o]` answer inside a session that already is

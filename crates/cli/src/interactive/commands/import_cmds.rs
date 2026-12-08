@@ -710,7 +710,6 @@ mod tests {
             workspace: workspace.path().to_path_buf(),
             config_path: None,
             config_profile: None,
-            allow_shell: false,
             max_subagents: 2,
             skills_dir: workspace.path().join("skills"),
             memory_path: workspace.path().join("memory.md"),

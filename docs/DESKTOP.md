@@ -855,10 +855,12 @@ Known limitations of the current implementation:
   questions on its own, and a turn the queue starts re-arms it. A prompt
   that predates the watcher (foreign HTTP clients, pre-restart turns) still
   needs a follow stream to be surfaced.
-- Desktop sessions inherit the config's top-level `allow_shell` (default
-  `false`, GHSA-72w5-pf8h-xfp4): with it off the model has no shell tool and
-  approval cards come from write tools (`write_file`/`edit_file`). The bridge
-  never flips the security default; users opt in via config.
+- Desktop sessions follow the same shell rule as every host — the thread's
+  mode decides, there is no config key: an `agent` session has the shell, and
+  a command the sandbox confines to the workspace runs without an approval
+  card. Approval cards come from write tools (`write_file`/`edit_file`), the
+  RLM kernel and any command the sandbox does not confine. A thread stored by
+  an earlier build keeps its recorded `allow_shell` until its mode is patched.
 - Streams ride one WebSocket per client at `/api/remote.mux` (the vendored
   mux client's protocol; unary calls stay HTTP POSTs, as upstream's do), so a
   client holds one bridge connection however many streams it opens — the

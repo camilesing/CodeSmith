@@ -281,10 +281,12 @@ Semantics shared by every backend:
 - **Exclusions drop confinement, not containerization.** With a backend
   configured, `excluded_commands` entries run in the backend with no
   confinement flags — there is no local execution to unsandbox to.
-- **Auto-allow honesty.** `auto_allow_bash_if_sandboxed` grants Auto only
-  when the effective policy would actually confine; a
-  `danger-full-access` policy never rides the sandbox auto-allow even
-  with a backend set.
+- **Auto-allow honesty.** Agent mode grants Auto only when the effective
+  policy would actually confine — the mode owns the shell, there is no
+  config key (the `auto_allow_bash_if_sandboxed` key is retired). A
+  `danger-full-access` policy never rides the sandbox auto-allow even with
+  a backend set, and with no effective sandbox (`enabled = false`, the
+  `simple` preset) every command asks.
 - **Orphan hygiene.** Task containers carry a per-engine `codesmith.engine`
   label plus a stable `codesmith.sandbox` product label. The manager's drop
   path kills its live tasks; `prepare()` reaps *exited* product-labelled
@@ -323,7 +325,6 @@ enabled = true
 fail_if_unavailable = true        # default: refuse when a sandbox-demanding policy cannot be enforced (SANDBOX_UNAVAILABLE); false = run unconfined (degraded)
 enabled_platforms = ["macos", "linux"]
 excluded_commands = []            # program names or command prefixes
-auto_allow_bash_if_sandboxed = true
 # prefer_bwrap — deprecated & ignored (see above)
 
 [sandbox.filesystem]
@@ -367,7 +368,6 @@ Environment variable overrides:
 - `CODESMITH_SANDBOX_FAIL_IF_UNAVAILABLE=true|false` → `[sandbox].fail_if_unavailable`
 - `CODESMITH_SANDBOX_ENABLED_PLATFORMS=macos,linux` → `[sandbox].enabled_platforms`
 - `CODESMITH_SANDBOX_EXCLUDED_COMMANDS=cmd1,cmd2` → `[sandbox].excluded_commands`
-- `CODESMITH_AUTO_ALLOW_BASH_IF_SANDBOXED=true|false` → `[sandbox].auto_allow_bash_if_sandboxed`
 
 ## Detecting sandbox denials
 

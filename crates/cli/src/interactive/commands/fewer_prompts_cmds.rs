@@ -230,7 +230,6 @@ mod tests {
             workspace,
             config_path: None,
             config_profile: None,
-            allow_shell: false,
             max_subagents: 2,
             skills_dir: std::env::temp_dir(),
             memory_path: std::env::temp_dir().join("memory.md"),

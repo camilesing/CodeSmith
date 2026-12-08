@@ -177,7 +177,7 @@ workspace, `/preset export <name>` snapshots current dials to a shareable
 file, `/preset off` drops the preset layer and keeps the current dials).
 
 - **Plan**: design-first prompting. Read-only investigation tools stay available; shell and patch execution stay off. Use this when you want to think out loud and produce a plan to hand to a human (yourself later, or a reviewer).
-- **Agent**: multi-step tool use. Shell execution (`exec_shell`, `task_shell_start`, `task_shell_wait`) requires `allow_shell = true` in config; approval prompts gate each call. File writes are allowed without a prompt. The exception is `task_gate_run` with a command that only reads (`git diff`, `ls`, `cat`): it runs without a prompt (see `TOOL_SURFACE.md`).
+- **Agent**: multi-step tool use. The shell (`exec_shell`, `task_shell_start`, `task_shell_wait`) belongs to the mode — there is no config key: a command the sandbox confines to the workspace runs without a prompt, every other command asks. File writes are allowed without a prompt. `task_gate_run` with a command that only reads (`git diff`, `ls`, `cat`) runs without a prompt too (see `TOOL_SURFACE.md`).
 - **YOLO**: enables shell + trust mode and auto-approves all tools. Use only in trusted repos.
 - **Coordinator** (experimental): the Router/Worker stance — the session routes and synthesizes while background workers execute; every worker gets a ticket with a status board (see `docs/SUBAGENTS.md`). Auto-entering this mode requires the `coordinator_mode` feature (the `experiment` preset enables the flag and adds the mode to the Shift+Tab ring, but sessions still start in Agent — enter with `/mode coordinator`).
 

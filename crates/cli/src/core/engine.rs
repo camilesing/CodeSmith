@@ -2063,8 +2063,10 @@ pub(crate) struct HeadlessEngineOptions {
     /// The routed model: `resolve_cli_auto_route` already applied.
     pub model: String,
     pub workspace: PathBuf,
-    /// A headless run that auto-approves also gets the shell.
-    pub auto_approve: bool,
+    /// The run's app mode. It alone decides whether the shell tools are
+    /// registered (`AppMode::shell_allowed`); each turn's `Op::SendMessage`
+    /// restates it.
+    pub mode: crate::app_state::AppMode,
     pub trust_mode: bool,
     pub max_subagents: usize,
     pub override_system_prompt: Option<String>,
@@ -2089,7 +2091,7 @@ pub(crate) fn headless_engine_config(
     let HeadlessEngineOptions {
         model,
         workspace,
-        auto_approve,
+        mode,
         trust_mode,
         max_subagents,
         override_system_prompt,
@@ -2117,7 +2119,7 @@ pub(crate) fn headless_engine_config(
         model,
         context_window_override: config.context_window_override(),
         workspace,
-        allow_shell: auto_approve || config.allow_shell(),
+        allow_shell: mode.shell_allowed(),
         trust_mode,
         // Off by default for headless hosts: exec exits after one turn.
         // ACP turns it on per session (its pump pairs a prompt with its own

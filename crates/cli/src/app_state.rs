@@ -48,7 +48,6 @@ pub struct InteractiveOptions {
     pub workspace: PathBuf,
     pub config_path: Option<PathBuf>,
     pub config_profile: Option<String>,
-    pub allow_shell: bool,
     /// Maximum number of concurrent sub-agents.
     pub max_subagents: usize,
     pub skills_dir: PathBuf,

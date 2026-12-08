@@ -58,7 +58,6 @@ pub struct TaskManagerConfig {
     pub default_workspace: PathBuf,
     pub default_model: String,
     pub default_mode: String,
-    pub allow_shell: bool,
     pub trust_mode: bool,
     #[allow(dead_code)]
     pub max_subagents: usize,
@@ -83,7 +82,6 @@ impl TaskManagerConfig {
                     .unwrap_or_else(|| DEFAULT_TEXT_MODEL.to_string())
             }),
             default_mode: "agent".to_string(),
-            allow_shell: config.allow_shell(),
             trust_mode: false,
             max_subagents: config.max_subagents().clamp(1, MAX_SUBAGENTS),
         }
@@ -727,7 +725,10 @@ impl TaskManager {
                 None => self.default_workspace().await,
             },
             mode: req.mode.unwrap_or_else(|| self.cfg.default_mode.clone()),
-            allow_shell: req.allow_shell.unwrap_or(self.cfg.allow_shell),
+            // A durable task runs unattended, so its shell is opted into per
+            // task and never inherited from a mode: a request that omits the
+            // field gets none (GHSA-72w5-pf8h-xfp4).
+            allow_shell: req.allow_shell.unwrap_or(false),
             trust_mode: req.trust_mode.unwrap_or(self.cfg.trust_mode),
             // Auto-approval must be opted into explicitly
             // (GHSA-72w5-pf8h-xfp4).
@@ -1969,7 +1970,6 @@ mod tests {
             default_workspace: PathBuf::from("."),
             default_model: "deepseek-v4-flash".to_string(),
             default_mode: "agent".to_string(),
-            allow_shell: false,
             trust_mode: false,
             max_subagents: 2,
         }

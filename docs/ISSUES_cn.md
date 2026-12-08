@@ -94,7 +94,10 @@ Tag 块）。设计参考：
 
 收紧经 `task_create` 创建的子代理的默认权限（v0.8.26 修复）。回归守卫钉住
 契约：`allow_shell` / shell 访问必须显式 opt-in，省略可选字段不得静默开启
-shell。
+shell。该契约属于 `task_create` 的请求字段，在顶层 `allow_shell` 配置键
+退役之后（现在由模式决定 shell，见
+[CONFIGURATION_cn.md](CONFIGURATION_cn.md)）依然成立：持久任务是无人值守
+运行的，所以它的 shell 按任务逐个显式开启。
 
 - `crates/cli/src/config.rs:2574`
 - `crates/cli/src/config.rs:4760`（回归测试）

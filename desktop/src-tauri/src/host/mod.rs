@@ -477,7 +477,7 @@ pub async fn dispatch(host: &SharedHost, endpoint: &str, payload: &Value) -> Val
         }
         // The sidebar terminal tabs (host::terminal): user shells the bridge
         // itself spawns. They are the user's terminals, not the model's —
-        // `allow_shell` does not gate them.
+        // the thread's shell gate (`allow_shell`) does not apply to them.
         "terminal/environment" => terminal::environment(host, args_of(payload)).await,
         "terminal/shells" => terminal::shells(host, args_of(payload)).await,
         "terminal/list" => terminal::list(host, args_of(payload)).await,

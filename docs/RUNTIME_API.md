@@ -235,6 +235,15 @@ accept an empty string to clear a previously-set value:
 }
 ```
 
+`allow_shell` — on a create, a PATCH or a turn — is optional, and the mode
+decides it when the request omits it: `agent` and `yolo` have the shell,
+`plan` has none, and a mode PATCH moves it along. A request that states it
+overrides the mode for that thread or turn (an unattended automation sends
+`false` on purpose). The `/mobile` composer's `shell` box is such an explicit
+value: unticked, the thread has no shell even in `agent` mode. A thread
+stored by an earlier build keeps its recorded value until its mode is
+patched.
+
 **Turns** (within a thread)
 - `POST /v1/threads/{id}/turns` — body `{ "prompt": "…", "attachments": [...] }`.
   `attachments` is optional (absent = the text-only request this route always

@@ -234,8 +234,6 @@ pub struct SandboxConfigToml {
     pub enabled_platforms: Option<Vec<String>>,
     #[serde(default)]
     pub excluded_commands: Option<Vec<String>>,
-    #[serde(default)]
-    pub auto_allow_bash_if_sandboxed: Option<bool>,
     /// Shell command prefixes that never prompt for approval. Matched by the
     /// same arity dictionary the approval prompt uses
     /// (`command_safety::classify_command`), so `"git status"` covers
@@ -850,7 +848,6 @@ pub struct Config {
     /// startup so typos surface immediately instead of silently falling
     /// back to calm. Presentation-only — voice and tone, never behavior.
     pub personality: Option<String>,
-    pub allow_shell: Option<bool>,
     pub approval_policy: Option<String>,
     pub sandbox_mode: Option<String>,
     pub yolo: Option<bool>,
@@ -3128,13 +3125,6 @@ impl Config {
         self.context.project_pack.unwrap_or(true)
     }
 
-    /// Return whether shell execution is allowed. Defaults to `false`: shell
-    /// access must be opted into explicitly (GHSA-72w5-pf8h-xfp4).
-    #[must_use]
-    pub fn allow_shell(&self) -> bool {
-        self.allow_shell.unwrap_or(false)
-    }
-
     /// Return whether local telemetry collection is enabled. Defaults to
     /// `false`: telemetry is opt-in. When enabled, the TelemetrySink writes
     /// capacity analytics events to a local jsonl file post-trust.
@@ -3172,9 +3162,6 @@ impl Config {
             }
             if let Some(excluded) = sandbox.excluded_commands.clone() {
                 runtime.excluded_commands = excluded;
-            }
-            if let Some(auto_allow) = sandbox.auto_allow_bash_if_sandboxed {
-                runtime.auto_allow_bash_if_sandboxed = auto_allow;
             }
             if let Some(prefer_bwrap) = sandbox.prefer_bwrap {
                 runtime.prefer_bwrap = prefer_bwrap;
@@ -4361,9 +4348,6 @@ fn apply_env_overrides(config: &mut Config) -> Result<()> {
             .get_or_insert_with(MemoryConfig::default)
             .enabled = Some(on);
     }
-    if let Ok(value) = app_env("ALLOW_SHELL") {
-        config.allow_shell = Some(parse_env_bool(&value));
-    }
     if let Ok(value) = app_env("APPROVAL_POLICY") {
         config.approval_policy = Some(value);
     }
@@ -4413,12 +4397,6 @@ fn apply_env_overrides(config: &mut Config) -> Result<()> {
             .sandbox
             .get_or_insert_with(SandboxConfigToml::default)
             .excluded_commands = Some(parse_env_list(&value));
-    }
-    if let Ok(value) = app_env("AUTO_ALLOW_BASH_IF_SANDBOXED") {
-        config
-            .sandbox
-            .get_or_insert_with(SandboxConfigToml::default)
-            .auto_allow_bash_if_sandboxed = Some(parse_env_bool(&value));
     }
     if let Ok(value) = app_env("MANAGED_CONFIG_PATH") {
         config.managed_config_path = Some(value);
@@ -4893,7 +4871,6 @@ fn merge_config(base: Config, override_cfg: Config) -> Config {
             .append_system_prompt
             .or(base.append_system_prompt),
         personality: override_cfg.personality.or(base.personality),
-        allow_shell: override_cfg.allow_shell.or(base.allow_shell),
         yolo: override_cfg.yolo.or(base.yolo),
         mode: override_cfg.mode.or(base.mode),
         preset: override_cfg.preset.or(base.preset),
@@ -5636,14 +5613,22 @@ modle = "x"
     use std::ffi::OsString;
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    // GHSA-72w5-pf8h-xfp4 — regression: `allow_shell` must be opt-in.
+    /// The mode decides whether the model has a shell (founder decision
+    /// 2026-12-08), so the two keys that used to are retired: a file that
+    /// still carries them loads — an upgrade must not refuse an old
+    /// config.toml — and startup names them as unread instead of silently
+    /// dropping them.
     #[test]
-    fn allow_shell_defaults_to_false_when_unset() {
-        let config = Config::default();
-        assert_eq!(config.allow_shell, None, "default Config has no opt-in set");
-        assert!(
-            !config.allow_shell(),
-            "Config::allow_shell() must default to false when no opt-in is recorded"
+    fn retired_shell_keys_load_and_are_reported_stale() {
+        let contents = "allow_shell = true\n\n[sandbox]\nauto_allow_bash_if_sandboxed = true\n";
+        let config: Config = toml::from_str(contents).expect("an old config still loads");
+        assert!(config.sandbox.is_some(), "the rest of the table is read");
+        assert_eq!(
+            unknown_config_keys(contents),
+            vec![
+                "allow_shell".to_string(),
+                "sandbox.auto_allow_bash_if_sandboxed".to_string(),
+            ]
         );
     }
 
@@ -12022,7 +12007,6 @@ context_window = 200000
             fail_if_unavailable = true
             enabled_platforms = ["macos"]
             excluded_commands = ["cargo"]
-            auto_allow_bash_if_sandboxed = true
 
             [sandbox.filesystem]
             mode = "write-temp"
@@ -12035,7 +12019,6 @@ context_window = 200000
         assert!(runtime.fail_if_unavailable);
         assert_eq!(runtime.enabled_platforms, ["macos".to_string()]);
         assert_eq!(runtime.excluded_commands, ["cargo".to_string()]);
-        assert!(runtime.auto_allow_bash_if_sandboxed);
         assert!(runtime.prefer_bwrap);
         assert_eq!(runtime.filesystem.mode.as_deref(), Some("write-temp"));
         assert_eq!(runtime.filesystem.writable_roots, [PathBuf::from("/tmp/w")]);

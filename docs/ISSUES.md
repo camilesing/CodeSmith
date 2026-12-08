@@ -106,7 +106,11 @@ Design reference:
 Tightened the default privileges of sub-agents created through
 `task_create` (patched in v0.8.26). Regression guards pin the contract:
 `allow_shell` / shell access must be opted into explicitly, and omitted
-optional fields must not silently enable shell.
+optional fields must not silently enable shell. The contract is the
+`task_create` request field's, and still holds after the top-level
+`allow_shell` config key was retired (the mode decides the shell now; see
+[CONFIGURATION.md](CONFIGURATION.md)): a durable task runs unattended, so
+its shell is opted into per task.
 
 - `crates/cli/src/config.rs:2372`
 - `crates/cli/src/config.rs:4552` (regression test)

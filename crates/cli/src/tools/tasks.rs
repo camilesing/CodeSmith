@@ -705,6 +705,19 @@ impl ToolSpec for TaskShellStartTool {
         ApprovalRequirement::Required
     }
 
+    /// The same rule as `exec_shell`, whose execution this delegates to: in a
+    /// mode that has shell, a command the effective sandbox confines runs
+    /// without a prompt. A background `cargo test` is not riskier than the
+    /// same command in the foreground, and the fail-closed flip plus the
+    /// unsandboxed-fallback check below ride the shared call.
+    fn approval_requirement_for_input(
+        &self,
+        input: &Value,
+        context: &ToolContext,
+    ) -> ApprovalRequirement {
+        ExecShellTool.approval_requirement_for_input(input, context)
+    }
+
     async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
         let mut shell_input = json!({
             "command": required_str(&input, "command")?,
@@ -1719,6 +1732,65 @@ mod tests {
         assert_eq!(requirement(), ApprovalRequirement::Auto);
     }
 
+    /// `task_shell_start` runs its command through `exec_shell`, so it asks
+    /// by the same rule: in a mode that has shell, a command the effective
+    /// sandbox confines is the project's own shell and runs unprompted;
+    /// Plan never rides it, and nothing confining the command means it asks.
+    #[test]
+    fn task_shell_start_asks_by_the_exec_shell_rule() {
+        use codesmith_agent_runtime::mode::AppMode;
+
+        // `exec` is never called: only the prediction reads the backend.
+        #[derive(Debug)]
+        struct StubBackend;
+        #[async_trait::async_trait]
+        impl codesmith_sandbox::runtime::SandboxBackend for StubBackend {
+            fn id(&self) -> &'static str {
+                "stub"
+            }
+
+            fn capabilities(&self) -> codesmith_sandbox::runtime::SandboxBackendCapabilities {
+                unimplemented!("approval_requirement_for_input reads no capabilities")
+            }
+
+            async fn exec(
+                &self,
+                _request: codesmith_sandbox::runtime::SandboxExecRequest,
+            ) -> anyhow::Result<codesmith_sandbox::runtime::SandboxOutput> {
+                unimplemented!("approval_requirement_for_input does not exec")
+            }
+        }
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let input = json!({ "command": "cargo test" });
+        let confined = |mode| {
+            policy_off(ToolContext::new(tmp.path().to_path_buf()))
+                .with_mode(mode)
+                .with_elevated_sandbox_policy(codesmith_sandbox::SandboxPolicy::ExternalSandbox {
+                    network_access: true,
+                })
+                .with_sandbox_backend(std::sync::Arc::new(StubBackend))
+        };
+
+        assert_eq!(
+            TaskShellStartTool.approval_requirement_for_input(&input, &confined(AppMode::Agent)),
+            ApprovalRequirement::Auto
+        );
+        assert_eq!(
+            TaskShellStartTool.approval_requirement_for_input(&input, &confined(AppMode::Plan)),
+            ApprovalRequirement::Required
+        );
+        let unsandboxed = policy_off(ToolContext::new(tmp.path().to_path_buf()))
+            .with_sandbox_runtime(crate::sandbox::SandboxRuntimeConfig {
+                enabled: false,
+                ..crate::sandbox::SandboxRuntimeConfig::default()
+            });
+        assert_eq!(
+            TaskShellStartTool.approval_requirement_for_input(&input, &unsandboxed),
+            ApprovalRequirement::Required
+        );
+    }
+
     #[tokio::test]
     async fn task_stop_requires_a_target_id() {
         let tmp = tempfile::tempdir().expect("tempdir");
@@ -1922,7 +1994,6 @@ mod tests {
                 default_workspace: root,
                 default_model: "deepseek-v4-flash".to_string(),
                 default_mode: "agent".to_string(),
-                allow_shell: false,
                 trust_mode: false,
                 max_subagents: 2,
             },
@@ -2145,7 +2216,6 @@ mod tests {
                 default_workspace: std::env::temp_dir(),
                 default_model: "test-model".to_string(),
                 default_mode: "agent".to_string(),
-                allow_shell: false,
                 trust_mode: false,
                 max_subagents: 2,
             },
@@ -2212,7 +2282,6 @@ mod tests {
                 default_workspace: std::env::temp_dir(),
                 default_model: "test-model".to_string(),
                 default_mode: "agent".to_string(),
-                allow_shell: false,
                 trust_mode: false,
                 max_subagents: 2,
             },
@@ -2282,7 +2351,6 @@ mod tests {
                 default_workspace: std::env::temp_dir(),
                 default_model: "test-model".to_string(),
                 default_mode: "agent".to_string(),
-                allow_shell: false,
                 trust_mode: false,
                 max_subagents: 2,
             },

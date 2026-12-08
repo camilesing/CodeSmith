@@ -1335,7 +1335,7 @@ fn engine_posture_op(state: &ReplState) -> Op {
     Op::ChangeMode {
         posture: TurnPosture {
             mode: state.mode,
-            allow_shell: state.allow_shell,
+            allow_shell: state.mode.shell_allowed(),
             trust_mode: state.trust_mode,
             auto_approve: state.approval_mode == codesmith_agent_runtime::mode::ApprovalMode::Auto,
             approval_mode: state.approval_mode,
@@ -1731,7 +1731,6 @@ mod tests {
             workspace: std::env::temp_dir(),
             config_path: None,
             config_profile: None,
-            allow_shell: false,
             max_subagents: 2,
             skills_dir: std::env::temp_dir(),
             memory_path: std::env::temp_dir().join("memory.md"),
@@ -1777,35 +1776,36 @@ mod tests {
         );
     }
 
-    /// Found in the agent-mode review: leaving Yolo hardcoded `allow_shell =
-    /// false`, so a user who opted in with `allow_shell = true` lost
-    /// `exec_shell` for the rest of the process after one `/yolo` →
-    /// `/mode agent` hop — and the model, with no shell left, ran its
-    /// commands through the unsandboxed `rlm_eval`.
+    /// The shell is the mode's — no config key, no stored flag (founder
+    /// decision 2026-12-08): an Agent session has it, the hops through Yolo
+    /// and coordinator and back keep it, and only Plan drops it. Before
+    /// this a default Agent session had no shell at all and a `/yolo` →
+    /// `/mode agent` hop dropped it again — the model, with no shell left,
+    /// ran its commands through the unsandboxed `rlm_eval`.
     #[test]
-    fn leaving_yolo_keeps_the_configured_shell_opt_in() {
-        let config = crate::config::Config {
-            allow_shell: Some(true),
-            ..Default::default()
+    fn the_shell_follows_the_mode_through_every_switch() {
+        let posture_shell = |state: &ReplState| {
+            let Op::ChangeMode { posture } = engine_posture_op(state) else {
+                panic!("the posture op is a ChangeMode");
+            };
+            posture.allow_shell
         };
-        let mut state = ReplState::new(test_options(), &config);
+        let mut state = ReplState::new(test_options(), &crate::config::Config::default());
+        assert_eq!(state.mode, AppMode::Agent);
+        assert!(posture_shell(&state), "Agent starts with the shell");
+
+        state.set_mode(AppMode::Plan);
+        assert!(!posture_shell(&state), "Plan has no shell");
+
         state.set_mode(AppMode::Yolo);
-        assert!(state.allow_shell, "yolo turns shell on");
+        assert!(posture_shell(&state));
         state.set_mode(AppMode::Agent);
-        assert!(
-            state.allow_shell,
-            "the configured opt-in returns with the mode"
-        );
-        // A user who never opted in still gets no shell back.
-        let mut plain = ReplState::new(test_options(), &crate::config::Config::default());
-        plain.set_mode(AppMode::Yolo);
-        plain.set_mode(AppMode::Agent);
-        assert!(!plain.allow_shell);
-        // The coordinator hop restores it the same way.
-        let mut coordinator = ReplState::new(test_options(), &config);
-        coordinator.set_mode(AppMode::Coordinator);
-        coordinator.set_mode(AppMode::Agent);
-        assert!(coordinator.allow_shell);
+        assert!(posture_shell(&state), "leaving yolo keeps the shell");
+
+        state.set_mode(AppMode::Coordinator);
+        assert!(posture_shell(&state));
+        state.set_mode(AppMode::Agent);
+        assert!(posture_shell(&state), "leaving coordinator keeps the shell");
     }
 
     /// The op a posture sync sends is the posture `submit` would put on the

@@ -103,7 +103,6 @@ DeepSeek 用户，配置文件里的 `base_url` 仍会被它覆盖。
 | `notes_path` | 将笔记保留在仓库内 |
 | `personality` | 按仓库的语气/风格叠加（`"calm"` / `"playful"`） |
 | `max_subagents` | 为受限仓库钳制并发数（钳制在 1..=20） |
-| `allow_shell` | 设为 `false` 以关闭 shell 工具访问 |
 | `instructions` | **整体替换**用户数组；`instructions = []` 为该仓库清空列表 |
 
 `approval_policy` 与 `sandbox_mode` 只允许朝收紧方向移动：项目可以把
@@ -564,7 +563,6 @@ default_text_model = "codesmith-coder:1.3b"
 - `CODESMITH_DISABLE_AUTO_MEMORY`（`1`/`true` 退出默认开启的用户记忆；记忆级联中优先级最高的一步）
 - `CODESMITH_SIMPLE`（`1`/`true` 精简模式——裁剪功能并关闭记忆）
 - `CODESMITH_REMOTE` / `CODESMITH_REMOTE_MEMORY_DIR`（远程模式；只有显式设置记忆目录时记忆才保持开启）
-- `CODESMITH_ALLOW_SHELL`（`1`/`true` 启用）
 - `CODESMITH_APPROVAL_POLICY`（`on-request|untrusted|never|auto|suggest`）
 - `CODESMITH_SANDBOX_MODE`（`read-only|workspace-write|danger-full-access|external-sandbox`）
 - `CODESMITH_SANDBOX_BACKEND` / `CODESMITH_SANDBOX_URL` / `CODESMITH_SANDBOX_API_KEY`
@@ -572,7 +570,7 @@ default_text_model = "codesmith-coder:1.3b"
   密钥以 Bearer token 发送）
 - `CODESMITH_SANDBOX_ENABLED`、`CODESMITH_SANDBOX_FAIL_IF_UNAVAILABLE`、
   `CODESMITH_SANDBOX_ENABLED_PLATFORMS`、`CODESMITH_SANDBOX_EXCLUDED_COMMANDS`、
-  `CODESMITH_AUTO_ALLOW_BASH_IF_SANDBOXED`、`CODESMITH_PREFER_BWRAP`
+  `CODESMITH_PREFER_BWRAP`
   （`[sandbox]` 表的字段级覆盖；参见 [SANDBOX_cn.md](SANDBOX_cn.md)）
 - `CODESMITH_SEARCH_PROVIDER` / `CODESMITH_SEARCH_API_KEY`（覆盖 `[search]` 表）
 - `CODESMITH_CORS_ORIGINS`（逗号分隔的额外 CORS origin，用于 `serve --http`；
@@ -888,7 +886,11 @@ DeepSeek V4 前缀缓存使得 token 标签很重要。这些数量是分开维�
   严格模式。带根级备选的 schema 保持非严格，以免改变 optional/one-of
   工具语义。
 - `reasoning_effort`（字符串，可选）：`off`、`low`、`medium`、`high`、`max` 或 `auto`；默认为已配置的 UI 档位。DeepSeek 平台通过顶层 `thinking` / `reasoning_effort` 字段接收。NVIDIA NIM 通过 `chat_template_kwargs` 接收等价设置。
-- `allow_shell`（布尔，可选）：默认为 `false`——shell 执行必须显式开启。
+- shell 访问没有对应的键。它曾是 `allow_shell`（并用
+  `[sandbox] auto_allow_bash_if_sandboxed` 跳过审批提示），直到 v0.13.0；
+  两者均已退役，改由模式决定：Plan 没有 shell；Agent 对沙箱约束在工作区内的
+  命令免提示执行，其余命令仍然询问；YOLO 全部放行。仍带有这两个键的文件
+  可以正常加载，启动时会提示它们未被读取。
 - `telemetry`（布尔，可选，默认 `false`）：可选择加入的**仅本地**遥测。当为 `true` 时，容量决策分析事件会在通过工作区信任边界后写入 `~/.codesmith/telemetry/events.jsonl`。绝不联网；接收器在信任前在内存中排队，仅在信任后才附加（写入），因此在获得同意之前不会有任何工作区控制的数据落盘。事件携带临时的按会话 id，而不是持久线程 id。
 - `telemetry_otlp`（表，可选）：可选择加入的 OTLP/HTTP 导出——本地接收器的联网对应物。表不存在（或 `url` 为空）意味着导出器从不构造：关闭时零网络是有测试保障的合同。
 
@@ -933,7 +935,7 @@ DeepSeek V4 前缀缓存使得 token 标签很重要。这些数量是分开维�
   可在 `[sandbox]` 下设置：`enabled`、`fail_if_unavailable`
   （默认 `true`——要求沙箱的策略无法强制执行时拒绝；`false` 为
   显式选择的降级回退，命令无约束运行）、
-  `enabled_platforms`、`excluded_commands`、`auto_allow_bash_if_sandboxed`，
+  `enabled_platforms`、`excluded_commands`，
   以及 `[sandbox.filesystem]` 和 `[sandbox.network]` 表（`prefer_bwrap`
   已废弃并被忽略）。
   Shell 结果会同时报告请求的和实际生效的沙箱元数据，使回退行为

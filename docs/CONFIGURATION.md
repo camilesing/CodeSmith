@@ -116,7 +116,6 @@ Supported keys in the project overlay (top-level fields only):
 | `notes_path` | keep notes in-repo |
 | `personality` | per-repo voice/tone overlay (`"calm"` / `"playful"`) |
 | `max_subagents` | clamp concurrency for a constrained repo (clamped to 1..=20) |
-| `allow_shell` | gate shell tool access on `false` |
 | `instructions` | **replaces** the user's array wholesale; `instructions = []` clears it for this repo |
 
 `approval_policy` and `sandbox_mode` may only move in the tightening
@@ -611,7 +610,6 @@ Remaining app-level variables:
 - `CODESMITH_DISABLE_AUTO_MEMORY` (`1`/`true` opts out of the on-by-default user memory; highest-priority step of the memory cascade)
 - `CODESMITH_SIMPLE` (`1`/`true` bare/simple mode — trims features and closes memory)
 - `CODESMITH_REMOTE` / `CODESMITH_REMOTE_MEMORY_DIR` (remote mode; memory stays on only when an explicit memory dir is set)
-- `CODESMITH_ALLOW_SHELL` (`1`/`true` enables)
 - `CODESMITH_APPROVAL_POLICY` (`on-request|untrusted|never|auto|suggest`)
 - `CODESMITH_SANDBOX_MODE` (`read-only|workspace-write|danger-full-access|external-sandbox`)
 - `CODESMITH_SANDBOX_BACKEND` / `CODESMITH_SANDBOX_URL` / `CODESMITH_SANDBOX_API_KEY`
@@ -619,7 +617,7 @@ Remaining app-level variables:
   `http://localhost:8080`, key is sent as a Bearer token)
 - `CODESMITH_SANDBOX_ENABLED`, `CODESMITH_SANDBOX_FAIL_IF_UNAVAILABLE`,
   `CODESMITH_SANDBOX_ENABLED_PLATFORMS`, `CODESMITH_SANDBOX_EXCLUDED_COMMANDS`,
-  `CODESMITH_AUTO_ALLOW_BASH_IF_SANDBOXED`, `CODESMITH_PREFER_BWRAP`
+  `CODESMITH_PREFER_BWRAP`
   (field-level overrides of the `[sandbox]` table; see [SANDBOX.md](SANDBOX.md))
 - `CODESMITH_SEARCH_PROVIDER` / `CODESMITH_SEARCH_API_KEY` (override the
   `[search]` table)
@@ -984,8 +982,12 @@ and the capacity controller remains disabled unless configured.
   DeepSeek beta strict mode. Schemas with root alternatives stay
   non-strict so optional/one-of tool semantics are unchanged.
 - `reasoning_effort` (string, optional): `off`, `low`, `medium`, `high`, `max`, or `auto`; defaults to the configured UI tier. DeepSeek Platform receives top-level `thinking` / `reasoning_effort` fields. NVIDIA NIM receives equivalent settings through `chat_template_kwargs`.
-- `allow_shell` (bool, optional): defaults to `false` — shell execution must
-  be opted into explicitly.
+- Shell access has no key. It was `allow_shell` (with
+  `[sandbox] auto_allow_bash_if_sandboxed` for the prompt skip) until
+  v0.13.0; both are retired and the mode decides: Plan has no shell, Agent
+  runs a command the sandbox confines to the workspace without a prompt and
+  asks for the rest, YOLO runs everything. A file that still carries either
+  key loads, and startup names it as unread.
 - `telemetry` (bool, optional, default `false`): opt-in **local-only** telemetry. When `true`, capacity-decision analytics events are written to `~/.codesmith/telemetry/events.jsonl` after the workspace trust boundary passes. Never networked; the sink queues in-memory pre-trust and attaches (writes) only post-trust, so no workspace-controlled data reaches disk before consent. Events carry an ephemeral per-session id, not the durable thread id.
 - `telemetry_otlp` (table, optional): opt-in OTLP/HTTP export — the networked
   counterpart of the local sink. Absent table (or empty `url`) means the
@@ -1041,7 +1043,7 @@ and the capacity controller remains disabled unless configured.
   (default `true` — refuse when a sandbox-demanding policy cannot be
   enforced; `false` runs unconfined as a degraded, explicitly-opted-out
   fallback),
-  `enabled_platforms`, `excluded_commands`, `auto_allow_bash_if_sandboxed`,
+  `enabled_platforms`, `excluded_commands`,
   plus `[sandbox.filesystem]` and `[sandbox.network]` tables
   (`prefer_bwrap` is deprecated and ignored).
   Shell results report both requested and effective sandbox metadata so fallback

@@ -1699,7 +1699,13 @@ impl RuntimeThreadManager {
             .mode
             .filter(|m| !m.trim().is_empty())
             .unwrap_or_else(|| "agent".to_string());
-        let allow_shell = req.allow_shell.unwrap_or_else(|| self.config.allow_shell());
+        // The mode decides the shell (`AppMode::shell_allowed`). A request
+        // that states `allow_shell` itself is a client's own restriction (an
+        // unattended automation, a durable task) or grant, and is kept as
+        // the thread's value.
+        let allow_shell = req
+            .allow_shell
+            .unwrap_or_else(|| parse_mode(&mode).shell_allowed());
         let trust_mode = req.trust_mode.unwrap_or(false);
         let auto_approve = req.auto_approve.unwrap_or(false);
 
@@ -1923,6 +1929,16 @@ impl RuntimeThreadManager {
                 {
                     thread.mode = mode.clone();
                     changes.insert("mode".to_string(), json!(mode));
+                    // The mode owns the shell: a mode PATCH carries it
+                    // along, unless the same request states its own value
+                    // (applied above).
+                    if req.allow_shell.is_none() {
+                        let allow_shell = parse_mode(&mode).shell_allowed();
+                        if thread.allow_shell != allow_shell {
+                            thread.allow_shell = allow_shell;
+                            changes.insert("allow_shell".to_string(), json!(allow_shell));
+                        }
+                    }
                 }
                 if let Some(title) = req.title {
                     // Empty string clears a previously-set title and reverts to derived.
@@ -2637,7 +2653,13 @@ impl RuntimeThreadManager {
         // launches — turning `auto_approve` off is the case that matters.
         thread = self.get_thread(thread_id).await?;
         let mode = parse_mode(req_mode.as_deref().unwrap_or(&thread.mode));
-        let allow_shell = req_allow_shell.unwrap_or(thread.allow_shell);
+        // The turn's mode decides its shell. A request that states
+        // `allow_shell` itself wins, and a turn that names no mode keeps
+        // the thread's stored value — so a thread created before the mode
+        // owned the shell keeps its restriction until it is patched.
+        let allow_shell = req_allow_shell
+            .or_else(|| req_mode.as_deref().map(|_| mode.shell_allowed()))
+            .unwrap_or(thread.allow_shell);
         let trust_mode = req_trust_mode.unwrap_or(thread.trust_mode);
         let auto_approve = req_auto_approve.unwrap_or(thread.auto_approve);
         let settings = crate::settings::Settings::load_off_runtime()
@@ -6533,6 +6555,57 @@ pub(crate) mod tests {
 
         assert!(!thread.auto_approve);
         assert_eq!(thread.coherence_state, CoherenceState::Healthy);
+        Ok(())
+    }
+
+    /// The mode owns a thread's shell (`AppMode::shell_allowed`): a thread
+    /// created without `allow_shell` gets its mode's value, a request that
+    /// states one keeps it (an unattended automation's restriction), and a
+    /// mode `PATCH` carries the shell along unless it states its own.
+    #[tokio::test]
+    async fn a_threads_shell_follows_its_mode() -> Result<()> {
+        let manager = test_manager(test_runtime_dir())?;
+        let create = |mode: Option<&str>, allow_shell: Option<bool>| {
+            manager.create_thread(CreateThreadRequest {
+                mode: mode.map(str::to_string),
+                allow_shell,
+                ..create_request(None)
+            })
+        };
+
+        // No mode, no shell flag: the agent default, with the shell.
+        assert!(create(None, None).await?.allow_shell);
+        assert!(!create(Some("plan"), None).await?.allow_shell);
+        assert!(create(Some("yolo"), None).await?.allow_shell);
+        // A request that states its own value is a restriction that stands.
+        assert!(!create(Some("agent"), Some(false)).await?.allow_shell);
+
+        // A mode PATCH moves the shell with it...
+        let thread = create(Some("agent"), None).await?;
+        let patched = manager
+            .update_thread(
+                &thread.id,
+                UpdateThreadRequest {
+                    mode: Some("plan".to_string()),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        assert!(!patched.allow_shell, "plan has no shell");
+        // ...unless the same request states its own value.
+        let patched = manager
+            .update_thread(
+                &thread.id,
+                UpdateThreadRequest {
+                    mode: Some("agent".to_string()),
+                    allow_shell: Some(false),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        assert_eq!(patched.mode, "agent");
+        assert!(!patched.allow_shell, "an explicit value is kept");
+
         Ok(())
     }
 

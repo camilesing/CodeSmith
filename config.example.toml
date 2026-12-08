@@ -166,10 +166,9 @@ memory_path = "~/.codesmith/memory.md"
 # ─────────────────────────────────────────────────────────────────────────────────
 # Security
 # ─────────────────────────────────────────────────────────────────────────────────
-# Shell access is opt-in (GHSA-72w5-pf8h-xfp4 regression default): when unset
-# the shell tool stays gated behind approval. Uncomment only for trusted,
-# local workflows where the shell gate is genuinely in the way.
-# allow_shell = true
+# The mode decides whether the model has a shell; there is no config key for
+# it. Plan has none, Agent runs a command the sandbox confines to the
+# workspace without a prompt and asks for the rest, YOLO runs everything.
 approval_policy = "on-request" # on-request | untrusted | never
 sandbox_mode = "workspace-write" # read-only | workspace-write | danger-full-access | external-sandbox
 
@@ -339,8 +338,6 @@ max_subagents = 10
 #                                    # false = run unconfined (degraded, explicit opt-out)
 # enabled_platforms = ["macos", "linux"]
 # excluded_commands = []             # program names or command prefixes never sandboxed
-# auto_allow_bash_if_sandboxed = true  # skip the approval prompt for shell calls
-#                                      # that ran inside the sandbox
 # prefer_bwrap = false               # same as the top-level flat key
 #
 # [sandbox.filesystem]               # path-level read/write policy
@@ -873,8 +870,6 @@ base_url = "https://api.deepseek.com/beta"
 
 [profiles.dev]
 api_key = "DEV_DEEPSEEK_API_KEY"
-# Same GHSA opt-in rule as the top-level key — shown commented on purpose.
-# allow_shell = true
 
 [profiles.nvidia-nim]
 provider = "nvidia-nim"

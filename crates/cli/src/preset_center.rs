@@ -199,9 +199,6 @@ pub fn catalog() -> &'static [CatalogKey] {
         "sandbox.excluded_commands", KeyKind::StringList, Safety, false, false,
         "Excluded commands", "豁免命令",
         "Commands that skip the sandbox", "跳过沙箱的命令";
-        "sandbox.auto_allow_bash_if_sandboxed", KeyKind::Bool, Safety, false, false,
-        "Auto-allow under sandbox", "沙箱下自动放行",
-        "Auto-allow shell when sandboxed", "沙箱生效时自动放行 shell";
         "sandbox.auto_allow", KeyKind::StringList, Safety, false, false,
         "Auto-allow prefixes", "自动放行前缀",
         "Shell prefixes that never prompt", "不再提示审批的命令前缀";
@@ -790,10 +787,6 @@ fn effective_value(config: &Config, path: &str) -> Option<Json> {
                 .and_then(|s| s.excluded_commands.as_ref()),
         ),
         "sandbox.auto_allow" => list(config.sandbox.as_ref().and_then(|s| s.auto_allow.as_ref())),
-        "sandbox.auto_allow_bash_if_sandboxed" => b(config
-            .sandbox
-            .as_ref()
-            .and_then(|s| s.auto_allow_bash_if_sandboxed)),
         "sandbox.prefer_bwrap" => b(config.sandbox.as_ref().and_then(|s| s.prefer_bwrap)),
         "sandbox.filesystem.mode" => s(config
             .sandbox

@@ -83,6 +83,21 @@ impl AppMode {
             Self::Yolo | Self::Coordinator => Self::Agent,
         }
     }
+
+    /// Whether this mode registers the shell tools. The mode is the only
+    /// source of the shell posture (founder decision 2026-12-08): `Plan` has
+    /// no shell, every other mode does. This replaces the retired
+    /// `allow_shell` config key.
+    ///
+    /// Known limitation: this is the registration gate only. Whether a
+    /// registered command runs without a prompt is `exec_shell`'s own call —
+    /// a command the effective sandbox confines runs unprompted, anything
+    /// else asks — so a session with no effective sandbox still prompts for
+    /// every command.
+    #[must_use]
+    pub fn shell_allowed(self) -> bool {
+        !matches!(self, Self::Plan)
+    }
 }
 
 /// Determines when tool executions require user approval.
@@ -212,6 +227,14 @@ mod tests {
         assert_eq!(AppMode::Coordinator.cycle_next(true), AppMode::Agent);
         // Sitting in coordinator with the feature off still exits the ring.
         assert_eq!(AppMode::Coordinator.cycle_next(false), AppMode::Agent);
+    }
+
+    #[test]
+    fn only_plan_has_no_shell() {
+        assert!(!AppMode::Plan.shell_allowed());
+        for mode in [AppMode::Agent, AppMode::Yolo, AppMode::Coordinator] {
+            assert!(mode.shell_allowed(), "{mode:?}");
+        }
     }
 
     #[test]

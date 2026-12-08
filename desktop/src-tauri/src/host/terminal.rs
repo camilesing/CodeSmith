@@ -1,8 +1,8 @@
 //! The sidebar terminal tabs (`client-ui-sidebar-terminal` over the
 //! `terminal/*` remote): session-owned interactive shells the bridge itself
 //! spawns on a PTY. They are the user's terminals, not the model's — the
-//! config's `allow_shell` gates the model's shell tool and does not apply
-//! here.
+//! thread's shell gate (its `allow_shell`, decided by the mode) covers the
+//! model's shell tool and does not apply here.
 //!
 //! The wire contract is upstream's `terminal-controller` (the shapes are
 //! pinned by its generated `typert.remote-client`): `environment`, `shells`,
