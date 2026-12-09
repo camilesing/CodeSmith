@@ -373,6 +373,12 @@ pub struct SessionMetadata {
     /// Optional mode label (agent/plan/etc.)
     #[serde(default)]
     pub mode: Option<String>,
+    /// Hidden from the default list in clients that know about archive. The
+    /// CLI resume list still shows it (there is no CLI archive command yet);
+    /// the desktop bridge writes this through `PATCH /v1/threads/{id}`.
+    /// Additive: sessions written before the field existed load as active.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub archived: bool,
     /// Accumulated cost data for persisted billing and high-water mark.
     #[serde(default)]
     pub cost: SessionCostSnapshot,
@@ -620,6 +626,13 @@ impl FileSessionStore {
     /// Return the resolved sessions directory path.
     pub fn sessions_dir(&self) -> &Path {
         &self.sessions_dir
+    }
+
+    /// Whether a session file exists for `id`. Reads no content — callers
+    /// that only need presence (a list row, an SSE open) avoid parsing a
+    /// large transcript.
+    pub fn session_exists(&self, id: &str) -> std::io::Result<bool> {
+        Ok(self.validated_session_path(id)?.exists())
     }
 
     /// Save a session to disk using atomic write (temp file + fsync + rename).
@@ -1298,6 +1311,7 @@ pub fn create_saved_session_with_id_and_mode(
             reported_model: None,
             workspace: workspace.to_path_buf(),
             mode: mode.map(str::to_string),
+            archived: false,
             cost: SessionCostSnapshot::default(),
             parent_session_id: None,
             forked_from_message_count: None,
@@ -1711,6 +1725,7 @@ mod tests {
                 reported_model: None,
                 workspace: workspace.to_path_buf(),
                 mode: None,
+                archived: false,
                 cost: SessionCostSnapshot::default(),
                 parent_session_id: None,
                 forked_from_message_count: None,
@@ -1749,6 +1764,7 @@ mod tests {
                 reported_model: None,
                 workspace: workspace.to_path_buf(),
                 mode: Some("yolo".to_string()),
+                archived: false,
                 cost: SessionCostSnapshot::default(),
                 parent_session_id: None,
                 forked_from_message_count: None,

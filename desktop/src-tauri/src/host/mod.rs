@@ -821,9 +821,8 @@ fn session_row(t: ThreadSummary, cwd: &std::path::Path) -> Value {
 }
 
 pub(super) async fn session_list(host: &HostState) -> Value {
-    // `limit=500` is the runtime's clamp. The saved-session import adds one
-    // thread per legacy conversation, so the old 200 cut could hide the
-    // oldest rows of a long history.
+    // `limit=500` is the runtime's clamp. The list merges the runtime threads
+    // with the saved-session store, so a long CLI history must fit the page.
     let (summaries, records) = tokio::join!(
         host.backend
             .get::<Vec<ThreadSummary>>("/v1/threads/summary?limit=500"),

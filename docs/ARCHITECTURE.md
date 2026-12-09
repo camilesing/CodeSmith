@@ -56,15 +56,17 @@ in the top-level and `docs/` markdown resolvable, and the JSON Schemas under
   round-9 split); the
   file provider (`FileSessionStore`, one JSON file per session +
   crash checkpoints) lives in the same module — provider-in-framework by
-  the `FileKeyringStore` precedent. Consumers: the CLI REPL resume flow
-  and the runtime API's session endpoints (dyn-dispatched). Known
-  limitation: single writer per session; the app-server thread runtime
-  keeps its own store (`codesmith-state`) as a query index and does not
-  persist REPL sessions — extending resume there means consuming this
-  seam, not building a third format (a `ThreadResumeParams.session_id`
-  extension was considered and dropped: the CLI runtime API already
-  serves resume-from-session, and core/app-server have no
-  agent-runtime edge today).
+  the `FileKeyringStore` precedent. Consumers: the CLI REPL resume flow,
+  the runtime API's session endpoints (dyn-dispatched), and the runtime
+  threads — a top-level runtime thread is session-backed: every completed
+  turn writes its engine transcript back through this seam
+  (`runtime_threads::persist_session_snapshot`), engine seeding loads the
+  saved session, and `GET /v1/threads/{id}` projects history from it on
+  read. The runtime's turn/item files are the live execution projection,
+  not a second conversation store. Sub-agent threads (`origin =
+  "subagent"`) keep no saved session. Known limitation: single writer per
+  session (a CLI and a serve process resuming one conversation
+  last-write-win); `codesmith-state` remains a query index.
   The durable record of a REPL / ACP transcript is the append-only
   **session journal** (`session/src/journal.rs`, seam
   `SessionJournal`, file provider `FileSessionJournal` →
@@ -82,7 +84,8 @@ in the top-level and `docs/` markdown resolvable, and the JSON Schemas under
   journal alone — the session-log form of "model-visible means logged".
   Exec runs and interactive/ACP sub-agents keep no session journal;
   runtime-API threads use their own event stream instead (the desktop
-  bridge), and their in-process children write the child-session record
+  bridge) and write a `SavedSession` snapshot at each completed top-level
+  turn, and their in-process children write the child-session record
   below. Utility calls sharing the client (compaction summaries) are not
   journaled.
   The **child-session journal** (`agent-runtime/src/child_journal.rs`,

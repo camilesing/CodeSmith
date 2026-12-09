@@ -4,12 +4,26 @@
 //! semantics (threads, turns, items, interrupt/steer, and replayable events).
 //!
 //! Recording-layer role (one of four layers; each owning module states its
-//! role): the per-thread JSONL event stream this module appends is the
-//! **durable authoritative record** — append-only, replayable, the
-//! substrate the HTTP API serves history from. The other layers are
-//! downstream of a transcript like this one: `SavedSession` files snapshot
-//! it for resume, the SQLite store (`codesmith-state`) indexes it for
-//! queries, and projections fold from it at load.
+//! role): for a **session-backed thread** — every CLI/ACP conversation and
+//! every top-level runtime thread after its first turn — the saved session
+//! (`~/.codesmith/sessions/<id>.json`) is the conversation record. This
+//! module's turn/item files are that thread's live execution projection, and
+//! the HTTP detail endpoint projects history from the session on read rather
+//! than storing an imported copy. Every completed turn writes its settled
+//! transcript back to the session, so `codesmith --resume` sees UI turns and
+//! the desktop sees CLI turns.
+//!
+//! The per-thread JSONL event stream remains this module's durable activity
+//! record: append-only, replayable, and the live tail clients follow.
+//! Sub-agent threads (`origin = "subagent"`) keep no session; their child
+//! journal is their record. The SQLite store (`codesmith-state`) indexes
+//! threads for queries.
+//!
+//! Known limitations: single writer per session (the session store's own
+//! rule — a CLI and a serve process resuming the same conversation at once
+//! last-write-wins); a turn that emits no `SessionUpdated` (event channel
+//! full, or a failure before any append) is not written back; and an
+//! abandoned blank UI thread has no session file until its first turn.
 
 // Background-task runtime — runs alongside the REPL. Raw stdio prints
 // here would land on whichever terminal the foreground REPL happens to
@@ -50,7 +64,10 @@ use codesmith_agent_runtime::ops::{Op, TurnPosture};
 use codesmith_agent_runtime::tool_state::goal::{
     GoalSnapshot, SharedGoalState, new_shared_goal_state, new_shared_goal_state_from_host,
 };
-use codesmith_session::store::SavedSession;
+use codesmith_session::store::{
+    FileSessionStore, SavedSession, SessionMetadata, create_saved_session_with_id_and_mode,
+    update_session,
+};
 
 mod subagent_journal;
 
@@ -1373,6 +1390,10 @@ pub struct RuntimeThreadManager {
     active: Arc<Mutex<ActiveThreads>>,
     event_tx: broadcast::Sender<RuntimeEventRecord>,
     manager_cfg: RuntimeThreadManagerConfig,
+    /// The saved-session store, when the host has one: the conversation
+    /// record the runtime writes back at every turn end and reads for engine
+    /// seeding. `None` in tests and hosts with no session store.
+    sessions: Option<Arc<FileSessionStore>>,
     cancel_token: CancellationToken,
     task_manager: Arc<StdMutex<Option<crate::task_manager::SharedTaskManager>>>,
     automations: Arc<StdMutex<Option<crate::automation_manager::SharedAutomationManager>>>,
@@ -1415,6 +1436,7 @@ impl RuntimeThreadManager {
             active: Arc::new(Mutex::new(ActiveThreads::default())),
             event_tx,
             manager_cfg,
+            sessions: None,
             cancel_token: CancellationToken::new(),
             task_manager: Arc::new(StdMutex::new(None)),
             automations: Arc::new(StdMutex::new(None)),
@@ -1422,6 +1444,15 @@ impl RuntimeThreadManager {
         };
         manager.recover_interrupted_state()?;
         Ok(manager)
+    }
+
+    /// Attach the saved-session store: turns write back to it and engine
+    /// seeding prefers its transcript. Without one the manager keeps only its
+    /// own runtime record (tests, hosts with no CLI session store).
+    #[must_use]
+    pub fn with_session_store(mut self, store: Arc<FileSessionStore>) -> Self {
+        self.sessions = Some(store);
+        self
     }
 
     /// Attach the durable task manager so model-visible task tools work inside
@@ -1762,6 +1793,17 @@ impl RuntimeThreadManager {
         self.store.thread_exists(thread_id)
     }
 
+    /// Whether a turn is currently claimed on the thread (the summary
+    /// handler's `running` flag for session-backed rows).
+    pub async fn has_active_turn(&self, thread_id: &str) -> bool {
+        self.active
+            .lock()
+            .await
+            .engines
+            .get(thread_id)
+            .is_some_and(|state| state.active_turn.is_some())
+    }
+
     pub async fn list_threads(
         &self,
         filter: ThreadListFilter,
@@ -2020,6 +2062,9 @@ impl RuntimeThreadManager {
             }
         }
 
+        let mirror = changes
+            .keys()
+            .any(|key| matches!(key.as_str(), "title" | "model" | "mode" | "archived"));
         if !changes.is_empty() {
             self.emit_event(
                 &thread.id,
@@ -2033,8 +2078,50 @@ impl RuntimeThreadManager {
             )
             .await?;
         }
+        // The session is canonical for the conversation metadata, and the
+        // detail read projects it — a thread-only write would be invisible.
+        if mirror {
+            self.mirror_session_metadata(&thread).await?;
+        }
 
         Ok(thread)
+    }
+
+    /// Mirror thread metadata a client can edit (title/model/mode/archive)
+    /// onto the session file, when there is one. A thread with no session
+    /// (a blank UI conversation) has nothing to mirror; the first turn's
+    /// write-back creates it with these values.
+    async fn mirror_session_metadata(&self, thread: &ThreadRecord) -> Result<()> {
+        let Some(store) = self.sessions.clone() else {
+            return Ok(());
+        };
+        if thread.is_subagent() {
+            return Ok(());
+        }
+        let thread = thread.clone();
+        tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+            let mut saved = match store.load_session(&thread.id) {
+                Ok(saved) => saved,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(err) => return Err(err),
+            };
+            if let Some(title) = thread
+                .title
+                .as_deref()
+                .map(str::trim)
+                .filter(|title| !title.is_empty())
+            {
+                saved.metadata.title = title.to_string();
+            }
+            saved.metadata.model = thread.model.clone();
+            saved.metadata.mode = Some(thread.mode.clone());
+            saved.metadata.archived = thread.archived;
+            saved.metadata.workspace = thread.workspace.clone();
+            store.save_session(&saved).map(|_| ())
+        })
+        .await
+        .map_err(|err| anyhow!("session metadata mirror task failed: {err}"))?
+        .map_err(anyhow::Error::from)
     }
 
     pub async fn get_thread_detail(&self, id: &str) -> Result<ThreadDetail> {
@@ -2290,26 +2377,67 @@ impl RuntimeThreadManager {
         forked.queue = Vec::new();
         self.store.save_thread(&forked)?;
 
-        let source_turns = self.store.list_turns_for_thread(&source.id)?;
-        for source_turn in source_turns {
-            let mut cloned_turn = source_turn.clone();
-            cloned_turn.id = format!("turn_{}", &Uuid::new_v4().to_string()[..8]);
-            cloned_turn.thread_id = forked.id.clone();
-            cloned_turn.item_ids.clear();
-            self.store.save_turn(&cloned_turn)?;
-
-            let items = self.store.list_items_for_turn(&source_turn.id)?;
-            for item in items {
-                let mut cloned_item = item.clone();
-                cloned_item.id = format!("item_{}", &Uuid::new_v4().to_string()[..8]);
-                cloned_item.turn_id = cloned_turn.id.clone();
-                self.store.save_item(&cloned_item)?;
-                cloned_turn.item_ids.push(cloned_item.id.clone());
+        // A session-backed thread's conversation is its session file: the
+        // fork gets its own copy of that file, so the detail projection and
+        // engine seeding carry the history without duplicating it into turn
+        // records. Threads without a session fall back to the turn copy.
+        let session_copied = match (
+            self.sessions.clone(),
+            self.load_saved_session(&source.id).await,
+        ) {
+            (Some(store), Some(mut saved)) => {
+                let source_id = source.id.clone();
+                let forked_id = forked.id.clone();
+                let title = forked.title.clone();
+                let model = forked.model.clone();
+                let workspace = forked.workspace.clone();
+                let mode = forked.mode.clone();
+                tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+                    let message_count = saved.messages.len();
+                    saved.metadata.id = forked_id;
+                    saved.metadata.parent_session_id = Some(source_id);
+                    saved.metadata.forked_from_message_count = Some(message_count);
+                    saved.metadata.created_at = now;
+                    saved.metadata.updated_at = now;
+                    saved.metadata.model = model;
+                    saved.metadata.workspace = workspace;
+                    saved.metadata.mode = Some(mode);
+                    saved.metadata.archived = false;
+                    if let Some(title) = title.filter(|title| !title.trim().is_empty()) {
+                        saved.metadata.title = title;
+                    }
+                    store.save_session(&saved).map(|_| ())
+                })
+                .await
+                .map_err(|err| anyhow!("fork session copy task failed: {err}"))?
+                .map_err(anyhow::Error::from)?;
+                true
             }
-            self.store.save_turn(&cloned_turn)?;
-            forked.latest_turn_id = Some(cloned_turn.id.clone());
-            forked.updated_at = now;
-            self.store.save_thread(&forked)?;
+            _ => false,
+        };
+
+        if !session_copied {
+            let source_turns = self.store.list_turns_for_thread(&source.id)?;
+            for source_turn in source_turns {
+                let mut cloned_turn = source_turn.clone();
+                cloned_turn.id = format!("turn_{}", &Uuid::new_v4().to_string()[..8]);
+                cloned_turn.thread_id = forked.id.clone();
+                cloned_turn.item_ids.clear();
+                self.store.save_turn(&cloned_turn)?;
+
+                let items = self.store.list_items_for_turn(&source_turn.id)?;
+                for item in items {
+                    let mut cloned_item = item.clone();
+                    cloned_item.id = format!("item_{}", &Uuid::new_v4().to_string()[..8]);
+                    cloned_item.turn_id = cloned_turn.id.clone();
+                    self.store.save_item(&cloned_item)?;
+                    cloned_turn.item_ids.push(cloned_item.id.clone());
+                }
+                self.store.save_turn(&cloned_turn)?;
+                forked.latest_turn_id = Some(cloned_turn.id.clone());
+                forked.updated_at = now;
+                self.store.save_thread(&forked)?;
+            }
         }
 
         self.emit_event(
@@ -2450,13 +2578,15 @@ impl RuntimeThreadManager {
         Ok((forked, original_user_text))
     }
 
-    /// Import one saved REPL session as a runtime thread, idempotently.
+    /// Materialize a saved session as a runtime thread record, idempotently.
     ///
-    /// The thread id IS the saved session id: the desktop's session list and
-    /// the CLI's saved-session store then name the same conversation, and a
-    /// later start that finds the thread already present leaves it untouched
-    /// (no duplicate rows). The saved file is a one-way snapshot — turns
-    /// added through the runtime API are not written back to it.
+    /// The thread record carries the session's **runtime state** (engine
+    /// posture, queue, archive flag); the conversation itself stays in the
+    /// saved session. The thread id IS the saved session id, so the desktop
+    /// row and the CLI's session store address the same conversation, and the
+    /// detail endpoint projects history from the session on every read
+    /// instead of copying it into turn/item files. Turns added through the
+    /// runtime API are written back to the session at turn end.
     ///
     /// `model`/`mode` overrides apply only when the thread is created.
     pub async fn import_saved_session(
@@ -2472,6 +2602,10 @@ impl RuntimeThreadManager {
         if self.store.thread_exists(id)? {
             return self.get_thread(id).await;
         }
+        // An explicit override is a conversation-metadata write: mirror it
+        // onto the session so the detail projection (which reads the session)
+        // agrees with the thread's posture.
+        let overrode_metadata = model.is_some() || mode.is_some();
         let model = model
             .filter(|m| !m.trim().is_empty())
             .or_else(|| {
@@ -2493,33 +2627,13 @@ impl RuntimeThreadManager {
         // The REPL stores display labels (`YOLO`, `PLAN`); the runtime and
         // the desktop's permission projections read lowercase spellings.
         let mode = mode.trim().to_ascii_lowercase();
-        let thread = ThreadRecord {
-            schema_version: CURRENT_RUNTIME_SCHEMA_VERSION,
-            id: id.to_string(),
-            created_at: session.metadata.created_at,
-            updated_at: session.metadata.updated_at,
-            model,
-            workspace: session.metadata.workspace.clone(),
-            mode: mode.clone(),
-            allow_shell: parse_mode(&mode).shell_allowed(),
-            trust_mode: false,
-            auto_approve: false,
-            latest_turn_id: None,
-            latest_response_bookmark: None,
-            archived: false,
-            system_prompt: session.system_prompt.clone(),
-            task_id: None,
-            title: Some(session.metadata.title.trim().to_string()).filter(|t| !t.is_empty()),
-            coherence_state: CoherenceState::default(),
-            queue: Vec::new(),
-            origin: None,
-            parent_id: None,
-            agent_type: None,
-            spawn_depth: None,
-            subagent_mode: None,
-            subagent_status: None,
-            subagent_descriptor_seq: None,
-        };
+        let mut thread =
+            thread_record_from_session_meta(&session.metadata, session.system_prompt.clone());
+        thread.model = model;
+        thread.mode = mode.clone();
+        thread.allow_shell = parse_mode(&mode).shell_allowed();
+        // YOLO/coordinator auto-approve, matching the CLI's own mode.
+        thread.auto_approve = matches!(mode.as_str(), "yolo" | "coordinator");
         self.store.save_thread(&thread)?;
         self.emit_event(
             &thread.id,
@@ -2529,159 +2643,470 @@ impl RuntimeThreadManager {
             json!({ "thread": thread }),
         )
         .await?;
-        self.seed_thread_from_messages(id, &session.messages, session.metadata.updated_at)
-            .await?;
-        // The seed stamps its own clock; the sidebar orders by this field, so
-        // the imported conversation keeps its real recency.
-        self.update_thread_record(id, |thread| {
-            thread.created_at = session.metadata.created_at;
-            thread.updated_at = session.metadata.updated_at;
-        })
-        .await?;
+        if overrode_metadata {
+            self.mirror_session_metadata(&thread).await?;
+        }
         self.get_thread(id).await
     }
 
-    /// Seed a thread with messages from a saved session so subsequent turns
-    /// continue with the prior conversation context. `at` stamps the
-    /// synthesized turns/items (imports keep the saved session's clock).
-    pub async fn seed_thread_from_messages(
-        &self,
-        thread_id: &str,
-        messages: &[Message],
-        at: DateTime<Utc>,
-    ) -> Result<()> {
-        // Checked to exist; updated at the end by field (see
-        // `update_thread_record`), never written back from this copy.
-        self.get_thread(thread_id).await?;
-        let mut last_turn_id = None;
-
-        let mut user_buf: Vec<String> = Vec::new();
-        let mut pending_pairs: Vec<(String, Option<String>)> = Vec::new();
-
-        for msg in messages {
-            let text = msg
-                .content
-                .iter()
-                .filter_map(|block| match block {
-                    ContentBlock::Text { text, .. } => Some(text.as_str()),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
-            if text.trim().is_empty() {
-                continue;
+    /// The session behind a thread id, when the store holds one. A read error
+    /// (corrupt/newer-schema file) is logged and treated as absent: the runtime
+    /// can still continue from its own turn records, and a corrupt snapshot must
+    /// not stop a live thread from loading.
+    async fn load_saved_session(&self, id: &str) -> Option<SavedSession> {
+        let store = self.sessions.clone()?;
+        let id = id.to_string();
+        match tokio::task::spawn_blocking(move || store.load_session(&id)).await {
+            Ok(Ok(session)) => Some(session),
+            Ok(Err(err)) if err.kind() == std::io::ErrorKind::NotFound => None,
+            Ok(Err(err)) => {
+                tracing::warn!(
+                    target: "codesmith_runtime_threads",
+                    "saved session read failed: {err:#}"
+                );
+                None
             }
-            if msg.role == "user" {
-                user_buf.push(text);
-            } else if msg.role == "assistant" {
-                let user_text = if user_buf.is_empty() {
-                    String::new()
-                } else {
-                    std::mem::take(&mut user_buf).join("\n")
-                };
-                pending_pairs.push((user_text, Some(text)));
+            Err(err) => {
+                tracing::warn!(
+                    target: "codesmith_runtime_threads",
+                    "saved session read task failed: {err}"
+                );
+                None
             }
         }
-        if !user_buf.is_empty() {
-            let user_text = std::mem::take(&mut user_buf).join("\n");
-            pending_pairs.push((user_text, None));
-        }
-
-        for (user_text, assistant_text) in pending_pairs {
-            let turn_id = format!("turn_{}", &Uuid::new_v4().to_string()[..8]);
-            let summary = codesmith_agent_runtime::utils::truncate_with_ellipsis(
-                &user_text,
-                SUMMARY_LIMIT,
-                "...",
-            );
-            let mut item_ids = Vec::new();
-
-            if !user_text.is_empty() {
-                let item_id = format!("item_{}", &Uuid::new_v4().to_string()[..8]);
-                self.store.save_item(&TurnItemRecord {
-                    schema_version: CURRENT_RUNTIME_SCHEMA_VERSION,
-                    id: item_id.clone(),
-                    turn_id: turn_id.clone(),
-                    kind: TurnItemKind::UserMessage,
-                    status: TurnItemLifecycleStatus::Completed,
-                    summary: summary.clone(),
-                    detail: Some(user_text),
-                    metadata: None,
-                    artifact_refs: Vec::new(),
-                    started_at: Some(at),
-                    ended_at: Some(at),
-                })?;
-                item_ids.push(item_id);
-            }
-
-            if let Some(assistant_text) = assistant_text {
-                let asst_summary = if assistant_text.len() > SUMMARY_LIMIT {
-                    codesmith_agent_runtime::utils::truncate_with_ellipsis(
-                        &assistant_text,
-                        SUMMARY_LIMIT,
-                        "...",
-                    )
-                } else {
-                    assistant_text.clone()
-                };
-                let item_id = format!("item_{}", &Uuid::new_v4().to_string()[..8]);
-                self.store.save_item(&TurnItemRecord {
-                    schema_version: CURRENT_RUNTIME_SCHEMA_VERSION,
-                    id: item_id.clone(),
-                    turn_id: turn_id.clone(),
-                    kind: TurnItemKind::AgentMessage,
-                    status: TurnItemLifecycleStatus::Completed,
-                    summary: asst_summary,
-                    detail: Some(assistant_text),
-                    metadata: None,
-                    artifact_refs: Vec::new(),
-                    started_at: Some(at),
-                    ended_at: Some(at),
-                })?;
-                item_ids.push(item_id);
-            }
-
-            self.store.save_turn(&TurnRecord {
-                schema_version: CURRENT_RUNTIME_SCHEMA_VERSION,
-                id: turn_id.clone(),
-                thread_id: thread_id.to_string(),
-                status: RuntimeTurnStatus::Completed,
-                input_summary: summary,
-                created_at: at,
-                started_at: Some(at),
-                ended_at: Some(at),
-                duration_ms: Some(0),
-                usage: None,
-                error: None,
-                item_ids,
-                steer_count: 0,
-                tool_catalog: None,
-                base_url: None,
-                model: None,
-            })?;
-
-            last_turn_id = Some(turn_id);
-        }
-
-        self.update_thread_record(thread_id, |thread| {
-            if let Some(turn_id) = last_turn_id {
-                thread.latest_turn_id = Some(turn_id);
-                thread.updated_at = at;
-            }
-        })
-        .await?;
-        let thread = self.get_thread(thread_id).await?;
-        self.emit_event(
-            thread_id,
-            None,
-            None,
-            "thread.updated",
-            json!({ "thread": thread, "reason": "session_resume" }),
-        )
-        .await?;
-        Ok(())
     }
 
+    /// Write the turn's settled transcript back to the saved-session store.
+    ///
+    /// The session is the conversation record (`~/.codesmith/sessions`); the
+    /// runtime's turn/item files are its live execution projection. Best
+    /// effort by design — the turn already completed, so a failed write is
+    /// logged rather than turning a completed turn into an error. Known
+    /// limitation: no `SessionUpdated` for the turn (channel full, or a turn
+    /// that failed before any append) means no write for it.
+    async fn persist_session_snapshot(
+        &self,
+        thread: &ThreadRecord,
+        messages: &[Message],
+        system_prompt: Option<&SystemPrompt>,
+        turn_tokens: u64,
+        reported_model: Option<&str>,
+    ) -> Result<()> {
+        let Some(store) = self.sessions.clone() else {
+            return Ok(());
+        };
+        if thread.is_subagent() {
+            return Ok(());
+        }
+        let thread = thread.clone();
+        let messages = messages.to_vec();
+        let system_prompt = system_prompt.cloned();
+        let reported_model = reported_model.map(str::to_string);
+        tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+            let mut saved = match store.load_session(&thread.id) {
+                Ok(existing) => {
+                    let total = existing.metadata.total_tokens.saturating_add(turn_tokens);
+                    let mut updated =
+                        update_session(existing, &messages, total, system_prompt.as_ref());
+                    if let Some(title) = thread
+                        .title
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|title| !title.is_empty())
+                    {
+                        updated.metadata.title = title.to_string();
+                    }
+                    updated
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    let mut created = create_saved_session_with_id_and_mode(
+                        thread.id.clone(),
+                        &messages,
+                        &thread.model,
+                        &thread.workspace,
+                        turn_tokens,
+                        system_prompt.as_ref(),
+                        Some(&thread.mode),
+                    );
+                    created.metadata.created_at = thread.created_at;
+                    created.metadata.archived = thread.archived;
+                    if let Some(title) = thread
+                        .title
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|title| !title.is_empty())
+                    {
+                        created.metadata.title = title.to_string();
+                    }
+                    created
+                }
+                Err(err) => return Err(err),
+            };
+            saved.metadata.model = thread.model.clone();
+            saved.metadata.mode = Some(thread.mode.clone());
+            saved.metadata.workspace = thread.workspace.clone();
+            if let Some(reported_model) = reported_model {
+                saved.metadata.reported_model = Some(reported_model);
+            }
+            store.save_session(&saved).map(|_| ())
+        })
+        .await
+        .map_err(|err| anyhow!("session write-back task failed: {err}"))?
+        .map_err(anyhow::Error::from)
+    }
+}
+
+/// A runtime thread record standing for a saved session with no thread of
+/// its own. The session owns title/model/mode/workspace/clock/archive;
+/// runtime-only fields take their defaults.
+pub fn thread_record_from_session_meta(
+    meta: &SessionMetadata,
+    system_prompt: Option<String>,
+) -> ThreadRecord {
+    let mode = meta
+        .mode
+        .as_deref()
+        .unwrap_or("agent")
+        .trim()
+        .to_ascii_lowercase();
+    ThreadRecord {
+        schema_version: CURRENT_RUNTIME_SCHEMA_VERSION,
+        id: meta.id.clone(),
+        created_at: meta.created_at,
+        updated_at: meta.updated_at,
+        model: meta.model.clone(),
+        workspace: meta.workspace.clone(),
+        allow_shell: parse_mode(&mode).shell_allowed(),
+        trust_mode: false,
+        auto_approve: matches!(mode.as_str(), "yolo" | "coordinator"),
+        mode,
+        // A synthesized id keeps the row non-blank for clients that read
+        // `latest_turn_id`; the detail projection carries the real turn ids.
+        latest_turn_id: (meta.message_count > 0).then(|| format!("turn_sess_{}", meta.id)),
+        latest_response_bookmark: None,
+        archived: meta.archived,
+        system_prompt,
+        task_id: None,
+        title: Some(meta.title.trim().to_string()).filter(|t| !t.is_empty()),
+        coherence_state: CoherenceState::default(),
+        queue: Vec::new(),
+        origin: None,
+        parent_id: None,
+        agent_type: None,
+        spawn_depth: None,
+        subagent_mode: None,
+        subagent_status: None,
+        subagent_descriptor_seq: None,
+    }
+}
+
+/// Overlay the session's conversation metadata on an existing runtime thread
+/// record. The session is canonical for what the conversation is (title,
+/// model, mode, workspace, clock, archive); the record keeps its runtime-only
+/// state (queue, approval flags, task/origin identity).
+pub fn overlay_thread_with_session(thread: &mut ThreadRecord, meta: &SessionMetadata) {
+    if !meta.title.trim().is_empty() {
+        thread.title = Some(meta.title.clone());
+    }
+    if !meta.model.trim().is_empty() {
+        thread.model = meta.model.clone();
+    }
+    if let Some(mode) = meta
+        .mode
+        .as_deref()
+        .map(str::trim)
+        .filter(|mode| !mode.is_empty())
+    {
+        thread.mode = mode.to_ascii_lowercase();
+        thread.allow_shell = parse_mode(&thread.mode).shell_allowed();
+    }
+    thread.workspace = meta.workspace.clone();
+    thread.created_at = meta.created_at;
+    thread.updated_at = thread.updated_at.max(meta.updated_at);
+    thread.archived = meta.archived;
+    if thread.latest_turn_id.is_none() && meta.message_count > 0 {
+        thread.latest_turn_id = Some(format!("turn_sess_{}", meta.id));
+    }
+}
+
+/// Project a saved session into the thread-detail shape clients replay.
+///
+/// History is read fresh from the session on every call, so there is no
+/// imported copy to go stale. `runtime` supplies the thread's runtime-only
+/// state and any turns the session does not hold yet — an in-flight turn, or
+/// one whose write-back failed.
+pub fn project_saved_session_detail(
+    session: &SavedSession,
+    runtime: Option<ThreadDetail>,
+) -> ThreadDetail {
+    struct ProjectedTurn {
+        user_text: String,
+        items: Vec<TurnItemRecord>,
+    }
+
+    let at = session.metadata.updated_at;
+    let session_id = session.metadata.id.clone();
+    let results = collect_tool_results(&session.messages);
+    let mut projected: Vec<ProjectedTurn> = Vec::new();
+    let mut open: Option<ProjectedTurn> = None;
+    for message in &session.messages {
+        if message.role == "user"
+            && let Some(text) = prompt_text(message)
+        {
+            if let Some(turn) = open.take() {
+                projected.push(turn);
+            }
+            let mut turn = ProjectedTurn {
+                user_text: text.clone(),
+                items: Vec::new(),
+            };
+            turn.items.push(projected_item(
+                TurnItemKind::UserMessage,
+                summarize_text(&text, SUMMARY_LIMIT),
+                Some(text),
+                None,
+                at,
+            ));
+            open = Some(turn);
+            continue;
+        }
+        if message.role != "assistant" {
+            continue;
+        }
+        if open.is_none() {
+            open = Some(ProjectedTurn {
+                user_text: String::new(),
+                items: Vec::new(),
+            });
+        }
+        let Some(turn) = open.as_mut() else {
+            continue;
+        };
+        for block in &message.content {
+            match block {
+                ContentBlock::Text { text, .. } if !text.trim().is_empty() => {
+                    turn.items.push(projected_item(
+                        TurnItemKind::AgentMessage,
+                        summarize_text(text, SUMMARY_LIMIT),
+                        Some(text.clone()),
+                        None,
+                        at,
+                    ));
+                }
+                ContentBlock::Thinking { thinking } if !thinking.trim().is_empty() => {
+                    turn.items.push(projected_item(
+                        TurnItemKind::AgentReasoning,
+                        summarize_text(thinking, SUMMARY_LIMIT),
+                        Some(thinking.clone()),
+                        None,
+                        at,
+                    ));
+                }
+                ContentBlock::ToolUse {
+                    id, name, input, ..
+                }
+                | ContentBlock::ServerToolUse { id, name, input } => {
+                    let (content, is_error) = results.get(id).cloned().unwrap_or_default();
+                    let mut item = projected_item(
+                        tool_kind_for_name(name),
+                        summarize_text(&format!("{name}: {content}"), SUMMARY_LIMIT),
+                        Some(content),
+                        Some(json!({ "arguments": input })),
+                        at,
+                    );
+                    item.status = if is_error {
+                        TurnItemLifecycleStatus::Failed
+                    } else {
+                        TurnItemLifecycleStatus::Completed
+                    };
+                    turn.items.push(item);
+                }
+                _ => {}
+            }
+        }
+    }
+    if let Some(turn) = open {
+        projected.push(turn);
+    }
+
+    let mut turns: Vec<TurnRecord> = Vec::new();
+    let mut items: Vec<TurnItemRecord> = Vec::new();
+    for (turn_index, projected_turn) in projected.into_iter().enumerate() {
+        if projected_turn.items.is_empty() {
+            continue;
+        }
+        let turn_id = format!("turn_sr_{session_id}_{turn_index}");
+        let input_summary = if projected_turn.user_text.trim().is_empty() {
+            "Imported turn".to_string()
+        } else {
+            summarize_text(&projected_turn.user_text, SUMMARY_LIMIT)
+        };
+        let mut item_ids = Vec::with_capacity(projected_turn.items.len());
+        for (item_index, mut item) in projected_turn.items.into_iter().enumerate() {
+            item.id = format!("item_sr_{session_id}_{turn_index}_{item_index}");
+            item.turn_id = turn_id.clone();
+            item_ids.push(item.id.clone());
+            items.push(item);
+        }
+        turns.push(TurnRecord {
+            schema_version: CURRENT_RUNTIME_SCHEMA_VERSION,
+            id: turn_id,
+            thread_id: session_id.clone(),
+            status: RuntimeTurnStatus::Completed,
+            input_summary,
+            created_at: at,
+            started_at: Some(at),
+            ended_at: Some(at),
+            duration_ms: Some(0),
+            usage: None,
+            error: None,
+            item_ids,
+            steer_count: 0,
+            tool_catalog: None,
+            base_url: None,
+            model: None,
+        });
+    }
+
+    let mut thread =
+        thread_record_from_session_meta(&session.metadata, session.system_prompt.clone());
+    let mut latest_seq = 0;
+    let mut queue = Vec::new();
+    if let Some(runtime) = runtime {
+        latest_seq = runtime.latest_seq;
+        thread.queue = runtime.thread.queue.clone();
+        queue = runtime.queue;
+        thread.auto_approve = runtime.thread.auto_approve;
+        thread.trust_mode = runtime.thread.trust_mode;
+        thread.task_id = runtime.thread.task_id.clone();
+        thread.latest_response_bookmark = runtime.thread.latest_response_bookmark.clone();
+        thread.coherence_state = runtime.thread.coherence_state;
+        thread.updated_at = thread.updated_at.max(runtime.thread.updated_at);
+        // A turn is already in the session when its write-back ran (the
+        // session is stamped after the turn ended). Anything else is live or
+        // was never written back and must still be shown.
+        let live: HashSet<String> = runtime
+            .turns
+            .iter()
+            .filter(|turn| {
+                matches!(
+                    turn.status,
+                    RuntimeTurnStatus::Queued | RuntimeTurnStatus::InProgress
+                ) || turn
+                    .ended_at
+                    .is_none_or(|ended| ended > session.metadata.updated_at)
+            })
+            .map(|turn| turn.id.clone())
+            .collect();
+        for turn in runtime.turns {
+            if live.contains(&turn.id) {
+                turns.push(turn);
+            }
+        }
+        for item in runtime.items {
+            if live.contains(&item.turn_id) {
+                items.push(item);
+            }
+        }
+    }
+    thread.latest_turn_id = turns.last().map(|turn| turn.id.clone());
+    ThreadDetail {
+        thread,
+        turns,
+        items,
+        queue,
+        latest_seq,
+    }
+}
+
+/// The text that makes a user message a prompt; `None` for a tool-result-only
+/// message (which belongs to the open turn, not a new one).
+fn prompt_text(message: &Message) -> Option<String> {
+    let text = message
+        .content
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::Text { text, .. } if !text.trim().is_empty() => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    if !text.trim().is_empty() {
+        return Some(text);
+    }
+    message
+        .content
+        .iter()
+        .any(|block| matches!(block, ContentBlock::Image { .. }))
+        .then(|| "[image]".to_string())
+}
+
+/// Tool-request id → (result text, is_error), folded from the whole
+/// transcript so a projected tool item carries its result like a stored one.
+fn collect_tool_results(messages: &[Message]) -> HashMap<String, (String, bool)> {
+    let mut results = HashMap::new();
+    for message in messages {
+        for block in &message.content {
+            match block {
+                ContentBlock::ToolResult {
+                    tool_use_id,
+                    content,
+                    is_error,
+                    content_blocks,
+                } => {
+                    // Large outputs may live in `content_blocks` with the
+                    // text field empty (the engine's split form); keep the
+                    // visible text.
+                    let text = if content.trim().is_empty() {
+                        content_blocks
+                            .as_ref()
+                            .map(|blocks| serde_json::to_string(blocks).unwrap_or_default())
+                            .unwrap_or_default()
+                    } else {
+                        content.clone()
+                    };
+                    results.insert(tool_use_id.clone(), (text, is_error.unwrap_or(false)));
+                }
+                ContentBlock::ToolSearchToolResult {
+                    tool_use_id,
+                    content,
+                }
+                | ContentBlock::CodeExecutionToolResult {
+                    tool_use_id,
+                    content,
+                } => {
+                    results.insert(tool_use_id.clone(), (content.to_string(), false));
+                }
+                _ => {}
+            }
+        }
+    }
+    results
+}
+
+fn projected_item(
+    kind: TurnItemKind,
+    summary: String,
+    detail: Option<String>,
+    metadata: Option<Value>,
+    at: DateTime<Utc>,
+) -> TurnItemRecord {
+    TurnItemRecord {
+        schema_version: CURRENT_RUNTIME_SCHEMA_VERSION,
+        id: String::new(),
+        turn_id: String::new(),
+        kind,
+        status: TurnItemLifecycleStatus::Completed,
+        summary,
+        detail,
+        metadata,
+        artifact_refs: Vec::new(),
+        started_at: Some(at),
+        ended_at: Some(at),
+    }
+}
+
+impl RuntimeThreadManager {
     pub async fn start_turn(&self, thread_id: &str, req: StartTurnRequest) -> Result<TurnRecord> {
         let prompt = req.prompt.trim().to_string();
         if prompt.is_empty() && req.attachments.is_empty() {
@@ -3742,11 +4167,33 @@ impl RuntimeThreadManager {
         );
 
         let turns = self.store.list_turns_for_thread(&thread.id)?;
-        let session_messages = self.reconstruct_messages_from_turns(&turns)?;
-        let sys_prompt = thread
-            .system_prompt
-            .as_ref()
-            .map(|s| SystemPrompt::Text(s.clone()));
+        // A session-backed thread loads the canonical transcript — tool
+        // calls and compaction edits included — rather than the lossy
+        // text-only projection the turn records hold. Threads with no saved
+        // session (a host without the store, or a pre-write-back thread)
+        // keep the old reconstruction path.
+        let (session_messages, sys_prompt) = match self.load_saved_session(&thread.id).await {
+            Some(saved) => {
+                let system_prompt = saved
+                    .system_prompt
+                    .as_ref()
+                    .map(|text| SystemPrompt::Text(text.clone()))
+                    .or_else(|| {
+                        thread
+                            .system_prompt
+                            .as_ref()
+                            .map(|text| SystemPrompt::Text(text.clone()))
+                    });
+                (saved.messages, system_prompt)
+            }
+            None => (
+                self.reconstruct_messages_from_turns(&turns)?,
+                thread
+                    .system_prompt
+                    .as_ref()
+                    .map(|s| SystemPrompt::Text(s.clone())),
+            ),
+        };
         // Stored turns were written by another engine (often another
         // process): their RLM contexts, handles, background work and file
         // reads are not loaded here, and the next turn tells the model so.
@@ -4186,6 +4633,10 @@ impl RuntimeThreadManager {
         let mut turn_reported_model = None;
         let mut turn_status = RuntimeTurnStatus::Completed;
         let mut turn_error: Option<String> = None;
+        // The last settled transcript the engine reported. `SessionUpdated`
+        // carries the Arc-shared AppendLog snapshot, so keeping the latest is
+        // free; the turn end writes it back to the session store.
+        let mut transcript: Option<(Arc<Vec<Message>>, Option<SystemPrompt>)> = None;
 
         loop {
             let event = match first.take() {
@@ -5029,6 +5480,17 @@ impl RuntimeThreadManager {
                     self.emit_event(&thread_id, Some(&turn_id), None, "llm.request", payload)
                         .await?;
                 }
+                EngineEvent::SessionUpdated {
+                    messages,
+                    system_prompt,
+                    ..
+                } => {
+                    // A capture only: this event refreshes the host's
+                    // transcript view, and the turn loop already withholds
+                    // its pending message completion for it (see
+                    // `ignored_by_turn_loop`).
+                    transcript = Some((messages, system_prompt));
+                }
                 EngineEvent::TurnComplete {
                     usage,
                     status,
@@ -5179,6 +5641,41 @@ impl RuntimeThreadManager {
                 thread.updated_at = Utc::now();
             })
             .await?;
+
+            // The conversation lives in the saved-session store; the turn's
+            // settled transcript goes back there before the turn is
+            // announced complete. A failure is logged, never retried into a
+            // failed turn — the model already did the work.
+            if let Some((messages, system_prompt)) = transcript.as_ref() {
+                match self.get_thread(&thread_id).await {
+                    Ok(thread) => {
+                        let turn_tokens = turn.usage.as_ref().map_or(0, |usage| {
+                            u64::from(usage.input_tokens) + u64::from(usage.output_tokens)
+                        });
+                        if let Err(err) = self
+                            .persist_session_snapshot(
+                                &thread,
+                                messages,
+                                system_prompt.as_ref(),
+                                turn_tokens,
+                                turn.model.as_deref(),
+                            )
+                            .await
+                        {
+                            tracing::error!(
+                                target: "codesmith_runtime_threads",
+                                thread = %thread_id,
+                                "session write-back failed: {err:#}"
+                            );
+                        }
+                    }
+                    Err(err) => tracing::error!(
+                        target: "codesmith_runtime_threads",
+                        thread = %thread_id,
+                        "session write-back skipped: cannot read thread: {err:#}"
+                    ),
+                }
+            }
 
             self.emit_event_inline(
                 &thread_id,
@@ -5817,13 +6314,14 @@ pub(crate) mod tests {
         assert_eq!(thread.created_at, session.metadata.created_at);
         assert_eq!(thread.updated_at, session.metadata.updated_at);
 
+        // Materialization stores runtime state, not a transcript copy: the
+        // session file is the conversation, and `get_thread_detail` for a
+        // session-backed thread is the API's projection (no store here).
         let detail = manager.get_thread_detail("sess_import_1").await?;
-        assert_eq!(detail.turns.len(), 2, "user/assistant pairs become turns");
-        assert_eq!(detail.items.len(), 4);
-        assert!(detail.thread.latest_turn_id.is_some());
+        assert_eq!(detail.turns.len(), 0);
 
         // The next start finds the thread and leaves it alone, including a
-        // UI-side rename that the saved file knows nothing about.
+        // UI-side rename.
         manager
             .update_thread_record("sess_import_1", |thread| {
                 thread.title = Some("Renamed in UI".to_string())
@@ -5831,9 +6329,179 @@ pub(crate) mod tests {
             .await?;
         let again = manager.import_saved_session(&session, None, None).await?;
         assert_eq!(again.title.as_deref(), Some("Renamed in UI"));
-        let detail = manager.get_thread_detail("sess_import_1").await?;
-        assert_eq!(detail.turns.len(), 2);
-        assert_eq!(detail.items.len(), 4);
+        assert_eq!(again.id, "sess_import_1");
+        Ok(())
+    }
+
+    /// A saved transcript projects into the turn/item shape the desktop
+    /// replays: user prompts start turns (tool-result messages do not), and
+    /// assistant text/reasoning/tool calls become items with their results
+    /// folded in.
+    #[test]
+    fn saved_session_projects_turns_items_and_tool_results() {
+        let messages = vec![
+            Message {
+                role: "user".to_string(),
+                content: vec![ContentBlock::Text {
+                    text: "question".to_string(),
+                    cache_control: None,
+                }],
+            },
+            Message {
+                role: "assistant".to_string(),
+                content: vec![
+                    ContentBlock::Thinking {
+                        thinking: "think".to_string(),
+                    },
+                    ContentBlock::Text {
+                        text: "answer".to_string(),
+                        cache_control: None,
+                    },
+                    ContentBlock::ToolUse {
+                        id: "call_1".to_string(),
+                        name: "read_file".to_string(),
+                        input: json!({ "path": "a.rs" }),
+                        caller: None,
+                    },
+                ],
+            },
+            Message {
+                role: "user".to_string(),
+                content: vec![ContentBlock::ToolResult {
+                    tool_use_id: "call_1".to_string(),
+                    content: "file body".to_string(),
+                    is_error: None,
+                    content_blocks: None,
+                }],
+            },
+            Message {
+                role: "assistant".to_string(),
+                content: vec![ContentBlock::Text {
+                    text: "done".to_string(),
+                    cache_control: None,
+                }],
+            },
+            Message {
+                role: "user".to_string(),
+                content: vec![ContentBlock::Text {
+                    text: "again".to_string(),
+                    cache_control: None,
+                }],
+            },
+            Message {
+                role: "assistant".to_string(),
+                content: vec![ContentBlock::Text {
+                    text: "bye".to_string(),
+                    cache_control: None,
+                }],
+            },
+        ];
+        let session = codesmith_session::store::create_saved_session_with_id_and_mode(
+            "sess_proj".to_string(),
+            &messages,
+            "test-model",
+            std::path::Path::new("/tmp/projected"),
+            0,
+            None,
+            Some("agent"),
+        );
+        let detail = project_saved_session_detail(&session, None);
+        assert_eq!(detail.turns.len(), 2, "two user prompts, two turns");
+        assert_eq!(detail.thread.title.as_deref(), Some("question"));
+        assert_eq!(detail.thread.workspace, PathBuf::from("/tmp/projected"));
+        let kinds: Vec<TurnItemKind> = detail.items.iter().map(|item| item.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                TurnItemKind::UserMessage,
+                TurnItemKind::AgentReasoning,
+                TurnItemKind::AgentMessage,
+                TurnItemKind::ToolCall,
+                TurnItemKind::AgentMessage,
+                TurnItemKind::UserMessage,
+                TurnItemKind::AgentMessage,
+            ]
+        );
+        let tool = detail
+            .items
+            .iter()
+            .find(|item| item.kind == TurnItemKind::ToolCall)
+            .expect("tool item");
+        assert_eq!(tool.detail.as_deref(), Some("file body"));
+        assert_eq!(
+            tool.metadata
+                .as_ref()
+                .and_then(|metadata| metadata.pointer("/arguments/path"))
+                .and_then(Value::as_str),
+            Some("a.rs")
+        );
+        assert_eq!(tool.status, TurnItemLifecycleStatus::Completed);
+        assert_eq!(
+            detail.thread.latest_turn_id,
+            detail.turns.last().map(|t| t.id.clone())
+        );
+    }
+
+    /// The turn-end write-back is the one-way snapshot's replacement: a UI
+    /// conversation creates its session file on the first completed turn and
+    /// later turns update that same file (messages, token total, title).
+    #[tokio::test]
+    async fn turn_write_back_creates_and_updates_the_saved_session() -> Result<()> {
+        let dir = test_runtime_dir();
+        let store = Arc::new(FileSessionStore::new(dir.join("sessions"))?);
+        let manager = test_manager(dir)?.with_session_store(store.clone());
+        let thread = manager
+            .create_thread(CreateThreadRequest {
+                model: Some("test-model".to_string()),
+                workspace: Some(PathBuf::from("/tmp/ui-workspace")),
+                mode: Some("agent".to_string()),
+                allow_shell: None,
+                trust_mode: None,
+                auto_approve: None,
+                archived: false,
+                system_prompt: None,
+                task_id: None,
+            })
+            .await?;
+        manager
+            .update_thread_record(&thread.id, |record| {
+                record.title = Some("UI chat".to_string());
+            })
+            .await?;
+        // What `monitor_turn` does before writing back: read the record as
+        // it is now, so a UI edit during the turn lands in the session.
+        let thread = manager.get_thread(&thread.id).await?;
+        let text = |role: &str, body: &str| Message {
+            role: role.to_string(),
+            content: vec![ContentBlock::Text {
+                text: body.to_string(),
+                cache_control: None,
+            }],
+        };
+        let first = vec![text("user", "hello"), text("assistant", "hi")];
+        manager
+            .persist_session_snapshot(&thread, &first, None, 12, Some("test-model"))
+            .await?;
+        let saved = store.load_session(&thread.id)?;
+        assert_eq!(saved.messages.len(), 2);
+        assert_eq!(saved.metadata.total_tokens, 12);
+        assert_eq!(saved.metadata.title, "UI chat");
+        assert_eq!(saved.metadata.workspace, PathBuf::from("/tmp/ui-workspace"));
+        assert_eq!(saved.metadata.mode.as_deref(), Some("agent"));
+
+        let second = vec![
+            text("user", "hello"),
+            text("assistant", "hi"),
+            text("user", "more"),
+            text("assistant", "sure"),
+        ];
+        manager
+            .persist_session_snapshot(&thread, &second, None, 8, Some("test-model"))
+            .await?;
+        let saved = store.load_session(&thread.id)?;
+        assert_eq!(saved.messages.len(), 4);
+        assert_eq!(saved.metadata.total_tokens, 20, "token totals accumulate");
+        assert_eq!(saved.metadata.created_at, thread.created_at);
         Ok(())
     }
 

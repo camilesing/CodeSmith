@@ -39,8 +39,9 @@
 //! plus fixed prompts; appends are not fsynced (a power loss can drop trailing lines,
 //! never reorder them); `codesmith exec` runs (their snapshot ids are minted
 //! independently of the engine's session id), the runtime API's threads
-//! (their own event stream is authoritative) and sub-agent transcripts keep
-//! no journal.
+//! (their own event stream is authoritative; a completed top-level turn still
+//! writes a `SavedSession` snapshot through the store, but no journal) and
+//! sub-agent transcripts keep no journal.
 
 use std::fs;
 use std::io::Write;

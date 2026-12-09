@@ -596,11 +596,18 @@ struct QueueFile {
 impl TaskManager {
     /// Start the manager with the default DeepSeek executor.
     pub async fn start(cfg: TaskManagerConfig, api_config: Config) -> Result<SharedTaskManager> {
-        let runtime_threads = Arc::new(RuntimeThreadManager::open(
-            api_config.clone(),
-            cfg.default_workspace.clone(),
-            RuntimeThreadManagerConfig::from_task_data_dir(cfg.data_dir.clone()),
-        )?);
+        // Task threads are conversations too: attach the same saved-session
+        // store the runtime API uses, so a task's turns can be resumed by
+        // `codesmith --resume` instead of living only in the runtime store.
+        let sessions = Arc::new(codesmith_session::store::FileSessionStore::default_location()?);
+        let runtime_threads = Arc::new(
+            RuntimeThreadManager::open(
+                api_config.clone(),
+                cfg.default_workspace.clone(),
+                RuntimeThreadManagerConfig::from_task_data_dir(cfg.data_dir.clone()),
+            )?
+            .with_session_store(sessions),
+        );
         Self::start_with_runtime_manager(cfg, api_config, runtime_threads).await
     }
 

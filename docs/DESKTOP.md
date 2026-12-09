@@ -39,18 +39,30 @@ Tauri App (desktop/)
 
 ### Session history
 
-The backend imports every saved REPL/ACP session (`~/.codesmith/sessions/*.json`)
-that has no runtime thread yet when the server starts. The thread id IS the
-saved session id, so the sidebar lists conversations started in the terminal
-alongside UI-created ones (a directory with no Workspace registration shows
-under Ungrouped), and a later start skips sessions that are already imported.
-The thread list waits for this pass (only the first start pays for it, and
-`/health` stays immediately available). The import replays text messages only:
-tool calls and reasoning blocks in the saved file are not shown as runtime
-items. It is also a one-way snapshot: turns added in the UI are not written
-back to the saved session, so a later `codesmith --resume` of that file
-continues from its pre-import state. `POST /v1/sessions/{id}/resume-thread` is
-the same idempotent import and keeps the session's own workspace.
+The runtime API's thread list is a view over one conversation store plus the
+runtime threads. CLI/ACP conversations live in `~/.codesmith/sessions/*.json`;
+a session the desktop has never opened lists from that file (id, title,
+workspace, model, mode, timestamps) and its detail projects turns/items from
+the session on every read. Nothing is imported or copied when the server
+starts. The thread id IS the saved session id, so a conversation started in
+the terminal appears in the sidebar alongside UI-created ones (a directory
+with no Workspace registration shows under Ungrouped) and `codesmith
+--resume` addresses the same conversation.
+
+A write — prompting, renaming, queuing, a goal action, a fork — materializes
+the thread's runtime record on demand (queue, approvals, the live engine),
+and a turn's completed transcript is written back into the same session file.
+UI turns are therefore visible to `codesmith --resume`, CLI turns are visible
+to the UI, and the runtime's turn/item files are the live execution
+projection rather than a second conversation store. A top-level conversation
+created in the UI gets its session file on its first completed turn.
+
+The session stays authoritative for the conversation: a title/model/mode or
+archive change is mirrored onto it, and history is read fresh from it on each
+detail load. `POST /v1/sessions/{id}/resume-thread` remains as an explicit
+materialization for clients that want the runtime record without a prompt.
+Known limitation: single writer per session — a CLI and a serve process
+resuming the same conversation concurrently last-write-wins.
 
 ## Vendor pipeline and rebranding
 

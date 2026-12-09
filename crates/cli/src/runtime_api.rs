@@ -42,7 +42,8 @@ use crate::runtime_threads::{
     ExternalApprovalDecision, GoalAction, QueuedItemRecord, RuntimeThreadManager,
     RuntimeThreadManagerConfig, SharedRuntimeThreadManager, StartTurnRequest, SteerTurnRequest,
     SubagentSummary, ThreadDetail, ThreadListFilter, ThreadRecord, TurnItemKind, TurnRecord,
-    UpdateThreadRequest, UsageGroupBy,
+    UpdateThreadRequest, UsageGroupBy, overlay_thread_with_session, project_saved_session_detail,
+    thread_record_from_session_meta,
 };
 use crate::skill_state::SkillStateStore;
 use crate::task_manager::{
@@ -64,12 +65,6 @@ pub struct RuntimeApiState {
     sessions: std::sync::Arc<codesmith_session::store::FileSessionStore>,
     mcp_config_path: PathBuf,
     automations: SharedAutomationManager,
-    /// Flips true once the startup saved-session import finished. The thread
-    /// list handlers wait on it, so the desktop's first list contains the
-    /// imported history while `/health` stays immediately available (the
-    /// import writes one turn/item file per message and can exceed the
-    /// desktop's 10s readiness window).
-    saved_sessions_ready: tokio::sync::watch::Receiver<bool>,
     runtime_token: Option<String>,
     skill_state: Arc<Mutex<SkillStateStore>>,
     auth_required: bool,
@@ -422,11 +417,36 @@ pub async fn run_http_server(
         Some(config.default_model()),
         Some(options.workers),
     );
-    let runtime_threads = Arc::new(RuntimeThreadManager::open(
-        config.clone(),
-        workspace.clone(),
-        RuntimeThreadManagerConfig::from_task_data_dir(task_cfg.data_dir.clone()),
-    )?);
+    // The saved-session store is the conversation record (`~/.codesmith/
+    // sessions`); the runtime threads are their live execution projection and
+    // write every completed turn back here.
+    let sessions_dir = default_sessions_dir().unwrap_or_else(|_| {
+        dirs::home_dir()
+            .map(|h| h.join(".codesmith").join("sessions"))
+            .unwrap_or_else(|| PathBuf::from(".codesmith").join("sessions"))
+    });
+    // Fail loud beats serving endpoints that would each fail at open time
+    // anyway — same error, earlier, once — but as an `Err` the caller can
+    // handle: a panic here skipped the scheduler/handle cleanup at the end
+    // of this function and surfaced as a backtrace.
+    let sessions = std::sync::Arc::new(
+        codesmith_session::store::FileSessionStore::new(sessions_dir.clone()).with_context(
+            || {
+                format!(
+                    "runtime API: cannot open sessions directory {}",
+                    sessions_dir.display()
+                )
+            },
+        )?,
+    );
+    let runtime_threads = Arc::new(
+        RuntimeThreadManager::open(
+            config.clone(),
+            workspace.clone(),
+            RuntimeThreadManagerConfig::from_task_data_dir(task_cfg.data_dir.clone()),
+        )?
+        .with_session_store(sessions.clone()),
+    );
     let task_manager =
         TaskManager::start_with_runtime_manager(task_cfg, config.clone(), runtime_threads.clone())
             .await?;
@@ -443,11 +463,6 @@ pub async fn run_http_server(
         AutomationSchedulerConfig::default(),
     );
 
-    let sessions_dir = default_sessions_dir().unwrap_or_else(|_| {
-        dirs::home_dir()
-            .map(|h| h.join(".codesmith").join("sessions"))
-            .unwrap_or_else(|| PathBuf::from(".codesmith").join("sessions"))
-    });
     let resolved_auth = resolve_runtime_auth(
         options.auth_token.clone(),
         codesmith_config::codesmith_env("RUNTIME_TOKEN"),
@@ -462,36 +477,6 @@ pub async fn run_http_server(
         );
         SkillStateStore::default()
     });
-    // Fail loud beats serving endpoints that would each fail at open time
-    // anyway — same error, earlier, once — but as an `Err` the caller can
-    // handle: a panic here skipped the scheduler/handle cleanup at the end
-    // of this function and surfaced as a backtrace.
-    let sessions = std::sync::Arc::new(
-        codesmith_session::store::FileSessionStore::new(sessions_dir.clone()).with_context(
-            || {
-                format!(
-                    "runtime API: cannot open sessions directory {}",
-                    sessions_dir.display()
-                )
-            },
-        )?,
-    );
-    // The desktop client lists runtime threads; REPL/ACP conversations live
-    // in the saved-session store. Import them in the background so `/health`
-    // answers inside the desktop's readiness window (the first import writes
-    // one file per synthesized turn/item and can take seconds); the thread
-    // list handlers wait for the pass to finish.
-    let (saved_sessions_ready_tx, saved_sessions_ready_rx) = tokio::sync::watch::channel(false);
-    {
-        let import_threads = runtime_threads.clone();
-        let import_sessions = sessions.clone();
-        tokio::spawn(async move {
-            import_saved_sessions(import_threads.as_ref(), &import_sessions).await;
-            // A closed receiver means nobody will wait any more; the failed
-            // send is not an error.
-            let _ = saved_sessions_ready_tx.send(true);
-        });
-    }
     let state = RuntimeApiState {
         config: config.clone(),
         workspace,
@@ -501,7 +486,6 @@ pub async fn run_http_server(
         sessions,
         mcp_config_path: config.mcp_config_path(),
         automations,
-        saved_sessions_ready: saved_sessions_ready_rx,
         runtime_token: runtime_token.clone(),
         skill_state: Arc::new(Mutex::new(skill_state)),
         auth_required: auth_enabled,
@@ -563,65 +547,6 @@ pub async fn run_http_server(
     scheduler_cancel.cancel();
     scheduler_handle.abort();
     serve_result
-}
-
-/// Import every saved REPL/ACP session that has no runtime thread yet.
-///
-/// The desktop sidebar reads only `/v1/threads`; without this pass a
-/// conversation started in the terminal never appears there. Best-effort:
-/// one unreadable/corrupt file logs and the rest still import, so a single
-/// bad session cannot stop the server from starting.
-async fn import_saved_sessions(
-    runtime_threads: &RuntimeThreadManager,
-    sessions: &std::sync::Arc<codesmith_session::store::FileSessionStore>,
-) {
-    use codesmith_session::store::SessionStore;
-    // The trait object carries the store path opened at startup (metadata
-    // only for the skip check below; full load only for new sessions).
-    let store: std::sync::Arc<dyn SessionStore> = sessions.clone();
-    let metadata = match store.list().await {
-        Ok(metadata) => metadata,
-        Err(err) => {
-            tracing::warn!("runtime API: saved-session import skipped: {err:#}");
-            return;
-        }
-    };
-    let mut imported = 0usize;
-    for meta in metadata {
-        match runtime_threads.has_thread(&meta.id) {
-            Ok(true) => continue,
-            Ok(false) => {}
-            Err(err) => {
-                tracing::warn!(session = %meta.id, "runtime API: saved-session import: {err:#}");
-                continue;
-            }
-        }
-        let session = match store.load(&meta.id).await {
-            Ok(session) => session,
-            Err(err) => {
-                tracing::warn!(
-                    session = %meta.id,
-                    "runtime API: saved-session import: cannot load: {err:#}"
-                );
-                continue;
-            }
-        };
-        match runtime_threads
-            .import_saved_session(&session, None, None)
-            .await
-        {
-            Ok(_) => imported += 1,
-            Err(err) => {
-                tracing::warn!(
-                    session = %meta.id,
-                    "runtime API: saved-session import failed: {err:#}"
-                );
-            }
-        }
-    }
-    if imported > 0 {
-        tracing::info!("runtime API: imported {imported} saved session(s) as runtime threads");
-    }
 }
 
 /// `host:port` concatenation cannot express a bare IPv6 literal (`::1:8787`
@@ -1178,13 +1103,84 @@ async fn create_thread(
     Ok((StatusCode::CREATED, Json(thread)))
 }
 
-/// Wait for the startup saved-session import before reading the thread list.
-/// A dropped sender (the task panicked or the process is shutting down)
-/// stops the wait instead of hanging the request.
-async fn wait_for_saved_sessions(state: &RuntimeApiState) {
-    let mut ready = state.saved_sessions_ready.clone();
-    if !*ready.borrow() {
-        let _ = ready.wait_for(|ready| *ready).await;
+/// Saved-session metadata for every session on disk, id-keyed: the
+/// conversation record the thread handlers merge so terminal conversations
+/// list and open without an import pass copying them into the runtime store.
+async fn saved_session_metadata(
+    state: &RuntimeApiState,
+) -> Result<std::collections::HashMap<String, SessionMetadata>, ApiError> {
+    use codesmith_session::store::SessionStore;
+    let store: std::sync::Arc<dyn SessionStore> = state.sessions.clone();
+    let metadata = store
+        .list()
+        .await
+        .map_err(|err| ApiError::internal(format!("saved-session list: {err:#}")))?;
+    Ok(metadata
+        .into_iter()
+        .map(|meta| (meta.id.clone(), meta))
+        .collect())
+}
+
+/// Load one saved session; `None` when absent. A corrupt/unreadable file is
+/// an error, not an empty history.
+async fn load_saved_session(
+    state: &RuntimeApiState,
+    id: &str,
+) -> Result<Option<SavedSession>, ApiError> {
+    let store = state.sessions.clone();
+    let lookup = id.to_string();
+    match tokio::task::spawn_blocking(move || store.load_session(&lookup)).await {
+        Ok(Ok(session)) => Ok(Some(session)),
+        Ok(Err(err)) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Ok(Err(err)) => Err(ApiError::internal(format!(
+            "cannot read session {id}: {err}"
+        ))),
+        Err(err) => Err(ApiError::internal(format!(
+            "session read task failed: {err}"
+        ))),
+    }
+}
+
+async fn saved_session_exists(state: &RuntimeApiState, id: &str) -> Result<bool, ApiError> {
+    let store = state.sessions.clone();
+    let lookup = id.to_string();
+    tokio::task::spawn_blocking(move || store.session_exists(&lookup))
+        .await
+        .map_err(|err| ApiError::internal(format!("session check task failed: {err}")))?
+        .map_err(|err| ApiError::internal(format!("cannot check session {id}: {err}")))
+}
+
+/// A session-backed thread is a row over the session file; a write (prompt,
+/// rename, queue, goal, fork) materializes the runtime record on demand. The
+/// session stays canonical — the record carries execution state only.
+async fn ensure_thread_materialized(state: &RuntimeApiState, id: &str) -> Result<(), ApiError> {
+    if state
+        .runtime_threads
+        .has_thread(id)
+        .map_err(|err| ApiError::internal(err.to_string()))?
+    {
+        return Ok(());
+    }
+    match load_saved_session(state, id).await? {
+        Some(session) => {
+            state
+                .runtime_threads
+                .import_saved_session(&session, None, None)
+                .await
+                .map_err(|err| {
+                    ApiError::internal(format!("Failed to materialize thread: {err}"))
+                })?;
+            Ok(())
+        }
+        None => Err(ApiError::not_found(format!("Thread not found: {id}"))),
+    }
+}
+
+fn thread_allowed(filter: ThreadListFilter, archived: bool) -> bool {
+    match filter {
+        ThreadListFilter::ActiveOnly => !archived,
+        ThreadListFilter::ArchivedOnly => archived,
+        ThreadListFilter::IncludeArchived => true,
     }
 }
 
@@ -1192,81 +1188,136 @@ async fn list_threads(
     State(state): State<RuntimeApiState>,
     Query(query): Query<ThreadsQuery>,
 ) -> Result<Json<Vec<ThreadRecord>>, ApiError> {
-    wait_for_saved_sessions(&state).await;
     let filter = resolve_thread_filter(query.include_archived, query.archived_only);
+    // Read both archives and filter after the overlay: the session metadata
+    // is canonical for a session-backed row's archive flag.
     let threads = state
         .runtime_threads
-        .list_threads(filter, query.limit)
+        .list_threads(ThreadListFilter::IncludeArchived, None)
         .await
         .map_err(|e| ApiError::internal(e.to_string()))?;
-    Ok(Json(threads))
+    let mut metas = saved_session_metadata(&state).await?;
+    let mut rows = Vec::with_capacity(threads.len() + metas.len());
+    for mut thread in threads {
+        if let Some(meta) = metas.remove(&thread.id) {
+            overlay_thread_with_session(&mut thread, &meta);
+        }
+        if thread_allowed(filter, thread.archived) {
+            rows.push(thread);
+        }
+    }
+    for meta in metas.into_values() {
+        let thread = thread_record_from_session_meta(&meta, None);
+        if thread_allowed(filter, thread.archived) {
+            rows.push(thread);
+        }
+    }
+    rows.sort_by_key(|thread| std::cmp::Reverse(thread.updated_at));
+    if let Some(limit) = query.limit {
+        rows.truncate(limit);
+    }
+    Ok(Json(rows))
 }
 
 async fn list_threads_summary(
     State(state): State<RuntimeApiState>,
     Query(query): Query<ThreadSummaryQuery>,
 ) -> Result<Json<Vec<ThreadSummary>>, ApiError> {
-    wait_for_saved_sessions(&state).await;
     let limit = query.limit.unwrap_or(50).clamp(1, 500);
     let search = query.search.as_deref().map(str::to_ascii_lowercase);
     let filter = resolve_thread_filter(query.include_archived, query.archived_only);
-    // When searching, fetch the untruncated list first: the search filter
-    // runs below on data (title/preview) that only per-thread detail
-    // provides, so applying `limit` up front silently drops matches ranked
-    // beyond it by recency. The result is truncated to `limit` at the end.
-    let fetch_limit = if search.is_some() { None } else { Some(limit) };
     let threads = state
         .runtime_threads
-        .list_threads(filter, fetch_limit)
+        .list_threads(ThreadListFilter::IncludeArchived, None)
         .await
         .map_err(|e| ApiError::internal(e.to_string()))?;
+    let mut metas = saved_session_metadata(&state).await?;
 
     let mut summaries = Vec::new();
-    for thread in threads {
-        let detail = state
-            .runtime_threads
-            .get_thread_detail(&thread.id)
-            .await
-            .map_err(map_thread_err)?;
-        let latest_turn = detail.turns.last();
-        let latest_status =
-            latest_turn.map(|turn| format!("{:?}", turn.status).to_ascii_lowercase());
-
-        let title = thread
-            .title
-            .as_deref()
-            .map(str::trim)
-            .filter(|t| !t.is_empty())
-            .map(|t| truncate_text(t, 72))
-            .unwrap_or_else(|| {
-                latest_turn
-                    .map(|turn| {
-                        if turn.input_summary.trim().is_empty() {
-                            "New Thread".to_string()
+    for mut thread in threads {
+        let meta = metas.remove(&thread.id);
+        if let Some(meta) = meta.as_ref() {
+            overlay_thread_with_session(&mut thread, meta);
+        }
+        if !thread_allowed(filter, thread.archived) {
+            continue;
+        }
+        // A session-backed row reads the session's own title/clock instead of
+        // replaying its whole transcript: the row needs a preview, not the
+        // turn/item projection. `running` still comes from the runtime.
+        let (title, preview, latest_turn_id, latest_status) = if let Some(meta) = meta {
+            let title = thread
+                .title
+                .clone()
+                .or_else(|| Some(meta.title.clone()))
+                .unwrap_or_else(|| "New Thread".to_string());
+            let preview = match search.as_ref() {
+                Some(_) => match load_saved_session(&state, &meta.id).await? {
+                    Some(session) => session_preview(&session).unwrap_or_else(|| title.clone()),
+                    None => title.clone(),
+                },
+                None => title.clone(),
+            };
+            let running = state.runtime_threads.has_active_turn(&thread.id).await;
+            let latest_status = if running {
+                Some("in_progress".to_string())
+            } else if !thread.queue.is_empty() {
+                Some("queued".to_string())
+            } else {
+                (meta.message_count > 0).then(|| "completed".to_string())
+            };
+            let latest_turn_id = thread
+                .latest_turn_id
+                .clone()
+                .or_else(|| (meta.message_count > 0).then(|| format!("turn_sess_{}", meta.id)));
+            (title, preview, latest_turn_id, latest_status)
+        } else {
+            let detail = state
+                .runtime_threads
+                .get_thread_detail(&thread.id)
+                .await
+                .map_err(map_thread_err)?;
+            let latest_turn = detail.turns.last();
+            let latest_status =
+                latest_turn.map(|turn| format!("{:?}", turn.status).to_ascii_lowercase());
+            let title = thread
+                .title
+                .as_deref()
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(|t| truncate_text(t, 72))
+                .unwrap_or_else(|| {
+                    latest_turn
+                        .map(|turn| {
+                            if turn.input_summary.trim().is_empty() {
+                                "New Thread".to_string()
+                            } else {
+                                truncate_text(&turn.input_summary, 72)
+                            }
+                        })
+                        .unwrap_or_else(|| "New Thread".to_string())
+                });
+            let preview = detail
+                .items
+                .iter()
+                .rev()
+                .find_map(|item| match item.kind {
+                    TurnItemKind::AgentMessage | TurnItemKind::UserMessage => {
+                        let text = item.detail.clone().unwrap_or_else(|| item.summary.clone());
+                        if text.trim().is_empty() {
+                            None
                         } else {
-                            truncate_text(&turn.input_summary, 72)
+                            Some(truncate_text(&text, 140))
                         }
-                    })
-                    .unwrap_or_else(|| "New Thread".to_string())
-            });
-
-        let preview = detail
-            .items
-            .iter()
-            .rev()
-            .find_map(|item| match item.kind {
-                TurnItemKind::AgentMessage | TurnItemKind::UserMessage => {
-                    let text = item.detail.clone().unwrap_or_else(|| item.summary.clone());
-                    if text.trim().is_empty() {
-                        None
-                    } else {
-                        Some(truncate_text(&text, 140))
                     }
-                }
-                _ => None,
-            })
-            .unwrap_or_else(|| title.clone());
+                    _ => None,
+                })
+                .unwrap_or_else(|| title.clone());
+            (title, preview, thread.latest_turn_id.clone(), latest_status)
+        };
 
+        let title = truncate_text(&title, 72);
+        let preview = truncate_text(&preview, 140);
         if let Some(search) = &search {
             let haystack = format!(
                 "{} {} {} {}",
@@ -1288,16 +1339,69 @@ async fn list_threads_summary(
             mode: thread.mode,
             archived: thread.archived,
             updated_at: thread.updated_at,
-            latest_turn_id: thread.latest_turn_id,
+            latest_turn_id,
             latest_turn_status: latest_status,
         });
     }
 
+    // Sessions the runtime has never opened: the list is the saved-session
+    // store, so these rows need no thread file at all.
+    for meta in metas.into_values() {
+        if !thread_allowed(filter, meta.archived) {
+            continue;
+        }
+        let preview = match search.as_ref() {
+            Some(_) => match load_saved_session(&state, &meta.id).await? {
+                Some(session) => session_preview(&session).unwrap_or_else(|| meta.title.clone()),
+                None => meta.title.clone(),
+            },
+            None => meta.title.clone(),
+        };
+        let title = meta.title.clone();
+        let title = truncate_text(&title, 72);
+        let preview = truncate_text(&preview, 140);
+        if let Some(search) = &search {
+            let haystack = format!(
+                "{} {} {} {}",
+                meta.id.to_ascii_lowercase(),
+                title.to_ascii_lowercase(),
+                preview.to_ascii_lowercase(),
+                meta.model.to_ascii_lowercase()
+            );
+            if !haystack.contains(search) {
+                continue;
+            }
+        }
+        summaries.push(ThreadSummary {
+            id: meta.id.clone(),
+            title,
+            preview,
+            model: meta.model.clone(),
+            mode: thread_record_from_session_meta(&meta, None).mode,
+            archived: meta.archived,
+            updated_at: meta.updated_at,
+            latest_turn_id: (meta.message_count > 0).then(|| format!("turn_sess_{}", meta.id)),
+            latest_turn_status: (meta.message_count > 0).then(|| "completed".to_string()),
+        });
+    }
+
+    summaries.sort_by_key(|summary| std::cmp::Reverse(summary.updated_at));
     if summaries.len() > limit {
         summaries.truncate(limit);
     }
 
     Ok(Json(summaries))
+}
+
+fn session_preview(session: &SavedSession) -> Option<String> {
+    session.messages.iter().rev().find_map(|message| {
+        message.content.iter().rev().find_map(|block| match block {
+            crate::models::ContentBlock::Text { text, .. } if !text.trim().is_empty() => {
+                Some(truncate_text(text, 140))
+            }
+            _ => None,
+        })
+    })
 }
 
 /// `GET /v1/threads/{id}/subagents` — the parent's direct child catalog,
@@ -1846,12 +1950,31 @@ async fn get_thread(
     State(state): State<RuntimeApiState>,
     Path(id): Path<String>,
 ) -> Result<Json<ThreadDetail>, ApiError> {
-    let detail = state
+    let runtime = if state
         .runtime_threads
-        .get_thread_detail(&id)
-        .await
-        .map_err(map_thread_err)?;
-    Ok(Json(detail))
+        .has_thread(&id)
+        .map_err(|err| ApiError::internal(err.to_string()))?
+    {
+        Some(
+            state
+                .runtime_threads
+                .get_thread_detail(&id)
+                .await
+                .map_err(map_thread_err)?,
+        )
+    } else {
+        None
+    };
+    // The session file is the conversation record: project it on every read
+    // so a thread opened from the terminal (or one whose session grew since
+    // the runtime last wrote) is never a stale copy. Live/runtime turns the
+    // session does not hold yet are merged in by the projection.
+    if let Some(session) = load_saved_session(&state, &id).await? {
+        return Ok(Json(project_saved_session_detail(&session, runtime)));
+    }
+    runtime
+        .map(Json)
+        .ok_or_else(|| ApiError::not_found(format!("Thread not found: {id}")))
 }
 
 async fn update_thread(
@@ -1859,6 +1982,7 @@ async fn update_thread(
     Path(id): Path<String>,
     Json(req): Json<UpdateThreadRequest>,
 ) -> Result<Json<ThreadRecord>, ApiError> {
+    ensure_thread_materialized(&state, &id).await?;
     let thread = state
         .runtime_threads
         .update_thread(&id, req)
@@ -1874,6 +1998,19 @@ async fn get_thread_goal(
     State(state): State<RuntimeApiState>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
+    if !state
+        .runtime_threads
+        .has_thread(&id)
+        .map_err(|err| ApiError::internal(err.to_string()))?
+    {
+        // A not-yet-opened session has no runtime state: report "not loaded,
+        // no goal" rather than 404 — viewing a session must not require an
+        // engine or a materialized thread.
+        if saved_session_exists(&state, &id).await? {
+            return Ok(Json(json!({ "loaded": false, "goal": null })));
+        }
+        return Err(ApiError::not_found(format!("Thread not found: {id}")));
+    }
     let (loaded, goal) = state
         .runtime_threads
         .goal_peek(&id)
@@ -1916,6 +2053,7 @@ async fn set_thread_goal(
             )));
         }
     };
+    ensure_thread_materialized(&state, &id).await?;
     let goal = state
         .runtime_threads
         .apply_goal_action(&id, action)
@@ -1928,6 +2066,7 @@ async fn resume_thread(
     State(state): State<RuntimeApiState>,
     Path(id): Path<String>,
 ) -> Result<Json<ThreadRecord>, ApiError> {
+    ensure_thread_materialized(&state, &id).await?;
     let thread = state
         .runtime_threads
         .resume_thread(&id)
@@ -1940,6 +2079,7 @@ async fn fork_thread(
     State(state): State<RuntimeApiState>,
     Path(id): Path<String>,
 ) -> Result<(StatusCode, Json<ThreadRecord>), ApiError> {
+    ensure_thread_materialized(&state, &id).await?;
     let thread = state
         .runtime_threads
         .fork_thread(&id)
@@ -1953,6 +2093,17 @@ async fn start_thread_turn(
     Path(id): Path<String>,
     Json(req): Json<StartTurnRequest>,
 ) -> Result<(StatusCode, Json<StartTurnResponse>), ApiError> {
+    // Materialize a session-backed thread before running; an unknown id is
+    // left to `start_turn`'s own admission so an over-budget attachment is
+    // refused (400) before the thread lookup (404), as it always was.
+    if state
+        .runtime_threads
+        .has_thread(&id)
+        .map_err(|err| ApiError::internal(err.to_string()))?
+        || saved_session_exists(&state, &id).await?
+    {
+        ensure_thread_materialized(&state, &id).await?;
+    }
     let turn = state
         .runtime_threads
         .start_turn(&id, req)
@@ -1989,6 +2140,16 @@ async fn enqueue_thread_item(
     Path(id): Path<String>,
     Json(req): Json<EnqueueRequest>,
 ) -> Result<(StatusCode, Json<EnqueueResponse>), ApiError> {
+    // Same ordering as `start_turn`: an unknown id still gets the runtime's
+    // own admission/404, so the attachment budget is checked first.
+    if state
+        .runtime_threads
+        .has_thread(&id)
+        .map_err(|err| ApiError::internal(err.to_string()))?
+        || saved_session_exists(&state, &id).await?
+    {
+        ensure_thread_materialized(&state, &id).await?;
+    }
     let response = state
         .runtime_threads
         .enqueue(&id, req)
@@ -2056,6 +2217,7 @@ async fn compact_thread(
     Path(id): Path<String>,
     Json(req): Json<CompactThreadRequest>,
 ) -> Result<(StatusCode, Json<StartTurnResponse>), ApiError> {
+    ensure_thread_materialized(&state, &id).await?;
     let turn = state
         .runtime_threads
         .compact_thread(&id, req)
@@ -2110,16 +2272,34 @@ async fn stream_thread_events(
     Path(id): Path<String>,
     Query(query): Query<ThreadEventsQuery>,
 ) -> Result<Sse<impl futures_util::Stream<Item = Result<SseEvent, Infallible>>>, ApiError> {
-    let thread = state
+    // A saved session with no runtime thread still opens a follow stream:
+    // history comes from the detail projection, and the stream carries the
+    // live events once a write materializes the thread. Only an id that is
+    // neither a thread nor a session is a 404.
+    let thread = if state
         .runtime_threads
-        .get_thread(&id)
-        .await
-        .map_err(map_thread_err)?;
+        .has_thread(&id)
+        .map_err(|err| ApiError::internal(err.to_string()))?
+    {
+        Some(
+            state
+                .runtime_threads
+                .get_thread(&id)
+                .await
+                .map_err(map_thread_err)?,
+        )
+    } else if saved_session_exists(&state, &id).await? {
+        None
+    } else {
+        return Err(ApiError::not_found(format!("Thread not found: {id}")));
+    };
     // Resume-idle: a restored queue (a serve restart between enqueue and
     // turn) starts once a client watches the thread — the watcher can answer
     // the turn's approvals. Never blocks the stream open; a no-op whenever
     // the queue is empty or the thread is busy.
-    if !thread.queue.is_empty() {
+    if let Some(thread) = &thread
+        && !thread.queue.is_empty()
+    {
         let runtime = state.runtime_threads.clone();
         let thread_id = id.clone();
         tokio::spawn(async move {
@@ -2916,6 +3096,7 @@ mod tests {
                 reported_model: None,
                 workspace: PathBuf::from("."),
                 mode: None,
+                archived: false,
                 cost: Default::default(),
                 parent_session_id: None,
                 forked_from_message_count: None,
@@ -3150,11 +3331,17 @@ mod tests {
             deepseek_v4_flash_prior: None,
             fallback_default_prior: None,
         });
-        let runtime_threads: SharedRuntimeThreadManager = Arc::new(RuntimeThreadManager::open(
-            config.clone(),
-            PathBuf::from("."),
-            isolated_manager_config(&root),
+        let sessions = std::sync::Arc::new(codesmith_session::store::FileSessionStore::new(
+            sessions_dir.clone(),
         )?);
+        let runtime_threads: SharedRuntimeThreadManager = Arc::new(
+            RuntimeThreadManager::open(
+                config.clone(),
+                PathBuf::from("."),
+                isolated_manager_config(&root),
+            )?
+            .with_session_store(sessions.clone()),
+        );
         runtime_threads.attach_task_manager(manager.clone());
         let automations = Arc::new(Mutex::new(AutomationManager::open(
             root.join("automations"),
@@ -3168,14 +3355,9 @@ mod tests {
             task_manager: manager,
             runtime_threads: runtime_threads.clone(),
             cors_origins: Vec::new(),
-            sessions: std::sync::Arc::new(codesmith_session::store::FileSessionStore::new(
-                sessions_dir.clone(),
-            )?),
+            sessions,
             mcp_config_path: root.join("mcp.json"),
             automations,
-            // Test harnesses do not run the startup import; the already-true
-            // channel keeps the list handlers from waiting.
-            saved_sessions_ready: tokio::sync::watch::channel(true).1,
             runtime_token,
             skill_state: Arc::new(Mutex::new(
                 SkillStateStore::load_from(root.join("skills_state.toml")).unwrap_or_default(),
@@ -4871,8 +5053,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn startup_import_surfaces_saved_sessions_idempotently() -> Result<()> {
-        let root = std::env::temp_dir().join(format!("deepseek-session-import-{}", Uuid::new_v4()));
+    async fn saved_sessions_list_and_project_without_an_import_pass() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("deepseek-session-list-{}", Uuid::new_v4()));
         let sessions_dir = root.join("sessions");
         fs::create_dir_all(&sessions_dir)?;
         let store = codesmith_session::store::FileSessionStore::new(sessions_dir.clone())?;
@@ -4893,38 +5075,157 @@ mod tests {
             },
         ];
         let mut session = codesmith_session::store::create_saved_session_with_id_and_mode(
-            "sess_startup".to_string(),
+            "sess_listed".to_string(),
             &messages,
             "deepseek-v4-pro",
             sessions_dir.as_path(),
             10,
             None,
-            Some("agent"),
+            Some("plan"),
         );
         // A session created in another directory keeps its own workspace.
-        session.metadata.workspace = PathBuf::from("/tmp/legacy-startup");
+        session.metadata.title = "Terminal chat".to_string();
+        session.metadata.workspace = PathBuf::from("/tmp/legacy-listed");
         store.save_session(&session)?;
 
-        let runtime_threads = RuntimeThreadManager::open(
-            Config::default(),
-            PathBuf::from("."),
-            isolated_manager_config(&root),
-        )?;
-        let sessions = Arc::new(store);
-        import_saved_sessions(&runtime_threads, &sessions).await;
-        assert!(runtime_threads.has_thread("sess_startup")?);
-        let detail = runtime_threads.get_thread_detail("sess_startup").await?;
-        assert_eq!(detail.turns.len(), 1);
-        assert_eq!(
-            detail.thread.workspace,
-            PathBuf::from("/tmp/legacy-startup")
+        let (addr, runtime_threads, handle) =
+            spawn_test_server_with_root(root.clone(), sessions_dir.clone()).await?;
+        let client = loopback_client();
+
+        // The list is the saved-session store: the terminal conversation is
+        // there without the server writing a thread/turn/item copy.
+        let threads: serde_json::Value = client
+            .get(format!("http://{addr}/v1/threads?limit=500"))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()?
+            .json()
+            .await
+            .unwrap();
+        let row = threads
+            .as_array()
+            .and_then(|rows| rows.iter().find(|row| row["id"] == "sess_listed"))
+            .expect("saved session in the thread list");
+        assert_eq!(row["title"], "Terminal chat");
+        assert_eq!(row["mode"], "plan");
+        assert_eq!(row["workspace"], "/tmp/legacy-listed");
+        assert!(
+            !runtime_threads.has_thread("sess_listed")?,
+            "listing must not copy the session into the runtime store"
         );
 
-        // The next server start skips the existing thread: one conversation,
-        // not a duplicate per launch.
-        import_saved_sessions(&runtime_threads, &sessions).await;
-        let detail = runtime_threads.get_thread_detail("sess_startup").await?;
-        assert_eq!(detail.turns.len(), 1);
+        let summaries: serde_json::Value = client
+            .get(format!("http://{addr}/v1/threads/summary?limit=500"))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()?
+            .json()
+            .await
+            .unwrap();
+        let summary = summaries
+            .as_array()
+            .and_then(|rows| rows.iter().find(|row| row["id"] == "sess_listed"))
+            .expect("saved session in the summary list");
+        assert_eq!(summary["title"], "Terminal chat");
+        assert_eq!(summary["latest_turn_status"], "completed");
+        assert!(
+            summary["latest_turn_id"].is_string(),
+            "a saved conversation is not a blank row"
+        );
+
+        // Detail projects the session's turns/items on read, still with no
+        // runtime record.
+        let detail: serde_json::Value = client
+            .get(format!("http://{addr}/v1/threads/sess_listed"))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()?
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(detail["thread"]["title"], "Terminal chat");
+        assert_eq!(detail["thread"]["mode"], "plan");
+        assert_eq!(detail["turns"].as_array().map_or(0, Vec::len), 1);
+        assert_eq!(detail["items"].as_array().map_or(0, Vec::len), 2);
+        assert!(!runtime_threads.has_thread("sess_listed")?);
+
+        // A PATCH is a write: it materializes the runtime record and mirrors
+        // the metadata onto the canonical session file.
+        let patched = client
+            .patch(format!("http://{addr}/v1/threads/sess_listed"))
+            .json(&json!({ "title": "Renamed in UI" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(patched.status(), StatusCode::OK);
+        assert!(runtime_threads.has_thread("sess_listed")?);
+        assert_eq!(
+            store.load_session("sess_listed")?.metadata.title,
+            "Renamed in UI"
+        );
+
+        // The write did not copy the conversation into turn/item files: the
+        // detail keeps projecting the session.
+        let detail: serde_json::Value = client
+            .get(format!("http://{addr}/v1/threads/sess_listed"))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()?
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(detail["thread"]["title"], "Renamed in UI");
+        assert_eq!(detail["turns"].as_array().map_or(0, Vec::len), 1);
+
+        // Archive is conversation metadata too: it lands in the session file
+        // and the default list filters the row; `archived_only` brings it
+        // back.
+        let archived = client
+            .patch(format!("http://{addr}/v1/threads/sess_listed"))
+            .json(&json!({ "archived": true }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(archived.status(), StatusCode::OK);
+        assert!(store.load_session("sess_listed")?.metadata.archived);
+        let listed: serde_json::Value = client
+            .get(format!("http://{addr}/v1/threads?limit=500"))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()?
+            .json()
+            .await
+            .unwrap();
+        assert!(
+            !listed
+                .as_array()
+                .is_some_and(|rows| rows.iter().any(|row| row["id"] == "sess_listed")),
+            "an archived session leaves the default list"
+        );
+        let archived_only: serde_json::Value = client
+            .get(format!(
+                "http://{addr}/v1/threads?archived_only=true&limit=500"
+            ))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()?
+            .json()
+            .await
+            .unwrap();
+        assert!(
+            archived_only
+                .as_array()
+                .is_some_and(|rows| rows.iter().any(|row| row["id"] == "sess_listed")),
+            "the archived view returns it"
+        );
+
+        handle.abort();
         Ok(())
     }
 
@@ -6145,11 +6446,17 @@ mod tests {
             deepseek_v4_flash_prior: None,
             fallback_default_prior: None,
         });
-        let runtime_threads: SharedRuntimeThreadManager = Arc::new(RuntimeThreadManager::open(
-            config.clone(),
-            root.clone(),
-            isolated_manager_config(&root),
+        let sessions = std::sync::Arc::new(codesmith_session::store::FileSessionStore::new(
+            sessions_dir,
         )?);
+        let runtime_threads: SharedRuntimeThreadManager = Arc::new(
+            RuntimeThreadManager::open(
+                config.clone(),
+                root.clone(),
+                isolated_manager_config(&root),
+            )?
+            .with_session_store(sessions.clone()),
+        );
         runtime_threads.attach_task_manager(manager.clone());
         let automations = Arc::new(Mutex::new(AutomationManager::open(
             root.join("automations"),
@@ -6162,12 +6469,9 @@ mod tests {
             task_manager: manager,
             runtime_threads,
             cors_origins: Vec::new(),
-            sessions: std::sync::Arc::new(codesmith_session::store::FileSessionStore::new(
-                sessions_dir,
-            )?),
+            sessions,
             mcp_config_path: root.join("mcp.json"),
             automations,
-            saved_sessions_ready: tokio::sync::watch::channel(true).1,
             runtime_token: None,
             skill_state: Arc::new(Mutex::new(
                 SkillStateStore::load_from(root.join("skills_state.toml")).unwrap_or_default(),

@@ -965,6 +965,7 @@ mod tests {
                 reported_model: None,
                 workspace: std::env::temp_dir(),
                 mode: None,
+                archived: false,
                 cost: Default::default(),
                 parent_session_id: None,
                 forked_from_message_count: None,

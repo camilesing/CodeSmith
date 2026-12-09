@@ -47,13 +47,14 @@ Subscription / Assignment / Executor / Channel，逐一钉到本仓库拥有它�
   第九轮拆分）；文件
   提供者（`FileSessionStore`，每会话一个 JSON 文件 + 崩溃检查点）同
   模块——按 `FileKeyringStore` 先例允许提供者留在框架 crate。消费者：
-  CLI REPL 恢复流程与 runtime API 的会话端点（dyn 分发）。已知限制：
-  每会话单写者；app-server 线程运行时保留自己的存储
-  （`codesmith-state`）作为查询索引，不持久化 REPL 会话——在那里扩展
-  恢复能力应消费本接缝，而不是再造第三种格式（曾考虑
-  `ThreadResumeParams.session_id` 扩展并已放弃：CLI runtime API 已提供
-  从保存会话恢复的能力，且 core/app-server 目前没有对 agent-runtime 的
-  依赖边）。
+  CLI REPL 恢复流程、runtime API 的会话端点（dyn 分发），以及运行时
+  线程——顶层运行时线程以会话为后盾：每个完成的轮次都把引擎转写经本接缝
+  写回（`runtime_threads::persist_session_snapshot`），引擎加载时从保存
+  会话读取历史，`GET /v1/threads/{id}` 在读取时从会话投影历史。运行时的
+  turn/item 文件只是在线执行投影，不是第二份对话存储。子代理线程
+  （`origin = "subagent"`）不保留保存会话。已知限制：每会话单写者（CLI
+  与 serve 进程同时恢复一个对话时以最后写入者为准）；`codesmith-state`
+  仍是查询索引。
   REPL / ACP 转写的持久记录是只追加的**会话日志**
   （`session/src/journal.rs`，接缝 `SessionJournal`，文件
   提供者 `FileSessionJournal` → `<sessions>/<id>.journal.jsonl`）：引擎在
@@ -66,8 +67,9 @@ Subscription / Assignment / Executor / Channel，逐一钉到本仓库拥有它�
   轮次记为 attempt 条目，因此 `session_journal::reconstruct_requests` 仅凭
   日志即可还原每个请求——这是"模型可见即被记录"在会话日志层的形态。
   exec 运行与交互式/ACP 子代理不记会话日志；runtime API 线程改用自身的
-  事件流（桌面桥），其进程内子会话写下面的子会话记录。共用客户端的
-  工具性调用（压缩摘要）不入日志。
+  事件流（桌面桥），并在每个完成的顶层轮次写一份 `SavedSession` 快照，
+  其进程内子会话写下面的子会话记录。共用客户端的工具性调用（压缩摘要）
+  不入日志。
   **子会话日志**（`agent-runtime/src/child_journal.rs`，接缝
   `ChildSessionJournal` + `ChildSessionJournalFactory`）是子代理侧的
   对应物：`run_child_turn` 在 turn 租约释放前把子会话的

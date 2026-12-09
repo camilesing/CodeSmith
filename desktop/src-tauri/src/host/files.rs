@@ -632,7 +632,7 @@ pub(super) async fn openable_roots(host: &HostState) -> Vec<PathBuf> {
     }
     if let Ok(rows) = host
         .backend
-        .get::<Vec<ThreadWorkspace>>("/v1/threads?limit=200")
+        .get::<Vec<ThreadWorkspace>>("/v1/threads?limit=500")
         .await
     {
         roots.extend(rows.into_iter().map(|row| row.workspace));

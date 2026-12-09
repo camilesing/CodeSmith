@@ -183,13 +183,19 @@ fronting layer.
 - `DELETE /v1/sessions/{id}`
 - `POST /v1/sessions/{id}/resume-thread`
 
-At server start every saved session that has no runtime thread is imported as
-one (the thread id is the session id); the thread list waits for that pass while
-`/health` answers immediately. `resume-thread` is the same import and is
-idempotent — it returns the existing thread instead of creating a duplicate and
-keeps the session's own workspace. The import replays text messages only (no
-tool calls or reasoning items) and is a one-way snapshot: turns added through
-`/v1/threads/{id}/turns` are not written back to the saved file.
+Saved sessions are the conversation store, not an import source. The thread
+list merges the runtime threads with `~/.codesmith/sessions/*.json` on read
+(session-backed ids carry the file's title/model/mode/workspace/timestamps),
+and `GET /v1/threads/{id}` projects a saved session's turns/items from the
+file when no runtime record exists. Nothing is copied at server start.
+`resume-thread` materializes the runtime record (queue, engine posture)
+without seeding a transcript copy and keeps the session's own workspace.
+Every completed top-level turn is written back to the same session file —
+including UI-created conversations, so `codesmith --resume` lists them — and
+a title/model/mode/archive `PATCH` is mirrored onto it. History is projected
+fresh on each detail read, so a CLI edit made while the server runs appears
+on the next read (single writer per session: concurrent resumes
+last-write-win).
 
 **Threads** (durable runtime data model)
 - `GET /v1/threads?limit=50&include_archived=false&archived_only=false`
