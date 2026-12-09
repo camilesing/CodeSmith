@@ -868,6 +868,13 @@ segment glyphs.
   walk respects `.gitignore`, skips hidden files, and is cached for 10 s, so
   a file created a moment ago completes after the next rebuild.
 - `show_thinking` (on/off)
+- `transcript_view` (`compact`, `standard`, `detailed`, `verbose`; default
+  `compact`): how much of each tool call the REPL prints. `compact` prints
+  the tool name alone; `standard` one line (name, args, first output line);
+  `detailed` a line when the call starts and its first output line when it
+  ends; `verbose` the whole output, uncapped. A failed call prints its error
+  in every tier. `Ctrl+O` cycles the tiers for the session;
+  `/config transcript_view <tier> --save` persists one.
 - `is_simple` (on/off, default off): answer in maximum-compression "simple"
   (caveman) conversation style — short sentences, no filler or pleasantries —
   while code, commands, and error messages stay byte-exact and the user's

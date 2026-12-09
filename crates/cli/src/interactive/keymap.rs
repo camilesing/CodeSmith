@@ -160,7 +160,7 @@ const ACTIONS: &[ActionSpec] = &[
         name: "app.tools.expand",
         default: &["Ctrl+O"],
         scope: Scope::Both,
-        help: "toggle collapsed/expanded tool-call detail",
+        help: "cycle work-step detail (compact · standard · detailed · verbose)",
     },
     ActionSpec {
         id: ActionId::TasksToggle,

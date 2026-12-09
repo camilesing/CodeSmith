@@ -4,9 +4,12 @@
 //! event loop).
 //!
 //! Rendering protocol: permanent output (assistant text, tool lines) goes
-//! to stdout as whole lines. Tool calls print one collapsed line on
-//! completion by default (Ctrl+O in-turn, `/expand` after the fact — the
-//! terminal is append-only, so expansion is a replay, never a rewrite).
+//! to stdout as whole lines. How much of a tool call prints is the
+//! work-step tier (`transcript_view`,
+//! [`crate::tool_summary::TranscriptView`]; `compact` by default — the tool
+//! name alone). `Ctrl+O` cycles the tier and `/expand` reprints a finished
+//! call: the terminal is append-only, so expansion is a replay, never a
+//! rewrite.
 //! While the turn runs, a transient region — the live status line and, once
 //! the user types, the composer — is refreshed in place via `ESC[2K CR`.
 //! Both parts are measured in terminal rows (display width, CJK glyphs, and
@@ -52,6 +55,7 @@ use crate::core::engine::SteerInput;
 use crate::core::events::{Event, TurnOutcomeStatus};
 use crate::dashboard::registry::LiveSnapshot;
 use crate::hooks::HookEvent;
+use crate::tool_summary::TranscriptView;
 use codesmith_agent_runtime::error_taxonomy::ErrorEnvelope;
 use codesmith_agent_runtime::mode::ApprovalMode;
 use codesmith_agent_runtime::ops::Op;
@@ -973,9 +977,9 @@ pub async fn pump_turn(state: &mut ReplState) -> anyhow::Result<PumpExit> {
             Event::ToolCallStarted { id, name, input } => {
                 view.clear_live();
                 let args_summary = crate::tool_summary::summarize_tool_args(&input);
-                if state.tool_detail {
-                    // Expanded form keeps the immediate ⏺ line; the
-                    // collapsed form stays silent until completion (the
+                if state.transcript_view.prints_start_line() {
+                    // The open tiers keep the immediate ⏺ line; the
+                    // summarized tiers stay silent until completion (the
                     // live line shows the running tool meanwhile).
                     let args = args_summary
                         .as_ref()
@@ -1002,27 +1006,10 @@ pub async fn pump_turn(state: &mut ReplState) -> anyhow::Result<PumpExit> {
                 let plan_sync = plan_mode_sync_after_tool(&name, &result, state.plan_restore_mode);
                 match result {
                     Ok(output) => {
-                        let summary = crate::tool_summary::summarize_tool_output(&output.content);
-                        if state.tool_detail {
-                            if summary.is_empty() {
-                                println!("  {} ok", "⎿".dimmed());
-                            } else {
-                                println!("  {} {}", "⎿".dimmed(), summary.dimmed());
-                            }
-                        } else {
-                            let tail = if summary.is_empty() {
-                                "ok".to_string()
-                            } else {
-                                summary
-                            };
-                            println!(
-                                "{} {}{} {} {}",
-                                "⏺".cyan(),
-                                name.cyan(),
-                                args.dimmed(),
-                                "⎿".dimmed(),
-                                tail.dimmed()
-                            );
+                        for line in
+                            tool_success_lines(state.transcript_view, &name, &args, &output.content)
+                        {
+                            println!("{line}");
                         }
                         push_tool_record(state, &name, args_summary, Some(output.content), None);
                     }
@@ -1036,15 +1023,10 @@ pub async fn pump_turn(state: &mut ReplState) -> anyhow::Result<PumpExit> {
                         } else {
                             ("⎿".red(), format!("failed: {message}").red())
                         };
-                        if state.tool_detail {
-                            println!("  {glyph} {tail}");
-                        } else {
-                            println!(
-                                "{} {}{} {glyph} {tail}",
-                                "⏺".cyan(),
-                                name.cyan(),
-                                args.dimmed()
-                            );
+                        for line in
+                            tool_failure_lines(state.transcript_view, &name, &args, glyph, tail)
+                        {
+                            println!("{line}");
                         }
                         push_tool_record(state, &name, args_summary, None, Some(message));
                     }
@@ -1433,21 +1415,8 @@ async fn handle_turn_key(
             flush_queue_into_turn(state, view, engine).await;
         }
         TurnKey::ToggleDetail => {
-            state.tool_detail = !state.tool_detail;
             view.clear_live();
-            let label = super::keymap::active().first_label(super::keymap::ActionId::ToolsExpand);
-            if state.tool_detail {
-                println!(
-                    "{}",
-                    format!("— tool detail expanded ({label} to collapse)").dimmed()
-                );
-                replay_turn_tool_detail(state);
-            } else {
-                println!(
-                    "{}",
-                    format!("— tool detail collapsed ({label} to expand)").dimmed()
-                );
-            }
+            cycle_transcript_view(state);
         }
         TurnKey::TaskList => {
             state.show_tasks = !state.show_tasks;
@@ -1665,6 +1634,90 @@ fn carry_composer_out(state: &mut ReplState, view: &mut TurnView) {
     state.turn_end_draft = Some(text);
 }
 
+/// The lines a finished, successful call prints at `view`, styled and ready
+/// for `println!`: the tool name alone (`Compact`), the one-line form
+/// (`Standard`), the result line under a start line already printed
+/// (`Detailed`), or the whole output (`Verbose`).
+fn tool_success_lines(view: TranscriptView, name: &str, args: &str, output: &str) -> Vec<String> {
+    let summary = || {
+        let summary = crate::tool_summary::summarize_tool_output(output);
+        if summary.is_empty() {
+            "ok".to_string()
+        } else {
+            summary
+        }
+    };
+    match view {
+        TranscriptView::Compact => vec![format!("{} {}", "⏺".cyan(), name.cyan())],
+        TranscriptView::Standard => vec![format!(
+            "{} {}{} {} {}",
+            "⏺".cyan(),
+            name.cyan(),
+            args.dimmed(),
+            "⎿".dimmed(),
+            summary().dimmed()
+        )],
+        TranscriptView::Detailed => vec![format!("  {} {}", "⎿".dimmed(), summary().dimmed())],
+        TranscriptView::Verbose => crate::tool_summary::verbose_output_lines(output)
+            .into_iter()
+            .enumerate()
+            .map(|(index, line)| {
+                if index == 0 {
+                    format!("  {} {}", "⎿".dimmed(), line.dimmed())
+                } else {
+                    format!("    {}", line.dimmed())
+                }
+            })
+            .collect(),
+    }
+}
+
+/// The lines a finished, failed call prints at `view`. A failure prints in
+/// every tier — a failed call must not read as a bare success — and the
+/// summarized tiers, which printed no start line, name the call here.
+fn tool_failure_lines(
+    view: TranscriptView,
+    name: &str,
+    args: &str,
+    glyph: colored::ColoredString,
+    tail: colored::ColoredString,
+) -> Vec<String> {
+    match view {
+        TranscriptView::Compact => {
+            vec![format!("{} {} {glyph} {tail}", "⏺".cyan(), name.cyan())]
+        }
+        TranscriptView::Standard => vec![format!(
+            "{} {}{} {glyph} {tail}",
+            "⏺".cyan(),
+            name.cyan(),
+            args.dimmed()
+        )],
+        TranscriptView::Detailed | TranscriptView::Verbose => vec![format!("  {glyph} {tail}")],
+    }
+}
+
+/// Advance the work-step tier one step on the `Ctrl+O` ring and say so. The
+/// tiers that open each call also reprint this turn's earlier ones. Both
+/// key paths — mid-turn and at the prompt — go through here, and, like the
+/// toggle it replaced, the change lasts for the session only.
+pub(super) fn cycle_transcript_view(state: &mut ReplState) {
+    state.transcript_view = state.transcript_view.next();
+    let view = state.transcript_view;
+    let label = super::keymap::active().first_label(super::keymap::ActionId::ToolsExpand);
+    println!(
+        "{}",
+        format!(
+            "— work steps: {} ({label} for {})",
+            view.as_str(),
+            view.next().as_str()
+        )
+        .dimmed()
+    );
+    if view.prints_start_line() {
+        replay_turn_tool_detail(state);
+    }
+}
+
 /// Record a completed call in the session tool log (`/expand` replay),
 /// dropping the oldest entries past the cap.
 fn push_tool_record(
@@ -1695,18 +1748,20 @@ fn push_tool_record(
     }
 }
 
-/// Reprint detail for the current turn's collapsed tool calls (the Ctrl+O
-/// expand path). Already-replayed calls are skipped so toggling more than
-/// once never duplicates output.
+/// Reprint detail for the current turn's earlier tool calls — the `Ctrl+O`
+/// path onto `Detailed` or `Verbose`. Already-replayed calls are skipped so
+/// cycling on never duplicates output; `Verbose` lifts the line cap.
 pub(super) fn replay_turn_tool_detail(state: &mut ReplState) {
     let turn = state.tool_log_turn;
+    let max_lines = if state.transcript_view.prints_full_output() {
+        usize::MAX
+    } else {
+        crate::tool_summary::DETAIL_MAX_LINES
+    };
     let mut blocks = Vec::new();
     for record in state.tool_log.iter_mut() {
         if record.turn == turn && !record.replayed {
-            blocks.push(crate::tool_summary::tool_detail_block(
-                record,
-                crate::tool_summary::DETAIL_MAX_LINES,
-            ));
+            blocks.push(crate::tool_summary::tool_detail_block(record, max_lines));
             record.replayed = true;
         }
     }
@@ -4437,6 +4492,120 @@ mod tests {
         assert!(state.tool_log.iter().all(|record| record.replayed));
     }
 
+    /// The lines a call prints, without styling: comparisons must not depend
+    /// on whether `cargo test` colors its output.
+    fn plain(lines: Vec<String>) -> Vec<String> {
+        lines.iter().map(|line| strip_ansi_for_test(line)).collect()
+    }
+
+    #[test]
+    fn each_work_step_tier_prints_its_own_shape() {
+        let output = "first line\nsecond line\nthird line";
+        let args = "(path: a.rs)";
+        // Compact names the tool and nothing else.
+        assert_eq!(
+            plain(tool_success_lines(
+                TranscriptView::Compact,
+                "read_file",
+                args,
+                output
+            )),
+            vec!["⏺ read_file"]
+        );
+        // Standard is the one-line form, printed when the call finishes.
+        assert_eq!(
+            plain(tool_success_lines(
+                TranscriptView::Standard,
+                "read_file",
+                args,
+                output
+            )),
+            vec!["⏺ read_file(path: a.rs) ⎿ first line (+2 lines)"]
+        );
+        // Detailed prints only the result line: its start line printed when
+        // the call began.
+        assert_eq!(
+            plain(tool_success_lines(
+                TranscriptView::Detailed,
+                "read_file",
+                args,
+                output
+            )),
+            vec!["  ⎿ first line (+2 lines)"]
+        );
+        // Verbose prints every output line under that start line.
+        assert_eq!(
+            plain(tool_success_lines(
+                TranscriptView::Verbose,
+                "read_file",
+                args,
+                output
+            )),
+            vec!["  ⎿ first line", "    second line", "    third line"]
+        );
+        // No output reads as `ok` wherever a result line prints.
+        assert_eq!(
+            plain(tool_success_lines(TranscriptView::Detailed, "bash", "", "")),
+            vec!["  ⎿ ok"]
+        );
+        assert_eq!(
+            plain(tool_success_lines(TranscriptView::Verbose, "bash", "", "")),
+            vec!["  ⎿ ok"]
+        );
+    }
+
+    #[test]
+    fn a_failed_call_prints_its_error_in_every_tier() {
+        for (view, expected) in [
+            (TranscriptView::Compact, "⏺ bash ⎿ failed: boom"),
+            (
+                TranscriptView::Standard,
+                "⏺ bash(command: x) ⎿ failed: boom",
+            ),
+            (TranscriptView::Detailed, "  ⎿ failed: boom"),
+            (TranscriptView::Verbose, "  ⎿ failed: boom"),
+        ] {
+            let lines = tool_failure_lines(
+                view,
+                "bash",
+                "(command: x)",
+                "⎿".red(),
+                "failed: boom".red(),
+            );
+            assert_eq!(plain(lines), vec![expected.to_string()], "{view:?}");
+        }
+    }
+
+    #[test]
+    fn cycling_the_work_step_tier_replays_only_on_the_open_tiers() {
+        let mut state = test_repl_state();
+        state.tool_log_turn = 1;
+        push_tool_record(
+            &mut state,
+            "read_file",
+            Some("path: a.rs".to_string()),
+            Some("body".to_string()),
+            None,
+        );
+        state.transcript_view = TranscriptView::Compact;
+        // The summarized tiers only announce themselves.
+        cycle_transcript_view(&mut state);
+        assert_eq!(state.transcript_view, TranscriptView::Standard);
+        assert!(!state.tool_log[0].replayed);
+        // The open tiers reprint the turn's earlier calls — once per record.
+        cycle_transcript_view(&mut state);
+        assert_eq!(state.transcript_view, TranscriptView::Detailed);
+        assert!(state.tool_log[0].replayed);
+        cycle_transcript_view(&mut state);
+        assert_eq!(state.transcript_view, TranscriptView::Verbose);
+        cycle_transcript_view(&mut state);
+        assert_eq!(
+            state.transcript_view,
+            TranscriptView::Compact,
+            "the ring wraps"
+        );
+    }
+
     #[test]
     fn carry_composer_out_moves_a_draft_to_the_next_prompt() {
         let mut state = test_repl_state();
@@ -4670,10 +4839,11 @@ mod tests {
             handle_turn_key(&mut state, &mut view, TurnKey::Queue, &engine).await;
             assert!(state.queued_messages.is_empty());
 
-            // Detail and task-list toggles flip their flags.
-            let detail_before = state.tool_detail;
+            // The work-step ring advances one tier per press; the task list
+            // toggles its flag.
+            let tier_before = state.transcript_view;
             handle_turn_key(&mut state, &mut view, TurnKey::ToggleDetail, &engine).await;
-            assert_eq!(state.tool_detail, !detail_before);
+            assert_eq!(state.transcript_view, tier_before.next());
             handle_turn_key(&mut state, &mut view, TurnKey::TaskList, &engine).await;
             assert!(state.show_tasks);
             handle_turn_key(&mut state, &mut view, TurnKey::TaskList, &engine).await;

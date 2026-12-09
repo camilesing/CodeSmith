@@ -87,7 +87,7 @@ fn specs() -> Vec<NamespaceSpec> {
             ns: "ui-chat",
             schema: serde_json::from_str(CHAT_SCHEMA).expect("chat schema envelope"),
             defaults: json!({
-                "transcriptView": "detailed",
+                "transcriptView": "compact",
                 "collapseTiming": "completion",
                 "foldedReplies": "all",
                 "linkOpening": "sidebar",
@@ -595,6 +595,11 @@ mod tests {
         let root = &theme["schema"]["refs"][&uid];
         assert_eq!(root["type"], "object");
         assert!(root["dict"]["preference"].is_u64(), "field refs resolve");
+        // Work-step display resolves to compact for a document that never
+        // chose a tier: the vendored client adopts whatever the bridge
+        // resolves, so this default is the one that takes effect.
+        assert_eq!(namespaces[2]["ns"], "ui-chat");
+        assert_eq!(namespaces[2]["value"]["transcriptView"], "compact");
         // The welcome notice reads its namespace as already acknowledged.
         let general = &namespaces[3];
         assert_eq!(
@@ -713,6 +718,16 @@ mod tests {
         )
         .expect("permission mutate");
         assert_eq!(default_permission_preset(&home), "danger-full-access");
+        // An explicit work-step tier is the user's own value: the default it
+        // was saved over never displaces it.
+        let chat = fold(
+            &home,
+            "settings/mutate",
+            &json!({ "ns": "ui-chat", "ops": [ { "op": "set", "path": ["transcriptView"], "value": "verbose" } ] }),
+        )
+        .expect("ui-chat mutate");
+        assert_eq!(chat["value"]["transcriptView"], "verbose");
+        assert_eq!(chat["user"]["transcriptView"], "verbose");
         // The document survives a reload.
         let config = home.join("scratch-config.toml");
         std::fs::write(&config, "").unwrap();
@@ -720,6 +735,10 @@ mod tests {
         assert_eq!(reloaded["namespaces"][0]["value"]["fontSize"], 18);
         assert_eq!(reloaded["namespaces"][4]["value"]["preference"], "zh-CN");
         assert_eq!(reloaded["namespaces"][5]["value"]["enabled"], false);
+        assert_eq!(
+            reloaded["namespaces"][2]["value"]["transcriptView"],
+            "verbose"
+        );
         assert_eq!(
             reloaded["namespaces"][6]["value"]["defaultPreset"],
             "danger-full-access"

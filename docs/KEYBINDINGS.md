@@ -41,7 +41,7 @@ The rebindable actions and their defaults:
 | Action ID | Default | Where | Meaning |
 | :- | :- | :- | :- |
 | `app.mode.cycle` | `Shift+Tab` | both | Cycle the run mode (agent · plan · yolo) |
-| `app.tools.expand` | `Ctrl+O` | both | Toggle collapsed/expanded tool-call detail |
+| `app.tools.expand` | `Ctrl+O` | both | Cycle work-step detail (compact · standard · detailed · verbose) |
 | `app.tasks.toggle` | `Ctrl+T` | both | Toggle the task checklist |
 | `app.thinking.cycle` | `Alt+Shift+T` | both | Cycle the thinking level (off · high · max) |
 | `app.stopAll` | `Ctrl+X Ctrl+K` | both | Stop all background work (press twice) |
@@ -76,7 +76,7 @@ over the composer's own use of the same bytes, so binding an action to
 | `Esc` | Backgrounds the running shell or sub-agent if there is one and sends what you queued; otherwise interrupts the turn, and the queue waits at the prompt |
 | `Ctrl+B` | Sends the running shell to the background |
 | `Ctrl+X Ctrl+K` | Stops all background work (press twice within 3 seconds) |
-| `Ctrl+O` | Toggles collapsed/expanded tool-call detail |
+| `Ctrl+O` | Cycles work-step detail for this session; the open tiers (`detailed`, `verbose`) also reprint this turn's finished calls |
 | `Ctrl+T` | Toggles the model's task checklist |
 | `Shift+Tab` | Cycles the run mode (applies from the next turn) |
 | `Alt+Shift+T` | Cycles the thinking level (off · high · max; applies from the next turn) |
@@ -99,7 +99,7 @@ typing.
 | `Ctrl+C` | Clears the input (the draft is kept — `Up` recalls it); a second press within a second quits |
 | `Ctrl+D` | With text: deletes the character after the cursor. On an empty line: a second press within 800 ms quits |
 | `Ctrl+S` | Stashes the draft. Press again on an empty prompt to restore it |
-| `Ctrl+O` | Toggles collapsed/expanded tool-call detail for the last turn |
+| `Ctrl+O` | Cycles work-step detail for this session; the open tiers (`detailed`, `verbose`) also reprint the last turn's calls |
 | `Ctrl+T` | Toggles the task checklist panel above the prompt |
 | `Ctrl+G` / `Ctrl+X Ctrl+E` | Opens the draft in `$VISUAL`/`$EDITOR` and takes back what you save |
 | `Ctrl+X Ctrl+K` | Stops all background work (press twice within 3 seconds) |

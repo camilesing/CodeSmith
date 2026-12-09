@@ -112,7 +112,7 @@ const OFFLINE_SETTINGS: Record<string, { value: Record<string, unknown>; revisio
   'ui-conversation': { value: { busyEnter: 'queue' }, revision: 0 },
   'ui-chat': {
     value: {
-      transcriptView: 'detailed',
+      transcriptView: 'compact',
       collapseTiming: 'completion',
       foldedReplies: 'all',
       linkOpening: 'sidebar',

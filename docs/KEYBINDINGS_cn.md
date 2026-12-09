@@ -37,7 +37,7 @@ id、无法解析的和弦、同一层里一个和弦被两个动作争用 —�
 | 动作 ID | 默认 | 生效层 | 含义 |
 | :- | :- | :- | :- |
 | `app.mode.cycle` | `Shift+Tab` | 两层 | 循环运行模式（agent · plan · yolo） |
-| `app.tools.expand` | `Ctrl+O` | 两层 | 切换工具调用详情折叠/展开 |
+| `app.tools.expand` | `Ctrl+O` | 两层 | 循环工作步骤展示档位（compact · standard · detailed · verbose） |
 | `app.tasks.toggle` | `Ctrl+T` | 两层 | 切换任务清单 |
 | `app.thinking.cycle` | `Alt+Shift+T` | 两层 | 循环思考级别（off · high · max） |
 | `app.stopAll` | `Ctrl+X Ctrl+K` | 两层 | 停掉全部后台工作（按两次） |
@@ -70,7 +70,7 @@ composer 对同样字节的用法：把某个动作绑到 `Ctrl+E` 会让回合�
 | `Esc` | 若正在跑 shell/子代理则转后台并发送已排队内容；否则中断回合，队列留在提示符处 |
 | `Ctrl+B` | 把正在运行的 shell 转到后台 |
 | `Ctrl+X Ctrl+K` | 停掉全部后台工作（3 秒内按两次） |
-| `Ctrl+O` | 切换工具调用详情的折叠/展开 |
+| `Ctrl+O` | 在本会话内循环工作步骤展示档位；切到展开档（`detailed`、`verbose`）时还会回放本轮已结束的调用 |
 | `Ctrl+T` | 切换模型的任务清单 |
 | `Shift+Tab` | 循环运行模式（从下一轮生效） |
 | `Alt+Shift+T` | 循环思考级别（off · high · max；从下一轮生效） |
@@ -92,7 +92,7 @@ composer 对同样字节的用法：把某个动作绑到 `Ctrl+E` 会让回合�
 | `Ctrl+C` | 清空输入（草稿保留 —— `Up` 可取回）；紧接着再按一次（中间不输入其他内容）退出 |
 | `Ctrl+D` | 行内有文本：删除光标后的字符。空行：800ms 内再按一次退出 |
 | `Ctrl+S` | 暂存草稿。在空提示符再按一次恢复 |
-| `Ctrl+O` | 切换上一轮的工具调用详情折叠/展开 |
+| `Ctrl+O` | 在本会话内循环工作步骤展示档位；切到展开档（`detailed`、`verbose`）时还会回放上一轮的调用 |
 | `Ctrl+T` | 切换提示符上方的任务清单面板 |
 | `Ctrl+G` / `Ctrl+X Ctrl+E` | 用 `$VISUAL`/`$EDITOR` 编辑草稿，保存后带回 |
 | `Ctrl+X Ctrl+K` | 停掉全部后台工作（3 秒内按两次） |

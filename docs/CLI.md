@@ -125,6 +125,12 @@ this fork's users asked for. The ones worth knowing:
 - **`/rewind [n|list]`** restores the workspace to one of the file snapshots
   the engine takes around file-mutating turns. Files only: `/undo` and
   `/retry` are the conversation half.
+- **Work-step display** (`Ctrl+O`, `transcript_view`) sets how much of each
+  tool call prints: `compact` (tool name only — the default), `standard`
+  (one line), `detailed` (a line when the call starts, its first output line
+  when it ends) or `verbose` (the whole output). `Ctrl+O` cycles the tiers
+  for the session, `/config transcript_view <tier> --save` keeps one, and
+  `/expand` reprints a finished call at any tier.
 - **`/code-review`, `/security-review`, `/simplify`, `/run`, `/verify`** are
   bundled skills (prompt workflows), listed by `/skills` and overridable by a
   skill of the same name on disk.

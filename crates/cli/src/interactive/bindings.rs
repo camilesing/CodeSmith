@@ -76,7 +76,7 @@ pub type Shared = Arc<Mutex<Bindings>>;
 /// only place with a terminal to print to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
-    /// Toggle collapsed/expanded tool-call detail (`Ctrl+O`).
+    /// Cycle the work-step tier — how much of each tool call prints (`Ctrl+O`).
     ToggleDetail,
     /// Toggle the task checklist (`Ctrl+T`).
     ToggleTaskList,
@@ -249,7 +249,6 @@ pub struct Bindings {
     /// Mirrors of the REPL's display flags, so the hint can report them
     /// without the helper holding `ReplState`.
     pub tasks_shown: bool,
-    pub tool_detail: bool,
     /// How many messages are left over from the last turn (`Up` takes the
     /// newest back), mirrored for the same reason.
     pub queue_pending: usize,
@@ -354,8 +353,7 @@ impl Bindings {
     }
 
     /// Sync the mirrors the hint reports.
-    pub fn set_display(&mut self, tool_detail: bool, tasks_shown: bool, queue_pending: usize) {
-        self.tool_detail = tool_detail;
+    pub fn set_display(&mut self, tasks_shown: bool, queue_pending: usize) {
         self.tasks_shown = tasks_shown;
         self.queue_pending = queue_pending;
     }
@@ -963,7 +961,7 @@ mod tests {
     #[test]
     fn up_takes_back_the_newest_queued_message_before_history() {
         let mut b = Bindings::default();
-        b.set_display(false, false, 2);
+        b.set_display(false, 2);
         assert_eq!(
             decide(Bind::RecallDraft, state(""), &mut b, Instant::now()),
             Edit::LeaveReadline,
@@ -987,7 +985,7 @@ mod tests {
             Edit::LeaveReadline,
             "then the queue"
         );
-        b.set_display(false, false, 0);
+        b.set_display(false, 0);
         assert_eq!(
             decide(Bind::RecallDraft, state(""), &mut b, Instant::now()),
             Edit::FallThrough,
@@ -1338,7 +1336,7 @@ mod tests {
             b.status_hint("", None).as_deref(),
             Some("  · Ctrl+S restores the stashed prompt · Up recalls the cleared draft")
         );
-        b.set_display(false, false, 2);
+        b.set_display(false, 2);
         assert_eq!(
             b.status_hint("", None).as_deref(),
             Some(

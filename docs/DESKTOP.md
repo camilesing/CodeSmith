@@ -400,6 +400,16 @@ Known limitations of the current implementation:
   or an extension) before the runtime can serve it; the first-run onboarding
   dialog depends on a `llm-deepseek` namespace (not served) and never
   appears.
+- Work-step display (Settings → General, `ui-chat.transcriptView`: `compact`,
+  `standard`, `detailed`, `verbose`) defaults to `compact` for a document
+  that never chose a tier: the bridge resolves the default in
+  `host::settings`, and the vendored client adopts whatever it resolves. A
+  saved tier is never displaced. Known limitations: until the first
+  `settings/describe` answer arrives the client renders the vendored
+  package's own pre-arrival default (`standard`) and then settles; and the
+  vendored `conversation-nodes` README describes the upstream Host, which
+  leaves the field absent, so its "Desktop uses `standard`" does not hold
+  here.
 - The General settings document also serves `locale` (the Language row
   persists across reloads), `ui-settings` (developer tools; default on, which
   restores the Trajectory tab, the changed-files card and scripted HTML

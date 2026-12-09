@@ -324,6 +324,13 @@ fail-loud 并附构建指引；`[desktop] enabled = false` 显式退出。被拉
   效；手工声明的自定义路由还需 providers.toml/扩展注册 factory 才能真正
   服务；页面首启 onboarding 弹窗依赖 `llm-deepseek` namespace（不服务）
   因而永不出现。
+- 工作步骤展示（设置 → 通用，`ui-chat.transcriptView`：`compact`、`standard`、
+  `detailed`、`verbose`）对从未选择过档位的文档默认 `compact`——默认值由桥接层的
+  `host::settings` 解析，vendored 客户端采纳它解析出的值；已保存的档位不会被
+  覆盖。已知限制：首个 `settings/describe` 应答到达前，客户端先按 vendored 包
+  自带的预到达默认值（`standard`）渲染，随后才落定；vendored 的
+  `conversation-nodes` README 描述的是上游 Host（该字段留空），其中「Desktop
+  使用 `standard`」在本项目不成立。
 - 通用设置文档还服务 `locale`（Language 行跨重启持久）、`ui-settings`
   （开发者工具；默认开启，恢复 Trajectory 标签、changed-files 卡片与脚本
   HTML 预览）和 `permission`（下条的新会话默认值）。通用页自身的子面全部

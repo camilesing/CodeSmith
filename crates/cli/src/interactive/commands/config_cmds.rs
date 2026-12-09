@@ -13,6 +13,7 @@ use colored::Colorize;
 use super::ReplState;
 use crate::app_state::ReasoningEffort;
 use crate::settings::Settings;
+use crate::tool_summary::TranscriptView;
 use codesmith_agent_runtime::mode::ApprovalMode;
 use codesmith_agent_runtime::ops::Op;
 
@@ -77,6 +78,7 @@ fn show_single_setting(state: &ReplState, key: &str) {
         "reasoning_effort" | "effort" => Some(state.reasoning_effort_display_label()),
         "show_thinking" | "thinking" => Some(state.show_thinking.to_string()),
         "is_simple" | "simple" => Some(state.is_simple.to_string()),
+        "transcript_view" => Some(state.transcript_view.as_str().to_string()),
         "status_icons" | "icons" => Some(state.settings.status_icons.summary()),
         "editor_mode" | "composer_vim_mode" => Some(state.settings.composer_vim_mode.clone()),
         "preset" | "mode" => Some(
@@ -126,6 +128,19 @@ pub fn set_config_value(state: &mut ReplState, key: &str, value: &str, persist: 
                 println!("show_thinking = {next}");
             }
             None => println!("{} expected true/false", "✗".red()),
+        },
+        "transcript_view" => match TranscriptView::parse(value) {
+            Some(next) => {
+                state.transcript_view = next;
+                if persist {
+                    persist_setting_string("transcript_view", next.as_str());
+                }
+                println!("transcript_view = {}", next.as_str());
+            }
+            None => println!(
+                "{} expected compact, standard, detailed, or verbose",
+                "✗".red()
+            ),
         },
         "is_simple" | "simple" => match parse_bool(value) {
             Some(next) => {
@@ -792,6 +807,7 @@ pub(crate) fn persist_setting_string(key: &str, value: &str) {
                 "composer_vim_mode" => settings.composer_vim_mode = value.to_string(),
                 "auto_compact" => settings.auto_compact = value == "true",
                 "theme" => settings.theme = value.to_string(),
+                "transcript_view" => settings.transcript_view = value.to_string(),
                 "status_icons.context" => settings.status_icons.context = value.to_string(),
                 "status_icons.mode" => settings.status_icons.mode = value.to_string(),
                 "status_icons.agents" => settings.status_icons.agents = value.to_string(),

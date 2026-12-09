@@ -195,14 +195,17 @@ The transcript is the audit trail. When CodeSmith reads files, runs commands,
 or edits code, the action appears there. If a command fails, use the visible
 failure output as part of your next instruction instead of starting over.
 
-Tool calls print one collapsed line each (the call, its arguments, and the
-first line of the result). To see the full result of a call that already
-ran, use `/expand` (the last turn's calls), `/expand <n>` (one call), or
-`/expand all`. Press `Ctrl+O` while a turn is streaming to switch between
-collapsed and expanded rendering live. The terminal transcript is
-append-only — expanding reprints the detail below the current output
-rather than rewriting history, and keystrokes other than `Ctrl+O` typed
-while a turn runs are discarded.
+How much of a tool call prints is the work-step display tier
+(`transcript_view`): `compact` — the default — prints the tool name alone,
+`standard` one line (the call, its arguments, and the first line of the
+result), `detailed` a line when the call starts and the result's first line
+when it ends, and `verbose` the whole output. A failed call prints its error
+in every tier. Press `Ctrl+O` to cycle the tiers for this session, or keep
+one with `/config transcript_view <tier> --save`. To see the full result of a
+call that already ran, use `/expand` (the last turn's calls), `/expand <n>`
+(one call), or `/expand all`. The terminal transcript is append-only — more
+detail is reprinted below the current output rather than rewriting history,
+and keystrokes other than `Ctrl+O` typed while a turn runs are discarded.
 
 The prompt accepts normal prompts and slash commands; `/help` lists every
 registered command. Typing `/` shows how many commands there are, `Tab`

@@ -787,6 +787,12 @@ REPL 中使用 `/settings` 和 `/config`（交互式编辑器）查看或更新�
   仓库中除非必要否则保持默认值。遍历遵循 `.gitignore`、跳过隐藏文件，
   并缓存 10 秒，因此刚创建的文件要在下一次重建后才会出现在补全中。
 - `show_thinking`（开/关）
+- `transcript_view`（`compact`、`standard`、`detailed`、`verbose`；默认
+  `compact`）：终端 REPL 对每次工具调用打印多少内容。`compact` 只打印工具名；
+  `standard` 打印一行（工具名、参数、输出首行）；`detailed` 在调用开始时打印
+  一行、结束时打印输出首行；`verbose` 打印完整输出，不截断。失败的调用在任何
+  档位都会打印错误。`Ctrl+O` 在本会话内循环切换档位；
+  `/config transcript_view <档位> --save` 持久化保存所选档位。
 - `is_simple`（开/关，默认关）：以最大压缩的"简单"（caveman）会话
   风格作答——短句，没有填充词或客套话——同时代码、命令和错误消息
   保持字节级精确，并保留用户的语言。安全警告和破坏性操作通知会自动

@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::normalize_model_name;
 use crate::localization::normalize_configured_locale;
+use crate::tool_summary::TranscriptView;
 /// Normalize a theme name to its canonical form (moved from the retired
 /// ratatui palette; settings validation is the surviving consumer). Every
 /// canonical name is one the renderer implements (`theme::THEME_NAMES`).
@@ -160,6 +161,12 @@ pub struct Settings {
     /// `binary_unavailable` response with an install hint, matching the
     /// pre-v0.8.32 behavior.
     pub prefer_external_pdftotext: bool,
+    /// Work-step display: how much of each tool call the REPL prints —
+    /// `compact` (tool name only), `standard` (one summary line),
+    /// `detailed` (a line when the call starts, its summary when it ends) or
+    /// `verbose` (the whole output). `Ctrl+O` cycles the tiers for the
+    /// session; `/config transcript_view <tier> --save` persists one.
+    pub transcript_view: String,
 }
 
 impl Default for Settings {
@@ -190,6 +197,7 @@ impl Default for Settings {
             reasoning_effort: None,
             provider_models: None,
             prefer_external_pdftotext: false,
+            transcript_view: "compact".to_string(),
         }
     }
 }
@@ -235,6 +243,16 @@ impl Settings {
                     s.theme
                 );
                 "terminal".to_string()
+            }
+        };
+        s.transcript_view = match TranscriptView::parse(&s.transcript_view) {
+            Some(view) => view.as_str().to_string(),
+            None => {
+                tracing::warn!(
+                    "settings: unrecognized transcript_view '{}', using default 'compact'",
+                    s.transcript_view
+                );
+                "compact".to_string()
             }
         };
         s.default_model = s.default_model.as_deref().and_then(normalize_default_model);
@@ -293,6 +311,7 @@ impl Settings {
         lines.push(format!("  mention_menu_limit: {}", self.mention_menu_limit));
         lines.push(format!("  mention_walk_depth: {}", self.mention_walk_depth));
         lines.push(format!("  show_thinking:      {}", self.show_thinking));
+        lines.push(format!("  transcript_view:    {}", self.transcript_view));
         lines.push(format!("  locale:            {}", self.locale));
         lines.push(format!("  theme:              {}", self.theme));
         lines.push(format!(
@@ -462,7 +481,22 @@ mod tests {
         assert!(zh.contains("设置"), "chinese header missing:\n{zh}");
         assert!(
             zh.contains("配置文件"),
-            "chinese config label missing:\n{zh}"
+            "chinese config file label missing:\n{zh}"
+        );
+    }
+
+    #[test]
+    fn transcript_view_defaults_to_compact_for_new_and_legacy_files() {
+        assert_eq!(Settings::default().transcript_view, "compact");
+        // A file written before the key existed never chose a tier: the
+        // struct-level `serde(default)` fills it in as the default.
+        let legacy: Settings = toml::from_str("").expect("empty settings parse");
+        assert_eq!(legacy.transcript_view, "compact");
+        // `/settings` names the key a user can set.
+        assert!(
+            Settings::default()
+                .display(crate::localization::Locale::En)
+                .contains("transcript_view:")
         );
     }
 }

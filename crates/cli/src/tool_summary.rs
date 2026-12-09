@@ -8,6 +8,13 @@
 //! Every cap here is a terminal-column budget (CJK counts as two columns),
 //! not a character count: a 200-character CJK summary would otherwise occupy
 //! 400 columns and defeat the one-line contract these summaries exist for.
+//!
+//! [`TranscriptView`] is the work-step display tier: how much of a call
+//! prints (name only, one summary line, start line plus summary, or the
+//! whole output). Known limitations: the REPL prints a call when it
+//! finishes, never while it runs (`ToolCallProgress` is not rendered), and
+//! `Verbose` prints whatever the tool returned to the model with no cap —
+//! scrollback is the terminal's.
 
 use serde_json::Value;
 
@@ -95,14 +102,73 @@ fn truncate_columns(text: &str, max_columns: usize) -> String {
     crate::localization::truncate_to_width(&text.replace('\n', " ⏎ "), max_columns)
 }
 
+/// How much of each tool call the REPL prints — the work-step display
+/// tiers, persisted as `transcript_view` and cycled by `Ctrl+O`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum TranscriptView {
+    /// The tool name alone; a failure still prints its error.
+    #[default]
+    Compact,
+    /// One line when the call finishes: name, args, first output line.
+    Standard,
+    /// A line when the call starts, its first output line when it finishes.
+    Detailed,
+    /// `Detailed`, with the whole output when the call finishes.
+    Verbose,
+}
+
+impl TranscriptView {
+    /// The tier a configured value names; an unset value is the default.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "" | "compact" => Some(Self::Compact),
+            "standard" => Some(Self::Standard),
+            "detailed" => Some(Self::Detailed),
+            "verbose" => Some(Self::Verbose),
+            _ => None,
+        }
+    }
+
+    /// The `transcript_view` spelling of this tier.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Compact => "compact",
+            Self::Standard => "standard",
+            Self::Detailed => "detailed",
+            Self::Verbose => "verbose",
+        }
+    }
+
+    /// The next tier on the `Ctrl+O` ring, wrapping after the last.
+    pub fn next(self) -> Self {
+        match self {
+            Self::Compact => Self::Standard,
+            Self::Standard => Self::Detailed,
+            Self::Detailed => Self::Verbose,
+            Self::Verbose => Self::Compact,
+        }
+    }
+
+    /// Whether a call prints its `⏺ name(args)` line when it starts; the
+    /// summarized tiers stay silent until the call finishes.
+    pub fn prints_start_line(self) -> bool {
+        matches!(self, Self::Detailed | Self::Verbose)
+    }
+
+    /// Whether a finished call prints its whole output instead of a summary.
+    pub fn prints_full_output(self) -> bool {
+        self == Self::Verbose
+    }
+}
+
 /// How many completed tool calls the REPL keeps for `/expand` replay.
 pub const TOOL_LOG_CAP: usize = 200;
 
 /// Cap on replayed output lines per tool call (`/expand`, Ctrl+O replay).
 pub const DETAIL_MAX_LINES: usize = 50;
 
-/// One recorded tool call: enough to re-render its collapsed line or
-/// reprint full detail later (`/expand`, the in-turn Ctrl+O toggle).
+/// One recorded tool call: enough to re-render its summary line or reprint
+/// full detail later (`/expand`, the `Ctrl+O` replay).
 #[derive(Debug, Clone)]
 pub struct ToolCallRecord {
     /// Position in the session-wide log, 1-based (`/expand <n>` addresses it).
@@ -116,8 +182,8 @@ pub struct ToolCallRecord {
     pub output: Option<String>,
     /// Error text on failure.
     pub error: Option<String>,
-    /// Detail already replayed once by an in-turn Ctrl+O expand (guards
-    /// duplicate reprints when the user toggles more than once).
+    /// Detail already replayed once by a `Ctrl+O` replay (guards duplicate
+    /// reprints when the user cycles on).
     pub replayed: bool,
 }
 
@@ -137,37 +203,11 @@ pub fn tool_detail_block(record: &ToolCallRecord, max_lines: usize) -> String {
         // captured, then the call errored): render both, never drop the
         // error — a failed call must not replay as a success.
         (Some(output), Some(error)) => {
-            let lines: Vec<&str> = output.lines().collect();
-            if lines.is_empty() {
-                block.push_str("\n  (no output)");
-            } else {
-                let shown = lines.len().min(max_lines);
-                for line in lines.iter().take(shown) {
-                    block.push_str("\n  ");
-                    block.push_str(line);
-                }
-                if lines.len() > shown {
-                    block.push_str(&format!("\n  … (+{} more lines)", lines.len() - shown));
-                }
-            }
+            push_output_lines(&mut block, output, max_lines);
             block.push_str("\n  error: ");
             block.push_str(error);
         }
-        (Some(output), None) => {
-            let lines: Vec<&str> = output.lines().collect();
-            if lines.is_empty() {
-                block.push_str("\n  (no output)");
-            } else {
-                let shown = lines.len().min(max_lines);
-                for line in lines.iter().take(shown) {
-                    block.push_str("\n  ");
-                    block.push_str(line);
-                }
-                if lines.len() > shown {
-                    block.push_str(&format!("\n  … (+{} more lines)", lines.len() - shown));
-                }
-            }
-        }
+        (Some(output), None) => push_output_lines(&mut block, output, max_lines),
         (None, Some(error)) => {
             block.push_str("\n  error: ");
             block.push_str(error);
@@ -175,6 +215,33 @@ pub fn tool_detail_block(record: &ToolCallRecord, max_lines: usize) -> String {
         (None, None) => block.push_str("\n  (no output)"),
     }
     block
+}
+
+/// Append a call's output to `block`, indented and capped at `max_lines`
+/// with a remainder note; no output reads as `(no output)`.
+fn push_output_lines(block: &mut String, output: &str, max_lines: usize) {
+    let lines: Vec<&str> = output.lines().collect();
+    if lines.is_empty() {
+        block.push_str("\n  (no output)");
+        return;
+    }
+    let shown = lines.len().min(max_lines);
+    for line in &lines[..shown] {
+        block.push_str("\n  ");
+        block.push_str(line);
+    }
+    if lines.len() > shown {
+        block.push_str(&format!("\n  … (+{} more lines)", lines.len() - shown));
+    }
+}
+
+/// A finished call's output for the `Verbose` tier: every line, in order,
+/// uncapped. Blank output is the `ok` the summarized tiers print.
+pub fn verbose_output_lines(output: &str) -> Vec<String> {
+    if output.trim().is_empty() {
+        return vec!["ok".to_string()];
+    }
+    output.lines().map(str::to_owned).collect()
 }
 
 #[cfg(test)]
@@ -262,5 +329,66 @@ mod tests {
             summary.contains("label"),
             "non-sensitive fallback lost: {summary}"
         );
+    }
+
+    #[test]
+    fn transcript_view_ring_visits_every_tier_and_wraps() {
+        use TranscriptView::{Compact, Detailed, Standard, Verbose};
+        assert_eq!(Compact.next(), Standard);
+        assert_eq!(Standard.next(), Detailed);
+        assert_eq!(Detailed.next(), Verbose);
+        assert_eq!(Verbose.next(), Compact, "the ring wraps");
+        assert_eq!(
+            TranscriptView::default(),
+            Compact,
+            "compact is the default tier"
+        );
+        // Only the tiers that open each call with a ⏺ line finish it with a
+        // ⎿ line; only Verbose swaps that summary for the whole output.
+        for view in [Compact, Standard, Detailed, Verbose] {
+            assert_eq!(
+                view.prints_start_line(),
+                matches!(view, Detailed | Verbose),
+                "{view:?}"
+            );
+            assert_eq!(view.prints_full_output(), view == Verbose, "{view:?}");
+        }
+    }
+
+    #[test]
+    fn transcript_view_parses_its_config_spelling() {
+        for view in [
+            TranscriptView::Compact,
+            TranscriptView::Standard,
+            TranscriptView::Detailed,
+            TranscriptView::Verbose,
+        ] {
+            assert_eq!(TranscriptView::parse(view.as_str()), Some(view));
+            let padded = format!("  {} ", view.as_str()).to_uppercase();
+            assert_eq!(TranscriptView::parse(&padded), Some(view));
+        }
+        // A settings file written before the key existed parses it as "".
+        assert_eq!(TranscriptView::parse(""), Some(TranscriptView::Compact));
+        assert_eq!(TranscriptView::parse("fancy"), None);
+    }
+
+    #[test]
+    fn verbose_output_is_every_line_and_an_uncapped_replay() {
+        let body: String = (1..=80).map(|n| format!("line {n}\n")).collect();
+        let lines = verbose_output_lines(&body);
+        assert_eq!(lines.len(), 80);
+        assert_eq!(lines[79], "line 80");
+        // Blank output reads as the `ok` the summarized tiers print.
+        assert_eq!(verbose_output_lines("  \n\t"), vec!["ok".to_string()]);
+
+        // The `Ctrl+O` replay onto `Verbose` lifts the cap `Detailed` keeps.
+        let rec = record(Some(body.trim_end()), None);
+        assert!(
+            tool_detail_block(&rec, DETAIL_MAX_LINES).contains("(+30 more lines)"),
+            "Detailed keeps the 50-line cap"
+        );
+        let uncapped = tool_detail_block(&rec, usize::MAX);
+        assert!(uncapped.ends_with("\n  line 80"), "{uncapped}");
+        assert!(!uncapped.contains("more lines"));
     }
 }

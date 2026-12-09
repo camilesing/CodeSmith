@@ -508,11 +508,7 @@ pub async fn run_repl(
             cell.padded_prompt_row()
         };
         // The hint reports these without holding `ReplState`.
-        Bindings::lock(&bindings).set_display(
-            state.tool_detail,
-            state.show_tasks,
-            state.queued_messages.len(),
-        );
+        Bindings::lock(&bindings).set_display(state.show_tasks, state.queued_messages.len());
         // Whatever was typed mid-turn comes back as this prompt's text.
         if let Some(draft) = state.turn_end_draft.take() {
             prefill = Some(draft);
@@ -1241,20 +1237,7 @@ fn prompt_str(state: &ReplState) -> String {
 async fn apply_action(state: &mut ReplState, action: Action) -> Result<()> {
     match action {
         Action::ToggleDetail => {
-            state.tool_detail = !state.tool_detail;
-            let label = keymap::active().first_label(keymap::ActionId::ToolsExpand);
-            if state.tool_detail {
-                println!(
-                    "{}",
-                    format!("— tool detail expanded ({label} to collapse)").dimmed()
-                );
-                render::replay_turn_tool_detail(state);
-            } else {
-                println!(
-                    "{}",
-                    format!("— tool detail collapsed ({label} to expand)").dimmed()
-                );
-            }
+            render::cycle_transcript_view(state);
         }
         Action::ToggleTaskList => {
             state.show_tasks = !state.show_tasks;
@@ -2147,6 +2130,64 @@ mod coverage_tests {
             _smith_home_guard: smith_home_guard,
             _config_guard: config_guard,
         }
+    }
+
+    #[test]
+    fn unknown_transcript_view_loads_as_the_default_tier() {
+        let _env = scratch_env();
+        let path = crate::settings::Settings::path().expect("settings path");
+        std::fs::write(
+            &path,
+            "show_thinking = false\ntranscript_view = \"fancy\"\n",
+        )
+        .expect("write settings");
+        let settings = crate::settings::Settings::load().expect("settings load");
+        assert_eq!(
+            settings.transcript_view, "compact",
+            "a typo loads as the default tier"
+        );
+        assert!(!settings.show_thinking, "the other keys survive the typo");
+
+        std::fs::write(&path, "transcript_view = \" Detailed \"\n").expect("rewrite settings");
+        assert_eq!(
+            crate::settings::Settings::load()
+                .expect("settings load")
+                .transcript_view,
+            "detailed",
+            "a chosen tier loads in its canonical spelling"
+        );
+    }
+
+    #[test]
+    fn config_transcript_view_applies_rejects_unknown_tiers_and_persists() {
+        let _env = scratch_env();
+        let mut state = test_repl_state();
+        let set = |state: &mut ReplState, value: &str, persist: bool| {
+            commands::config_cmds::set_config_value(state, "transcript_view", value, persist);
+        };
+        set(&mut state, " verbose ", false);
+        assert_eq!(
+            state.transcript_view,
+            crate::tool_summary::TranscriptView::Verbose
+        );
+        set(&mut state, "fancy", false);
+        assert_eq!(
+            state.transcript_view,
+            crate::tool_summary::TranscriptView::Verbose,
+            "an unknown tier changes nothing"
+        );
+        // `--save` writes the tier the next session loads.
+        set(&mut state, "standard", true);
+        assert_eq!(
+            state.transcript_view,
+            crate::tool_summary::TranscriptView::Standard
+        );
+        assert_eq!(
+            crate::settings::Settings::load()
+                .expect("settings load")
+                .transcript_view,
+            "standard"
+        );
     }
 
     /// `$CODESMITH_HOME` somewhere other than `$HOME/.codesmith`, so a test

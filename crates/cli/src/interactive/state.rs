@@ -162,9 +162,9 @@ pub struct ReplState {
     /// map holds is not the number of live children. Use
     /// [`ReplState::running_agent_count`] for that.
     pub agent_progress: HashMap<String, String>,
-    /// Collapsed one-line tool-call rendering (default) vs the expanded
-    /// two-line form; toggled in-turn with Ctrl+O.
-    pub tool_detail: bool,
+    /// Work-step display tier: how much of each tool call prints. Seeded
+    /// from `transcript_view`; `Ctrl+O` cycles it for the session.
+    pub transcript_view: crate::tool_summary::TranscriptView,
     /// Whether the `Ctrl+T` checklist panel prints above each prompt. The
     /// session's todo list itself lives in `todos`, shared with the engine.
     pub show_tasks: bool,
@@ -444,7 +444,8 @@ impl ReplState {
             auto_compact: settings.auto_compact,
             compact_threshold,
             agent_progress: HashMap::new(),
-            tool_detail: false,
+            transcript_view: crate::tool_summary::TranscriptView::parse(&settings.transcript_view)
+                .unwrap_or_default(),
             show_tasks: false,
             queued_messages: Vec::new(),
             last_turn_template: Arc::new(std::sync::Mutex::new(None)),
