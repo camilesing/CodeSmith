@@ -13,7 +13,7 @@ use colored::Colorize;
 use super::ReplState;
 use crate::app_state::ReasoningEffort;
 use crate::settings::Settings;
-use crate::tool_summary::TranscriptView;
+use crate::tool_summary::{CollapseTiming, TranscriptView};
 use codesmith_agent_runtime::mode::ApprovalMode;
 use codesmith_agent_runtime::ops::Op;
 
@@ -79,6 +79,7 @@ fn show_single_setting(state: &ReplState, key: &str) {
         "show_thinking" | "thinking" => Some(state.show_thinking.to_string()),
         "is_simple" | "simple" => Some(state.is_simple.to_string()),
         "transcript_view" => Some(state.transcript_view.as_str().to_string()),
+        "collapse_timing" => Some(state.collapse_timing.as_str().to_string()),
         "status_icons" | "icons" => Some(state.settings.status_icons.summary()),
         "editor_mode" | "composer_vim_mode" => Some(state.settings.composer_vim_mode.clone()),
         "preset" | "mode" => Some(
@@ -131,6 +132,9 @@ pub fn set_config_value(state: &mut ReplState, key: &str, value: &str, persist: 
         },
         "transcript_view" => match TranscriptView::parse(value) {
             Some(next) => {
+                // The configured tier moves with it: a `Ctrl+O` deviation
+                // folds back to what this command named, saved or not.
+                state.configured_transcript_view = next;
                 state.transcript_view = next;
                 if persist {
                     persist_setting_string("transcript_view", next.as_str());
@@ -141,6 +145,16 @@ pub fn set_config_value(state: &mut ReplState, key: &str, value: &str, persist: 
                 "{} expected compact, standard, detailed, or verbose",
                 "✗".red()
             ),
+        },
+        "collapse_timing" => match CollapseTiming::parse(value) {
+            Some(next) => {
+                state.collapse_timing = next;
+                if persist {
+                    persist_setting_string("collapse_timing", next.as_str());
+                }
+                println!("collapse_timing = {}", next.as_str());
+            }
+            None => println!("{} expected completion or next_input", "✗".red()),
         },
         "is_simple" | "simple" => match parse_bool(value) {
             Some(next) => {
@@ -808,6 +822,7 @@ pub(crate) fn persist_setting_string(key: &str, value: &str) {
                 "auto_compact" => settings.auto_compact = value == "true",
                 "theme" => settings.theme = value.to_string(),
                 "transcript_view" => settings.transcript_view = value.to_string(),
+                "collapse_timing" => settings.collapse_timing = value.to_string(),
                 "status_icons.context" => settings.status_icons.context = value.to_string(),
                 "status_icons.mode" => settings.status_icons.mode = value.to_string(),
                 "status_icons.agents" => settings.status_icons.agents = value.to_string(),

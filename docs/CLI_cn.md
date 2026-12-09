@@ -103,9 +103,15 @@ mod 侧也可在运行期用 `disable_command(name)` 达到同样效果——两
   仅文件：`/undo` 与 `/retry` 是对话那一半。
 - **工作步骤展示**（`Ctrl+O`、`transcript_view`）决定每次工具调用打印多少：
   `compact`（只有工具名——默认）、`standard`（一行）、`detailed`（调用开始时一行、
-  结束时输出首行）或 `verbose`（完整输出）。`Ctrl+O` 在本会话内循环切换档位，
-  `/config transcript_view <档位> --save` 保存所选档位，任何档位下 `/expand`
-  都可回放已结束的调用。
+  结束时输出首行）或 `verbose`（完整输出）。`Ctrl+O` 循环切换档位，直到它折回
+  `transcript_view`（见**工作步骤收起时机**），`/config transcript_view <档位> --save`
+  保存所选档位，任何档位下 `/expand` 都可回放已结束的调用。
+- **工作步骤收起时机**（`collapse_timing`）决定 `Ctrl+O` 切到的档位何时折回
+  `transcript_view`：`next_input`（默认）在你发送下一条消息时，`completion` 在
+  回答结束后。被中断或失败的轮次不会在结束时收起，引擎自行唤醒的轮次也不算
+  新消息。终端会话记录只增不删，所以收起只是让此后的输出回到配置档位并打印
+  一行提示；已经打印的内容保持不动。
+  `/config collapse_timing <时机> --save` 保存所选时机。
 - **`/code-review`、`/security-review`、`/simplify`、`/run`、`/verify`** 是内置技能
   （提示词工作流），由 `/skills` 列出，磁盘上同名技能可覆盖它们。
 - **`/fewer-permission-prompts [--yes]`** 读取你保存的会话，统计你跑得最多的只读命令

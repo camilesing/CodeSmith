@@ -129,8 +129,17 @@ this fork's users asked for. The ones worth knowing:
   tool call prints: `compact` (tool name only — the default), `standard`
   (one line), `detailed` (a line when the call starts, its first output line
   when it ends) or `verbose` (the whole output). `Ctrl+O` cycles the tiers
-  for the session, `/config transcript_view <tier> --save` keeps one, and
-  `/expand` reprints a finished call at any tier.
+  until they fold back to `transcript_view` (see **Work-step collapse**),
+  `/config transcript_view <tier> --save` keeps one, and `/expand` reprints
+  a finished call at any tier.
+- **Work-step collapse** (`collapse_timing`) is when a tier chosen with
+  `Ctrl+O` folds back to `transcript_view`: `next_input` (the default) when
+  you send the next message, `completion` as soon as the answer ends. A
+  cancelled or failed turn never folds at completion, and a turn the engine
+  starts on its own is not a new message. The terminal transcript is
+  append-only, so folding returns later output to the configured tier and
+  prints one notice line; what already printed stays.
+  `/config collapse_timing <when> --save` keeps one.
 - **`/code-review`, `/security-review`, `/simplify`, `/run`, `/verify`** are
   bundled skills (prompt workflows), listed by `/skills` and overridable by a
   skill of the same name on disk.

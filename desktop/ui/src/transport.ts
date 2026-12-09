@@ -113,7 +113,7 @@ const OFFLINE_SETTINGS: Record<string, { value: Record<string, unknown>; revisio
   'ui-chat': {
     value: {
       transcriptView: 'compact',
-      collapseTiming: 'completion',
+      collapseTiming: 'next-input',
       foldedReplies: 'all',
       linkOpening: 'sidebar',
       performanceUsage: 'detailed',

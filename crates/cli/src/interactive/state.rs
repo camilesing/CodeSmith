@@ -66,6 +66,9 @@ use codesmith_session::store::FileSessionStore;
 /// - Tool-call detail is append-only replay (`/expand`, Ctrl+O): the
 ///   terminal transcript cannot be rewritten, so expanding reprints detail
 ///   instead of un-collapsing lines in place.
+/// - A work-step collapse (`collapse_timing`) is the same limit from the
+///   other side: it returns later printing to the configured tier and
+///   prints one notice line; lines already on screen are never folded.
 /// - While a turn is active the composer has no history (`Up`/`Down` reach
 ///   the queue, not past inputs) and no completion: Tab is `complete` only
 ///   at the prompt. A message typed mid-turn reaches the model when the tool
@@ -163,8 +166,16 @@ pub struct ReplState {
     /// [`ReplState::running_agent_count`] for that.
     pub agent_progress: HashMap<String, String>,
     /// Work-step display tier: how much of each tool call prints. Seeded
-    /// from `transcript_view`; `Ctrl+O` cycles it for the session.
+    /// from `transcript_view` and moved by `/config transcript_view`;
+    /// `Ctrl+O` cycles it away from [`Self::configured_transcript_view`],
+    /// and `collapse_timing` says when that deviation folds back.
     pub transcript_view: crate::tool_summary::TranscriptView,
+    /// The tier `transcript_view` names for this session — what a `Ctrl+O`
+    /// deviation folds back to at the collapse point.
+    pub configured_transcript_view: crate::tool_summary::TranscriptView,
+    /// When a `Ctrl+O` deviation from `configured_transcript_view` folds
+    /// back (`collapse_timing`): at the next message, or when the answer ends.
+    pub collapse_timing: crate::tool_summary::CollapseTiming,
     /// Whether the `Ctrl+T` checklist panel prints above each prompt. The
     /// session's todo list itself lives in `todos`, shared with the engine.
     pub show_tasks: bool,
@@ -399,6 +410,8 @@ impl ReplState {
                 .and_then(ApprovalMode::from_config_value)
                 .unwrap_or_default()
         };
+        let transcript_view = crate::tool_summary::TranscriptView::parse(&settings.transcript_view)
+            .unwrap_or_default();
 
         Self {
             mode: initial_mode,
@@ -444,7 +457,9 @@ impl ReplState {
             auto_compact: settings.auto_compact,
             compact_threshold,
             agent_progress: HashMap::new(),
-            transcript_view: crate::tool_summary::TranscriptView::parse(&settings.transcript_view)
+            transcript_view,
+            configured_transcript_view: transcript_view,
+            collapse_timing: crate::tool_summary::CollapseTiming::parse(&settings.collapse_timing)
                 .unwrap_or_default(),
             show_tasks: false,
             queued_messages: Vec::new(),

@@ -70,7 +70,7 @@ composer 对同样字节的用法：把某个动作绑到 `Ctrl+E` 会让回合�
 | `Esc` | 若正在跑 shell/子代理则转后台并发送已排队内容；否则中断回合，队列留在提示符处 |
 | `Ctrl+B` | 把正在运行的 shell 转到后台 |
 | `Ctrl+X Ctrl+K` | 停掉全部后台工作（3 秒内按两次） |
-| `Ctrl+O` | 在本会话内循环工作步骤展示档位；切到展开档（`detailed`、`verbose`）时还会回放本轮已结束的调用 |
+| `Ctrl+O` | 循环工作步骤展示档位；切到的档位在 `collapse_timing` 指定的时机（默认是发送下一条消息时，或设为回答结束后）折回 `transcript_view`。切到展开档（`detailed`、`verbose`）时还会回放本轮已结束的调用 |
 | `Ctrl+T` | 切换模型的任务清单 |
 | `Shift+Tab` | 循环运行模式（从下一轮生效） |
 | `Alt+Shift+T` | 循环思考级别（off · high · max；从下一轮生效） |
@@ -92,7 +92,7 @@ composer 对同样字节的用法：把某个动作绑到 `Ctrl+E` 会让回合�
 | `Ctrl+C` | 清空输入（草稿保留 —— `Up` 可取回）；紧接着再按一次（中间不输入其他内容）退出 |
 | `Ctrl+D` | 行内有文本：删除光标后的字符。空行：800ms 内再按一次退出 |
 | `Ctrl+S` | 暂存草稿。在空提示符再按一次恢复 |
-| `Ctrl+O` | 在本会话内循环工作步骤展示档位；切到展开档（`detailed`、`verbose`）时还会回放上一轮的调用 |
+| `Ctrl+O` | 循环工作步骤展示档位；切到的档位在 `collapse_timing` 指定的时机（默认是发送下一条消息时，或设为回答结束后）折回 `transcript_view`。切到展开档（`detailed`、`verbose`）时还会回放上一轮的调用 |
 | `Ctrl+T` | 切换提示符上方的任务清单面板 |
 | `Ctrl+G` / `Ctrl+X Ctrl+E` | 用 `$VISUAL`/`$EDITOR` 编辑草稿，保存后带回 |
 | `Ctrl+X Ctrl+K` | 停掉全部后台工作（3 秒内按两次） |

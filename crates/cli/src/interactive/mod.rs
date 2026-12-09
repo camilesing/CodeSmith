@@ -2170,6 +2170,11 @@ mod coverage_tests {
             state.transcript_view,
             crate::tool_summary::TranscriptView::Verbose
         );
+        assert_eq!(
+            state.configured_transcript_view,
+            crate::tool_summary::TranscriptView::Verbose,
+            "the configured tier moves with it, saved or not: it is what a Ctrl+O deviation folds back to"
+        );
         set(&mut state, "fancy", false);
         assert_eq!(
             state.transcript_view,
@@ -2187,6 +2192,62 @@ mod coverage_tests {
                 .expect("settings load")
                 .transcript_view,
             "standard"
+        );
+    }
+
+    #[test]
+    fn unknown_collapse_timing_loads_as_the_default() {
+        let _env = scratch_env();
+        let path = crate::settings::Settings::path().expect("settings path");
+        std::fs::write(&path, "show_thinking = false\ncollapse_timing = \"soon\"\n")
+            .expect("write settings");
+        let settings = crate::settings::Settings::load().expect("settings load");
+        assert_eq!(
+            settings.collapse_timing, "next_input",
+            "a typo loads as the default timing"
+        );
+        assert!(!settings.show_thinking, "the other keys survive the typo");
+
+        std::fs::write(&path, "collapse_timing = \" Completion \"\n").expect("rewrite settings");
+        assert_eq!(
+            crate::settings::Settings::load()
+                .expect("settings load")
+                .collapse_timing,
+            "completion",
+            "a chosen timing loads in its canonical spelling"
+        );
+    }
+
+    #[test]
+    fn config_collapse_timing_applies_rejects_unknown_values_and_persists() {
+        let _env = scratch_env();
+        let mut state = test_repl_state();
+        let set = |state: &mut ReplState, value: &str, persist: bool| {
+            commands::config_cmds::set_config_value(state, "collapse_timing", value, persist);
+        };
+        assert_eq!(
+            state.collapse_timing,
+            crate::tool_summary::CollapseTiming::NextInput,
+            "a session with no saved timing starts at the default"
+        );
+        set(&mut state, " Completion ", false);
+        assert_eq!(
+            state.collapse_timing,
+            crate::tool_summary::CollapseTiming::Completion
+        );
+        set(&mut state, "soon", false);
+        assert_eq!(
+            state.collapse_timing,
+            crate::tool_summary::CollapseTiming::Completion,
+            "an unknown timing changes nothing"
+        );
+        // `--save` writes the timing the next session loads.
+        set(&mut state, "next_input", true);
+        assert_eq!(
+            crate::settings::Settings::load()
+                .expect("settings load")
+                .collapse_timing,
+            "next_input"
         );
     }
 

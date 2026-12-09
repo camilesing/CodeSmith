@@ -873,8 +873,18 @@ segment glyphs.
   the tool name alone; `standard` one line (name, args, first output line);
   `detailed` a line when the call starts and its first output line when it
   ends; `verbose` the whole output, uncapped. A failed call prints its error
-  in every tier. `Ctrl+O` cycles the tiers for the session;
-  `/config transcript_view <tier> --save` persists one.
+  in every tier. `Ctrl+O` cycles the tiers until they fold back to this
+  value (see `collapse_timing`); `/config transcript_view <tier> --save`
+  persists one.
+- `collapse_timing` (`next_input`, `completion`; default `next_input`): when
+  a work-step tier chosen with `Ctrl+O` folds back to `transcript_view`.
+  `next_input` folds it when the next message is sent; `completion` as soon
+  as the answer ends, though never for a cancelled or failed turn. A turn
+  the engine starts on its own (an idle wake or a goal round) is not a new
+  message and does not fold. The terminal transcript is append-only: folding
+  returns later output to the configured tier and prints one notice line,
+  and what already printed stays. `/config collapse_timing <when> --save`
+  persists one.
 - `is_simple` (on/off, default off): answer in maximum-compression "simple"
   (caveman) conversation style — short sentences, no filler or pleasantries —
   while code, commands, and error messages stay byte-exact and the user's

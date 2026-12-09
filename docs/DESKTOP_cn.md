@@ -331,6 +331,11 @@ fail-loud 并附构建指引；`[desktop] enabled = false` 显式退出。被拉
   自带的预到达默认值（`standard`）渲染，随后才落定；vendored 的
   `conversation-nodes` README 描述的是上游 Host（该字段留空），其中「Desktop
   使用 `standard`」在本项目不成立。
+- 工作步骤收起时机（设置 → 通用，`ui-chat.collapseTiming`：`completion`、
+  `next-input`）对从未选择过的文档默认 `next-input`——默认值同样由桥接层的
+  `host::settings` 解析：最近一段对话保持运行时的展示，直到发送下一条消息才
+  收起。已保存的时机不会被覆盖。已知限制：首个 `settings/describe` 应答到达前，
+  客户端先按 vendored 包自带的预到达默认值（`completion`）渲染，随后才落定。
 - 通用设置文档还服务 `locale`（Language 行跨重启持久）、`ui-settings`
   （开发者工具；默认开启，恢复 Trajectory 标签、changed-files 卡片与脚本
   HTML 预览）和 `permission`（下条的新会话默认值）。通用页自身的子面全部

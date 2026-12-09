@@ -791,8 +791,14 @@ REPL 中使用 `/settings` 和 `/config`（交互式编辑器）查看或更新�
   `compact`）：终端 REPL 对每次工具调用打印多少内容。`compact` 只打印工具名；
   `standard` 打印一行（工具名、参数、输出首行）；`detailed` 在调用开始时打印
   一行、结束时打印输出首行；`verbose` 打印完整输出，不截断。失败的调用在任何
-  档位都会打印错误。`Ctrl+O` 在本会话内循环切换档位；
-  `/config transcript_view <档位> --save` 持久化保存所选档位。
+  档位都会打印错误。`Ctrl+O` 循环切换档位，直到它折回该值（时机见
+  `collapse_timing`）；`/config transcript_view <档位> --save` 持久化保存所选档位。
+- `collapse_timing`（`next_input`、`completion`；默认 `next_input`）：`Ctrl+O`
+  切到的工作步骤档位何时折回 `transcript_view`。`next_input` 在你发送下一条消息时
+  折回；`completion` 在回答结束后立即折回，但被中断或失败的轮次不折。引擎自行
+  唤醒的轮次（idle wake 或 goal round）不算新消息，不会触发收起。终端会话记录
+  只增不删：收起只是让此后的输出回到配置档位并打印一行提示，已打印的内容保持
+  不动。`/config collapse_timing <时机> --save` 持久化保存所选时机。
 - `is_simple`（开/关，默认关）：以最大压缩的"简单"（caveman）会话
   风格作答——短句，没有填充词或客套话——同时代码、命令和错误消息
   保持字节级精确，并保留用户的语言。安全警告和破坏性操作通知会自动

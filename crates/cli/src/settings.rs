@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::normalize_model_name;
 use crate::localization::normalize_configured_locale;
-use crate::tool_summary::TranscriptView;
+use crate::tool_summary::{CollapseTiming, TranscriptView};
 /// Normalize a theme name to its canonical form (moved from the retired
 /// ratatui palette; settings validation is the surviving consumer). Every
 /// canonical name is one the renderer implements (`theme::THEME_NAMES`).
@@ -165,8 +165,15 @@ pub struct Settings {
     /// `compact` (tool name only), `standard` (one summary line),
     /// `detailed` (a line when the call starts, its summary when it ends) or
     /// `verbose` (the whole output). `Ctrl+O` cycles the tiers for the
-    /// session; `/config transcript_view <tier> --save` persists one.
+    /// session, until it folds back at the point `collapse_timing` names;
+    /// `/config transcript_view <tier> --save` persists one.
     pub transcript_view: String,
+    /// When a work-step tier chosen with `Ctrl+O` folds back to
+    /// `transcript_view`: `next_input` (when the next message is sent — the
+    /// default) or `completion` (as soon as the answer ends; a cancelled or
+    /// failed turn keeps the tier). `/config collapse_timing <when> --save`
+    /// persists one.
+    pub collapse_timing: String,
 }
 
 impl Default for Settings {
@@ -198,6 +205,7 @@ impl Default for Settings {
             provider_models: None,
             prefer_external_pdftotext: false,
             transcript_view: "compact".to_string(),
+            collapse_timing: "next_input".to_string(),
         }
     }
 }
@@ -253,6 +261,16 @@ impl Settings {
                     s.transcript_view
                 );
                 "compact".to_string()
+            }
+        };
+        s.collapse_timing = match CollapseTiming::parse(&s.collapse_timing) {
+            Some(timing) => timing.as_str().to_string(),
+            None => {
+                tracing::warn!(
+                    "settings: unrecognized collapse_timing '{}', using default 'next_input'",
+                    s.collapse_timing
+                );
+                "next_input".to_string()
             }
         };
         s.default_model = s.default_model.as_deref().and_then(normalize_default_model);
@@ -312,6 +330,7 @@ impl Settings {
         lines.push(format!("  mention_walk_depth: {}", self.mention_walk_depth));
         lines.push(format!("  show_thinking:      {}", self.show_thinking));
         lines.push(format!("  transcript_view:    {}", self.transcript_view));
+        lines.push(format!("  collapse_timing:   {}", self.collapse_timing));
         lines.push(format!("  locale:            {}", self.locale));
         lines.push(format!("  theme:              {}", self.theme));
         lines.push(format!(
@@ -497,6 +516,21 @@ mod tests {
             Settings::default()
                 .display(crate::localization::Locale::En)
                 .contains("transcript_view:")
+        );
+    }
+
+    #[test]
+    fn collapse_timing_defaults_to_next_input_for_new_and_legacy_files() {
+        assert_eq!(Settings::default().collapse_timing, "next_input");
+        // A file written before the key existed never chose a timing: the
+        // struct-level `serde(default)` fills it in as the default.
+        let legacy: Settings = toml::from_str("").expect("empty settings parse");
+        assert_eq!(legacy.collapse_timing, "next_input");
+        // `/settings` names the key a user can set.
+        assert!(
+            Settings::default()
+                .display(crate::localization::Locale::En)
+                .contains("collapse_timing:")
         );
     }
 }

@@ -200,8 +200,12 @@ How much of a tool call prints is the work-step display tier
 `standard` one line (the call, its arguments, and the first line of the
 result), `detailed` a line when the call starts and the result's first line
 when it ends, and `verbose` the whole output. A failed call prints its error
-in every tier. Press `Ctrl+O` to cycle the tiers for this session, or keep
-one with `/config transcript_view <tier> --save`. To see the full result of a
+in every tier. Press `Ctrl+O` to cycle the tiers, or keep one with
+`/config transcript_view <tier> --save`. A tier chosen with `Ctrl+O` folds
+back to the configured one at the `collapse_timing` point — by default when
+you send the next message, with `completion` as soon as the answer ends — and
+the fold is a single notice line, since nothing already printed can be
+retracted. To see the full result of a
 call that already ran, use `/expand` (the last turn's calls), `/expand <n>`
 (one call), or `/expand all`. The terminal transcript is append-only — more
 detail is reprinted below the current output rather than rewriting history,

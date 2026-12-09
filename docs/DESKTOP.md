@@ -410,6 +410,13 @@ Known limitations of the current implementation:
   vendored `conversation-nodes` README describes the upstream Host, which
   leaves the field absent, so its "Desktop uses `standard`" does not hold
   here.
+- Work-step collapse timing (Settings → General, `ui-chat.collapseTiming`:
+  `completion`, `next-input`) defaults to `next-input` for a document that
+  never chose one, resolved the same way in `host::settings`: the latest
+  exchange keeps its running presentation until the next message is sent. A
+  saved timing is never displaced. Known limitation: until the first
+  `settings/describe` answer arrives the client renders the vendored
+  package's own pre-arrival default (`completion`) and then settles.
 - The General settings document also serves `locale` (the Language row
   persists across reloads), `ui-settings` (developer tools; default on, which
   restores the Trajectory tab, the changed-files card and scripted HTML

@@ -88,7 +88,7 @@ fn specs() -> Vec<NamespaceSpec> {
             schema: serde_json::from_str(CHAT_SCHEMA).expect("chat schema envelope"),
             defaults: json!({
                 "transcriptView": "compact",
-                "collapseTiming": "completion",
+                "collapseTiming": "next-input",
                 "foldedReplies": "all",
                 "linkOpening": "sidebar",
                 "performanceUsage": "detailed",
@@ -600,6 +600,9 @@ mod tests {
         // resolves, so this default is the one that takes effect.
         assert_eq!(namespaces[2]["ns"], "ui-chat");
         assert_eq!(namespaces[2]["value"]["transcriptView"], "compact");
+        // Collapse timing resolves to next-input the same way: the latest
+        // exchange keeps its opened work steps until the next message.
+        assert_eq!(namespaces[2]["value"]["collapseTiming"], "next-input");
         // The welcome notice reads its namespace as already acknowledged.
         let general = &namespaces[3];
         assert_eq!(
@@ -728,6 +731,14 @@ mod tests {
         .expect("ui-chat mutate");
         assert_eq!(chat["value"]["transcriptView"], "verbose");
         assert_eq!(chat["user"]["transcriptView"], "verbose");
+        // A saved collapse timing is likewise the user's own value.
+        let chat = fold(
+            &home,
+            "settings/mutate",
+            &json!({ "ns": "ui-chat", "ops": [ { "op": "set", "path": ["collapseTiming"], "value": "completion" } ] }),
+        )
+        .expect("ui-chat mutate");
+        assert_eq!(chat["value"]["collapseTiming"], "completion");
         // The document survives a reload.
         let config = home.join("scratch-config.toml");
         std::fs::write(&config, "").unwrap();
@@ -738,6 +749,10 @@ mod tests {
         assert_eq!(
             reloaded["namespaces"][2]["value"]["transcriptView"],
             "verbose"
+        );
+        assert_eq!(
+            reloaded["namespaces"][2]["value"]["collapseTiming"],
+            "completion"
         );
         assert_eq!(
             reloaded["namespaces"][6]["value"]["defaultPreset"],

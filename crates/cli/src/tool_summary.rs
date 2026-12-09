@@ -161,6 +161,47 @@ impl TranscriptView {
     }
 }
 
+/// When a `Ctrl+O` deviation from the configured work-step tier folds back
+/// to it — the terminal's collapse timing, persisted as `collapse_timing`.
+/// The terminal is append-only, so a collapse only returns what prints from
+/// then on to the configured tier; lines already on screen stay.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CollapseTiming {
+    /// As soon as the answer ends. A turn that was cancelled or failed
+    /// keeps the steps where they are, open to inspect.
+    Completion,
+    /// When the next message is sent.
+    #[default]
+    NextInput,
+}
+
+impl CollapseTiming {
+    /// The timing a configured value names; an unset value is the default.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "" | "next_input" => Some(Self::NextInput),
+            "completion" => Some(Self::Completion),
+            _ => None,
+        }
+    }
+
+    /// The `collapse_timing` spelling of this timing.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Completion => "completion",
+            Self::NextInput => "next_input",
+        }
+    }
+
+    /// When a deviation folds, for the `Ctrl+O` notice.
+    pub(crate) fn fold_hint(self) -> &'static str {
+        match self {
+            Self::Completion => "collapses when the answer ends",
+            Self::NextInput => "collapses on your next message",
+        }
+    }
+}
+
 /// How many completed tool calls the REPL keeps for `/expand` replay.
 pub const TOOL_LOG_CAP: usize = 200;
 
@@ -382,6 +423,24 @@ mod tests {
         // A settings file written before the key existed parses it as "".
         assert_eq!(TranscriptView::parse(""), Some(TranscriptView::Compact));
         assert_eq!(TranscriptView::parse("fancy"), None);
+    }
+
+    #[test]
+    fn collapse_timing_parses_its_config_spelling() {
+        use CollapseTiming::{Completion, NextInput};
+        assert_eq!(
+            CollapseTiming::default(),
+            NextInput,
+            "next_input is the default timing"
+        );
+        for timing in [Completion, NextInput] {
+            assert_eq!(CollapseTiming::parse(timing.as_str()), Some(timing));
+            let padded = format!("  {} ", timing.as_str()).to_uppercase();
+            assert_eq!(CollapseTiming::parse(&padded), Some(timing));
+        }
+        // A settings file written before the key existed parses it as "".
+        assert_eq!(CollapseTiming::parse(""), Some(NextInput));
+        assert_eq!(CollapseTiming::parse("soon"), None);
     }
 
     /// The block takes its cap — and a continuation start — as arguments. The

@@ -9,7 +9,10 @@
 //! [`crate::tool_summary::TranscriptView`]; `compact` by default — the tool
 //! name alone). `Ctrl+O` cycles the tier and `/expand` reprints a finished
 //! call: the terminal is append-only, so expansion is a replay, never a
-//! rewrite.
+//! rewrite. A `Ctrl+O` deviation from the configured tier folds back at the
+//! point `collapse_timing` names ([`crate::tool_summary::CollapseTiming`]):
+//! a collapse returns later printing to the configured tier and prints one
+//! notice line — lines already on screen are never folded.
 //! While the turn runs, a transient region — the live status line and, once
 //! the user types, the composer — is refreshed in place via `ESC[2K CR`.
 //! Both parts are measured in terminal rows (display width, CJK glyphs, and
@@ -55,7 +58,7 @@ use crate::core::engine::SteerInput;
 use crate::core::events::{Event, TurnOutcomeStatus};
 use crate::dashboard::registry::LiveSnapshot;
 use crate::hooks::HookEvent;
-use crate::tool_summary::TranscriptView;
+use crate::tool_summary::{CollapseTiming, TranscriptView};
 use codesmith_agent_runtime::error_taxonomy::ErrorEnvelope;
 use codesmith_agent_runtime::mode::ApprovalMode;
 use codesmith_agent_runtime::ops::Op;
@@ -938,10 +941,16 @@ pub async fn pump_turn(state: &mut ReplState) -> anyhow::Result<PumpExit> {
         };
 
         match event {
-            Event::TurnStarted { .. } => {
+            Event::TurnStarted { synthesized, .. } => {
                 state.is_loading = true;
                 state.turn_started_at = Some(Instant::now());
                 state.tool_log_turn += 1;
+                // The next message is the default collapse point. A turn the
+                // engine woke on its own (a settled sub-agent, a goal round)
+                // is not a new message and leaves opened steps open.
+                if !synthesized && state.collapse_timing == CollapseTiming::NextInput {
+                    collapse_work_steps(state);
+                }
                 publish_live(state);
                 save_crash_recovery_checkpoint(state).await;
             }
@@ -1237,6 +1246,13 @@ pub async fn pump_turn(state: &mut ReplState) -> anyhow::Result<PumpExit> {
                 failed_attempts,
             } => {
                 view.clear_live();
+                // The other collapse point: the answer ended. A turn that
+                // was cancelled or failed keeps its steps open to inspect.
+                if state.collapse_timing == CollapseTiming::Completion
+                    && status == TurnOutcomeStatus::Completed
+                {
+                    collapse_work_steps(state);
+                }
                 // Snapshot the per-turn figures before the accounting pass
                 // consumes them — the turn_end hook payload reports them
                 // after state, usage, and cost have settled (contract).
@@ -1698,16 +1714,23 @@ fn tool_failure_lines(
 
 /// Advance the work-step tier one step on the `Ctrl+O` ring and say so. The
 /// tiers that open each call also reprint this turn's earlier ones. Both
-/// key paths — mid-turn and at the prompt — go through here, and, like the
-/// toggle it replaced, the change lasts for the session only.
+/// key paths — mid-turn and at the prompt — go through here. The tier stays
+/// a deviation from the configured one until [`collapse_work_steps`]
+/// folds it back.
 pub(super) fn cycle_transcript_view(state: &mut ReplState) {
     state.transcript_view = state.transcript_view.next();
     let view = state.transcript_view;
     let label = super::keymap::active().first_label(super::keymap::ActionId::ToolsExpand);
+    // Back on the configured tier there is nothing left to fold.
+    let fold = if view == state.configured_transcript_view {
+        String::new()
+    } else {
+        format!(" · {}", state.collapse_timing.fold_hint())
+    };
     println!(
         "{}",
         format!(
-            "— work steps: {} ({label} for {})",
+            "— work steps: {} ({label} for {}{fold})",
             view.as_str(),
             view.next().as_str()
         )
@@ -1716,6 +1739,30 @@ pub(super) fn cycle_transcript_view(state: &mut ReplState) {
     if view.prints_start_line() {
         replay_turn_tool_detail(state);
     }
+}
+
+/// Fold a `Ctrl+O` deviation back to the configured work-step tier — the
+/// collapse [`CollapseTiming`] schedules. The terminal is append-only, so a
+/// collapse is a return of everything printed from here on, announced in one
+/// line; what is already on screen stays. Returns whether anything folded:
+/// a tier that never left the configured one prints nothing.
+fn collapse_work_steps(state: &mut ReplState) -> bool {
+    let configured = state.configured_transcript_view;
+    if state.transcript_view == configured {
+        return false;
+    }
+    state.transcript_view = configured;
+    let label = super::keymap::active().first_label(super::keymap::ActionId::ToolsExpand);
+    println!(
+        "{}",
+        format!(
+            "— work steps collapsed: {} ({label} for {})",
+            configured.as_str(),
+            configured.next().as_str()
+        )
+        .dimmed()
+    );
+    true
 }
 
 /// Record a completed call in the session tool log (`/expand` replay),
@@ -4404,6 +4451,88 @@ mod tests {
         );
     }
 
+    /// Drive one turn through the pump: `synthesized` tags its start,
+    /// `status` its end. Returns the work-step tier the state is left on.
+    async fn pumped_tier(
+        state: &mut ReplState,
+        synthesized: bool,
+        status: TurnOutcomeStatus,
+    ) -> TranscriptView {
+        let mock = crate::core::engine::mock_engine_handle();
+        state.engine = Some(mock.handle.clone());
+        mock.tx_event
+            .send(Event::TurnStarted {
+                turn_id: "turn-collapse".to_string(),
+                synthesized,
+            })
+            .await
+            .expect("event channel");
+        mock.tx_event
+            .send(Event::TurnComplete {
+                usage: Default::default(),
+                status,
+                error: None,
+                tool_catalog: None,
+                base_url: None,
+                reported_model: None,
+                failed_attempts: Vec::new(),
+            })
+            .await
+            .expect("event channel");
+        assert_eq!(pump_turn(state).await.expect("pump"), PumpExit::TurnDone);
+        state.transcript_view
+    }
+
+    /// `next_input` — the default — folds a `Ctrl+O` tier when the next
+    /// message starts its turn: not when an answer ends, and not for a turn
+    /// the engine woke on its own.
+    #[tokio::test]
+    async fn next_input_folds_work_steps_at_the_next_message_only() {
+        let _lock = codesmith_agent_runtime::test_support::lock_test_env();
+        let mut state = test_repl_state();
+        assert_eq!(state.collapse_timing, CollapseTiming::NextInput);
+        state.transcript_view = TranscriptView::Detailed;
+        // A turn the engine woke on its own leaves the tier alone at both
+        // ends: its start is not a new message, and an ending answer is not
+        // the fold point.
+        assert_eq!(
+            pumped_tier(&mut state, true, TurnOutcomeStatus::Completed).await,
+            TranscriptView::Detailed,
+            "a synthesized turn neither starts nor ends a fold"
+        );
+        state.transcript_view = TranscriptView::Verbose;
+        assert_eq!(
+            pumped_tier(&mut state, false, TurnOutcomeStatus::Interrupted).await,
+            TranscriptView::Compact,
+            "the next message folds at the turn's start, whatever becomes of that turn"
+        );
+    }
+
+    /// `completion` folds as soon as a turn completes — and a cancelled or
+    /// failed turn keeps the tier open to inspect.
+    #[tokio::test]
+    async fn completion_folds_work_steps_when_the_answer_ends() {
+        let _lock = codesmith_agent_runtime::test_support::lock_test_env();
+        let mut state = test_repl_state();
+        state.collapse_timing = CollapseTiming::Completion;
+        state.transcript_view = TranscriptView::Standard;
+        assert_eq!(
+            pumped_tier(&mut state, false, TurnOutcomeStatus::Interrupted).await,
+            TranscriptView::Standard,
+            "a cancelled turn keeps its steps open"
+        );
+        assert_eq!(
+            pumped_tier(&mut state, true, TurnOutcomeStatus::Failed).await,
+            TranscriptView::Standard,
+            "so does a failed one"
+        );
+        assert_eq!(
+            pumped_tier(&mut state, false, TurnOutcomeStatus::Completed).await,
+            TranscriptView::Compact,
+            "a completed turn folds"
+        );
+    }
+
     // === composer keys and pure render helpers ==============================
 
     #[test]
@@ -4708,6 +4837,26 @@ mod tests {
         // Fully shown now: a full cycle prints nothing more.
         state.transcript_view = TranscriptView::Detailed;
         assert!(replay_turn_tool_detail(&mut state).is_empty());
+    }
+
+    #[test]
+    fn collapsing_work_steps_returns_a_deviation_to_the_configured_tier() {
+        let mut state = test_repl_state();
+        state.transcript_view = TranscriptView::Detailed;
+        assert!(
+            collapse_work_steps(&mut state),
+            "a tier Ctrl+O moved away from the configured one folds"
+        );
+        assert_eq!(state.transcript_view, TranscriptView::Compact);
+        assert!(
+            !collapse_work_steps(&mut state),
+            "the configured tier is already collapsed: nothing to announce"
+        );
+        // The fold target is what the session configured, not the default.
+        state.configured_transcript_view = TranscriptView::Verbose;
+        state.transcript_view = TranscriptView::Compact;
+        assert!(collapse_work_steps(&mut state));
+        assert_eq!(state.transcript_view, TranscriptView::Verbose);
     }
 
     #[test]
