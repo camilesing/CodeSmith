@@ -192,7 +192,10 @@ file when no runtime record exists. Nothing is copied at server start.
 without seeding a transcript copy and keeps the session's own workspace.
 Every completed top-level turn is written back to the same session file —
 including UI-created conversations, so `codesmith --resume` lists them — and
-a title/model/mode/archive `PATCH` is mirrored onto it. History is projected
+a title/model/mode/archive `PATCH` is mirrored onto it. The store keeps the 50
+most recently updated sessions, and an archived one — a finished task's run
+among them — is evicted before an open conversation is, so unattended runs
+never push a conversation out. History is projected
 fresh on each detail read, so a CLI edit made while the server runs appears
 on the next read (single writer per session: concurrent resumes
 last-write-win).
@@ -253,7 +256,10 @@ accept an empty string to clear a previously-set value:
 decides it when the request omits it: `agent` and `yolo` have the shell,
 `plan` has none, and a mode PATCH moves it along. A request that states it
 overrides the mode for that thread or turn (an unattended automation sends
-`false` on purpose). The `/mobile` composer's `shell` box is such an explicit
+`false` on purpose). A turn takes a named mode's shell only when that mode
+differs from the thread's: one that restates the thread's own mode keeps the
+thread's value, so a client that echoes the mode back on every turn does not
+lift the restriction. The `/mobile` composer's `shell` box is such an explicit
 value: unticked, the thread has no shell even in `agent` mode. A thread
 stored by an earlier build keeps its recorded value until its mode is
 patched.

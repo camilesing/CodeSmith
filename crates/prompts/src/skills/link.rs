@@ -11,7 +11,9 @@
 //! Known limitations (recorded beside the behaviour it owns):
 //!
 //! - Links are absolute. Moving the source directory — or the home directory
-//!   it lives under — breaks them; re-running the link re-points what moved.
+//!   it lives under — breaks them, and re-running the link does not re-point
+//!   them: the stale link is an entry at the link path, so it is skipped and
+//!   reported. Remove it with [`unlink`] first, then link again.
 //! - A link never overwrites and never shadows: an entry already at the link
 //!   path, or a skill already discovered in the skills directory under the
 //!   same frontmatter name, is skipped and reported. Conflicts with skills in
@@ -64,6 +66,10 @@ pub struct LinkPlan {
     warnings: Vec<String>,
     /// Link names an earlier source claimed in this run.
     claimed: HashSet<String>,
+    /// Frontmatter names the links planned so far will serve. Two skills
+    /// under one name in the skills directory are settled by path order, so
+    /// a later one is refused exactly like a name the directory serves.
+    claimed_skill_names: HashSet<String>,
 }
 
 impl LinkPlan {
@@ -72,7 +78,12 @@ impl LinkPlan {
         if !source.is_dir() {
             bail!("{} is not a directory", source.display());
         }
-        let registry = source_registry(source);
+        // Resolved before discovery, so a source with no basename of its own
+        // — `.` from inside a skill directory, a path ending in `..` — still
+        // gives its one skill a real directory name to link under.
+        let source = fs::canonicalize(source)
+            .with_context(|| format!("failed to resolve {}", source.display()))?;
+        let registry = source_registry(&source);
         self.warnings.extend(registry.warnings().iter().cloned());
         // Names the skills directory already serves. Same root, so a second
         // skill under one name is settled by path order rather than by the
@@ -91,7 +102,7 @@ impl LinkPlan {
             };
             let Some(name) = dir.file_name().and_then(|n| n.to_str()) else {
                 self.warnings.push(format!(
-                    "skipped {}: directory name is not valid UTF-8",
+                    "skipped {}: the directory has no name to link under",
                     dir.display()
                 ));
                 continue;
@@ -105,10 +116,12 @@ impl LinkPlan {
                 &target,
                 &skill.name,
                 &self.claimed,
+                &self.claimed_skill_names,
                 &taken_names,
             );
             if !matches!(action, LinkAction::Skipped(_)) {
                 self.claimed.insert(name.to_string());
+                self.claimed_skill_names.insert(skill.name.clone());
             }
             self.links.push(PlannedLink {
                 name: name.to_string(),
@@ -185,6 +198,7 @@ fn decide(
     target: &Path,
     skill_name: &str,
     claimed: &HashSet<String>,
+    claimed_skill_names: &HashSet<String>,
     taken_names: &HashSet<&str>,
 ) -> LinkAction {
     if name.starts_with('.') {
@@ -204,6 +218,10 @@ fn decide(
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             if claimed.contains(name) {
                 LinkAction::Skipped("already linked from an earlier source".into())
+            } else if claimed_skill_names.contains(skill_name) {
+                LinkAction::Skipped(format!(
+                    "a skill named '{skill_name}' is linked from an earlier source"
+                ))
             } else if taken_names.contains(skill_name) {
                 LinkAction::Skipped(format!(
                     "a skill named '{skill_name}' already exists in the skills directory"
@@ -268,6 +286,9 @@ pub fn unlink(
 /// if any. Lets the caller warn before linking a repository's skills.
 #[must_use]
 pub fn git_checkout_root(dir: &Path) -> Option<PathBuf> {
+    // Resolved first: a relative source's own ancestors stop at the working
+    // directory, so a checkout above it would go unseen.
+    let dir = fs::canonicalize(dir).ok()?;
     dir.ancestors()
         .find(|ancestor| fs::symlink_metadata(ancestor.join(".git")).is_ok())
         .map(Path::to_path_buf)
@@ -481,6 +502,90 @@ mod tests {
         assert_eq!(plan.links()[0].target, fs::canonicalize(&skill).unwrap());
     }
 
+    /// Two directories under one frontmatter name — from two sources, or one:
+    /// the second would shadow the first by path order, so it is skipped and
+    /// reported like a name the skills directory already serves (OCR review
+    /// 2026-12-09: both were linked).
+    #[test]
+    fn a_frontmatter_name_linked_in_this_run_is_not_linked_twice() {
+        let tmp = TempDir::new().unwrap();
+        let (first, second) = (tmp.path().join("a"), tmp.path().join("b"));
+        write_skill(&first, "deploy", "ship");
+        write_skill(&second, "release", "ship");
+        let dest = tmp.path().join("skills");
+
+        let mut plan = LinkPlan::default();
+        plan.push_source(&first, &dest).unwrap();
+        plan.push_source(&second, &dest).unwrap();
+
+        assert_eq!(action(&plan, "deploy"), &LinkAction::Create);
+        assert_eq!(
+            action(&plan, "release"),
+            &LinkAction::Skipped("a skill named 'ship' is linked from an earlier source".into())
+        );
+        assert_eq!(plan.apply(&dest, false).unwrap(), 1);
+        let linked = SkillRegistry::discover(&dest);
+        assert_eq!(linked.list().len(), 1, "one skill under the name");
+    }
+
+    /// A source spelled without a basename of its own — `.` on the command
+    /// line reads the same as a path ending in `..` — still links its one
+    /// skill under the directory's real name (OCR review 2026-12-09: it was
+    /// skipped with a "not valid UTF-8" warning, and the run exited 0).
+    #[test]
+    fn a_source_with_no_basename_of_its_own_links_under_its_real_name() {
+        let tmp = TempDir::new().unwrap();
+        let skill = write_skill(&tmp.path().join("src"), "my-skill", "my-skill");
+        fs::create_dir_all(skill.join("sub")).unwrap();
+        let dest = tmp.path().join("skills");
+        let dot_spelling = skill.join("sub").join("..");
+        assert!(
+            dot_spelling.file_name().is_none(),
+            "the fixture names the directory the way `.` does"
+        );
+
+        let mut plan = LinkPlan::default();
+        plan.push_source(&dot_spelling, &dest).unwrap();
+
+        assert!(plan.warnings().is_empty(), "{:?}", plan.warnings());
+        assert_eq!(plan.links().len(), 1, "{:?}", plan.links());
+        assert_eq!(action(&plan, "my-skill"), &LinkAction::Create);
+        assert_eq!(plan.links()[0].target, fs::canonicalize(&skill).unwrap());
+    }
+
+    /// A source given relative to the working directory: its own ancestors
+    /// stop there, so a checkout above it goes unseen unless the path is
+    /// resolved first (OCR review 2026-12-09).
+    #[test]
+    fn git_checkout_root_sees_the_checkout_above_a_relative_source() {
+        use std::path::Component;
+
+        let tmp = TempDir::new().unwrap();
+        let project = tmp.path().join("project");
+        fs::create_dir_all(project.join(".git")).unwrap();
+        let skills = project.join("skills");
+        fs::create_dir_all(&skills).unwrap();
+
+        // The same directory, spelled from the working directory.
+        let cwd = std::env::current_dir().unwrap();
+        let ups = std::iter::repeat_n(std::ffi::OsStr::new(".."), cwd.components().count());
+        let downs = skills.components().filter_map(|component| match component {
+            Component::RootDir => None,
+            component => Some(component.as_os_str()),
+        });
+        let relative = PathBuf::from_iter(ups.chain(downs));
+        assert!(
+            relative.is_relative() && relative.is_dir(),
+            "{}",
+            relative.display()
+        );
+
+        assert_eq!(
+            git_checkout_root(&relative),
+            Some(fs::canonicalize(&project).unwrap())
+        );
+    }
+
     #[test]
     fn unlink_removes_symlinks_only() {
         let tmp = TempDir::new().unwrap();
@@ -547,7 +652,12 @@ mod tests {
         let plain = tmp.path().join("plain");
         fs::create_dir_all(&plain).unwrap();
 
-        assert_eq!(git_checkout_root(&skills), Some(project));
+        // The root comes back resolved, like the link targets do (macOS
+        // keeps its temp directories behind the `/var` link).
+        assert_eq!(
+            git_checkout_root(&skills),
+            Some(fs::canonicalize(&project).unwrap())
+        );
         assert_eq!(git_checkout_root(&plain), None);
     }
 }

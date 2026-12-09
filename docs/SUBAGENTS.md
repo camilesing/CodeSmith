@@ -294,10 +294,12 @@ retrying.
 
 Spawn calls issued in one assistant message share a concurrent batch, and the
 batch is as wide as the cap — so a foreground fan-out of `agent_run` calls
-runs as many children at once as the pool admits. Two things the cap does
-**not** bound: a foreground `agent_run` child is registered only after it
-finishes, so it takes no slot while it runs; and a `/preset` switch does not
-move the cap of a running session (the manager is built once at startup).
+runs as many children at once as the pool admits. A foreground child is
+registered only after it finishes — it takes no pool slot while it runs — so
+the batch is the ceiling the cap has over it: a cap below ten leaves the
+batch's default width for every other tool, but no batch holds more spawns
+than the cap. A `/preset` switch does not move the cap of a running session
+(the manager is built once at startup).
 
 The cap counts only **running** agents — completed / failed /
 cancelled records persist for inspection but don't occupy a slot.

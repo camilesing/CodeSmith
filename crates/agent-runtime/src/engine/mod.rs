@@ -4527,7 +4527,8 @@ pub use self::dispatch::should_parallelize_tool_batch;
 pub use self::dispatch::{
     MAX_PARALLEL_BATCH, ToolExecOutcome, ToolExecutionBatch, ToolExecutionPlan,
     caller_allowed_for_tool, format_tool_error, parallel_batch_width, plan_tool_execution_batches,
-    should_force_update_plan_first, should_stop_after_plan_tool,
+    plan_tool_execution_batches_with_spawn_cap, should_force_update_plan_first,
+    should_stop_after_plan_tool,
 };
 use self::dispatch::{
     ParallelToolResult, ParallelToolResultEntry, ToolExecGuard, mcp_tool_is_parallel_safe,

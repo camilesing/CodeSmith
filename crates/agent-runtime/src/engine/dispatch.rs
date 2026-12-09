@@ -251,7 +251,10 @@ pub const MAX_PARALLEL_BATCH: usize = 10;
 /// many *foreground* children (`agent_run`) one message runs at once —
 /// background opens only wait for the group ahead of them. Without the
 /// widening a foreground fan-out stalls at ten however many children the pool
-/// admits.
+/// admits. A cap below [`MAX_PARALLEL_BATCH`] does not widen the batch, so
+/// the width alone would overstate it: the turn plans through
+/// [`plan_tool_execution_batches_with_spawn_cap`], which bounds the spawn
+/// family by the cap itself.
 #[must_use]
 pub fn parallel_batch_width(subagent_cap: Option<usize>) -> usize {
     MAX_PARALLEL_BATCH.max(subagent_cap.unwrap_or(0))
@@ -284,6 +287,18 @@ pub fn tool_plan_is_parallel_safe(plan: &ToolExecutionPlan) -> bool {
         return false;
     }
     plan.read_only || plan.writes_files || plan.supports_parallel
+}
+
+/// Whether a plan is a sub-agent spawn — the spawn family's shape:
+/// parallel-safe, names no workspace path, and neither reads nor writes the
+/// workspace. A foreground child (`agent_run`) takes no pool slot while it
+/// runs, so the batch it lands in is the only ceiling the session's
+/// sub-agent cap has over it.
+///
+/// Known limitation: a non-spawn tool of the same shape counts too, and
+/// then waits for the next batch rather than running beside more spawns.
+fn plan_spawns_child(plan: &ToolExecutionPlan) -> bool {
+    plan.supports_parallel && plan.touched_paths.is_empty() && !plan.read_only && !plan.writes_files
 }
 
 pub fn should_parallelize_tool_batch(plans: &[ToolExecutionPlan]) -> bool {
@@ -338,6 +353,9 @@ struct ParallelGroup {
     /// Zero only in the `Default` placeholder, which is always replaced by
     /// [`plan_tool_execution_batches`].
     width: usize,
+    /// How many sub-agent spawns this group may hold besides: the session's
+    /// cap when it is below `width` ([`plan_spawns_child`]), else unbounded.
+    spawn_width: usize,
     /// Every path the members name.
     paths: HashSet<PathBuf>,
     /// A member with no path information — `grep_files` over a tree, a
@@ -346,11 +364,18 @@ struct ParallelGroup {
     /// A member that writes the workspace. An unbounded reader may not follow
     /// one, for the same reason.
     writer: bool,
+    /// The spawn-family members counted so far.
+    spawners: usize,
 }
 
 impl ParallelGroup {
     fn accepts(&self, plan: &ToolExecutionPlan) -> bool {
         if !tool_plan_is_parallel_safe(plan) || self.plans.len() >= self.width {
+            return false;
+        }
+        // Past the spawn cap a spawn starts the next group: no pool slot
+        // counts it while it runs.
+        if plan_spawns_child(plan) && self.spawners >= self.spawn_width {
             return false;
         }
         // Never pair a writer with a reader whose reach we cannot bound, in
@@ -372,6 +397,7 @@ impl ParallelGroup {
     fn push(&mut self, plan: ToolExecutionPlan) {
         self.unbounded_reader |= plan.touched_paths.is_empty();
         self.writer |= plan.writes_files;
+        self.spawners += usize::from(plan_spawns_child(&plan));
         self.paths.extend(plan.touched_paths.iter().cloned());
         self.plans.push(plan);
     }
@@ -380,6 +406,7 @@ impl ParallelGroup {
         self.paths.clear();
         self.unbounded_reader = false;
         self.writer = false;
+        self.spawners = 0;
         std::mem::take(&mut self.plans)
     }
 }
@@ -404,9 +431,24 @@ pub fn plan_tool_execution_batches(
     plans: Vec<ToolExecutionPlan>,
     batch_width: usize,
 ) -> Vec<ToolExecutionBatch> {
+    plan_tool_execution_batches_with_spawn_cap(plans, batch_width, None)
+}
+
+/// [`plan_tool_execution_batches`] under the session's sub-agent cap
+/// (`TurnDeps::max_subagents`). Every call still shares the width, but a cap
+/// below it bounds the spawn family on its own (see [`plan_spawns_child`]):
+/// no group holds more spawns than the cap. `None` or `0` — a turn without
+/// sub-agents — bounds nothing.
+#[must_use]
+pub fn plan_tool_execution_batches_with_spawn_cap(
+    plans: Vec<ToolExecutionPlan>,
+    batch_width: usize,
+    spawn_cap: Option<usize>,
+) -> Vec<ToolExecutionBatch> {
     let mut batches = Vec::new();
     let mut group = ParallelGroup {
         width: batch_width.max(1),
+        spawn_width: spawn_cap.filter(|cap| *cap > 0).unwrap_or(usize::MAX),
         ..ParallelGroup::default()
     };
 

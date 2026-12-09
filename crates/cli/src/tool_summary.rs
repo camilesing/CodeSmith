@@ -182,32 +182,43 @@ pub struct ToolCallRecord {
     pub output: Option<String>,
     /// Error text on failure.
     pub error: Option<String>,
-    /// Detail already replayed once by a `Ctrl+O` replay (guards duplicate
-    /// reprints when the user cycles on).
-    pub replayed: bool,
+    /// Output lines of this call already printed in detail — live under
+    /// `Verbose`, or by a `Ctrl+O` replay. `usize::MAX`: nothing left to
+    /// reprint, so a replay skips it and cycling on never duplicates output.
+    pub detail_shown: usize,
 }
 
 /// Multi-line detail block for one recorded tool call — the `/expand` and
 /// Ctrl+O replay form. Uncolored; callers style it. Output is capped at
 /// `max_lines` with a remainder note.
 pub fn tool_detail_block(record: &ToolCallRecord, max_lines: usize) -> String {
+    tool_detail_block_from(record, 0, max_lines)
+}
+
+/// [`tool_detail_block`] with the first `skip` output lines left out — the
+/// `Verbose` continuation of a call an earlier `Detailed` replay cut off.
+pub fn tool_detail_block_from(record: &ToolCallRecord, skip: usize, max_lines: usize) -> String {
     let args = record
         .args_summary
         .as_deref()
         .filter(|summary| !summary.is_empty())
         .map(|summary| format!("({summary})"))
         .unwrap_or_default();
-    let mut block = format!("#{} {}{}", record.seq, record.name, args);
+    let mut block = if skip == 0 {
+        format!("#{} {}{}", record.seq, record.name, args)
+    } else {
+        format!("#{} {}{} … continued", record.seq, record.name, args)
+    };
     match (&record.output, &record.error) {
         // Partial output before a failure is a real record shape (stdout
         // captured, then the call errored): render both, never drop the
         // error — a failed call must not replay as a success.
         (Some(output), Some(error)) => {
-            push_output_lines(&mut block, output, max_lines);
+            push_output_lines(&mut block, output, skip, max_lines);
             block.push_str("\n  error: ");
             block.push_str(error);
         }
-        (Some(output), None) => push_output_lines(&mut block, output, max_lines),
+        (Some(output), None) => push_output_lines(&mut block, output, skip, max_lines),
         (None, Some(error)) => {
             block.push_str("\n  error: ");
             block.push_str(error);
@@ -219,19 +230,20 @@ pub fn tool_detail_block(record: &ToolCallRecord, max_lines: usize) -> String {
 
 /// Append a call's output to `block`, indented and capped at `max_lines`
 /// with a remainder note; no output reads as `(no output)`.
-fn push_output_lines(block: &mut String, output: &str, max_lines: usize) {
+fn push_output_lines(block: &mut String, output: &str, skip: usize, max_lines: usize) {
     let lines: Vec<&str> = output.lines().collect();
     if lines.is_empty() {
         block.push_str("\n  (no output)");
         return;
     }
-    let shown = lines.len().min(max_lines);
-    for line in &lines[..shown] {
+    let rest = lines.len().saturating_sub(skip);
+    let shown = rest.min(max_lines);
+    for line in lines.iter().skip(skip).take(shown) {
         block.push_str("\n  ");
         block.push_str(line);
     }
-    if lines.len() > shown {
-        block.push_str(&format!("\n  … (+{} more lines)", lines.len() - shown));
+    if rest > shown {
+        block.push_str(&format!("\n  … (+{} more lines)", rest - shown));
     }
 }
 
@@ -257,7 +269,7 @@ mod tests {
             args_summary: Some("path: src/main.rs".to_string()),
             output: output.map(str::to_string),
             error: error.map(str::to_string),
-            replayed: false,
+            detail_shown: 0,
         }
     }
 
@@ -372,8 +384,10 @@ mod tests {
         assert_eq!(TranscriptView::parse("fancy"), None);
     }
 
+    /// The block takes its cap — and a continuation start — as arguments. The
+    /// replay path that passes them (`interactive::render`) has its own tests.
     #[test]
-    fn verbose_output_is_every_line_and_an_uncapped_replay() {
+    fn verbose_output_is_every_line_and_the_block_honours_its_cap() {
         let body: String = (1..=80).map(|n| format!("line {n}\n")).collect();
         let lines = verbose_output_lines(&body);
         assert_eq!(lines.len(), 80);
@@ -381,14 +395,25 @@ mod tests {
         // Blank output reads as the `ok` the summarized tiers print.
         assert_eq!(verbose_output_lines("  \n\t"), vec!["ok".to_string()]);
 
-        // The `Ctrl+O` replay onto `Verbose` lifts the cap `Detailed` keeps.
         let rec = record(Some(body.trim_end()), None);
         assert!(
             tool_detail_block(&rec, DETAIL_MAX_LINES).contains("(+30 more lines)"),
-            "Detailed keeps the 50-line cap"
+            "the capped block keeps a remainder note"
         );
         let uncapped = tool_detail_block(&rec, usize::MAX);
         assert!(uncapped.ends_with("\n  line 80"), "{uncapped}");
         assert!(!uncapped.contains("more lines"));
+
+        // A continuation names itself and starts after the lines already
+        // printed.
+        let rest = tool_detail_block_from(&rec, DETAIL_MAX_LINES, usize::MAX);
+        assert!(
+            rest.starts_with("#3 read_file(path: src/main.rs) … continued\n  line 51\n"),
+            "{rest}"
+        );
+        assert!(
+            rest.ends_with("\n  line 80") && !rest.contains("\n  line 50\n"),
+            "{rest}"
+        );
     }
 }

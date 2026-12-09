@@ -1727,6 +1727,10 @@ fn push_tool_record(
     output: Option<String>,
     error: Option<String>,
 ) {
+    // A call that printed its whole output live has nothing left to replay.
+    // A failure keeps its detail: only its error line printed live, and a
+    // replay shows the call's partial output under its header.
+    let nothing_left = state.transcript_view.prints_full_output() && error.is_none();
     state.tool_log.push(crate::tool_summary::ToolCallRecord {
         // From the surviving tail, not the length: records are only
         // appended here and drained from the front, so past the cap the
@@ -1737,7 +1741,7 @@ fn push_tool_record(
         args_summary,
         output,
         error,
-        replayed: false,
+        detail_shown: if nothing_left { usize::MAX } else { 0 },
     });
     let overflow = state
         .tool_log
@@ -1749,9 +1753,12 @@ fn push_tool_record(
 }
 
 /// Reprint detail for the current turn's earlier tool calls — the `Ctrl+O`
-/// path onto `Detailed` or `Verbose`. Already-replayed calls are skipped so
-/// cycling on never duplicates output; `Verbose` lifts the line cap.
-pub(super) fn replay_turn_tool_detail(state: &mut ReplState) {
+/// path onto `Detailed` or `Verbose`. A call prints only what it has not
+/// printed yet: one that ran under `Verbose`, or was already replayed to its
+/// last line, is skipped, so cycling on never duplicates output — and a call
+/// an earlier `Detailed` replay cut off continues from that line, which is
+/// how `Verbose` lifts the cap. Returns the blocks it printed.
+pub(super) fn replay_turn_tool_detail(state: &mut ReplState) -> Vec<String> {
     let turn = state.tool_log_turn;
     let max_lines = if state.transcript_view.prints_full_output() {
         usize::MAX
@@ -1760,14 +1767,27 @@ pub(super) fn replay_turn_tool_detail(state: &mut ReplState) {
     };
     let mut blocks = Vec::new();
     for record in state.tool_log.iter_mut() {
-        if record.turn == turn && !record.replayed {
-            blocks.push(crate::tool_summary::tool_detail_block(record, max_lines));
-            record.replayed = true;
+        if record.turn != turn || record.detail_shown == usize::MAX {
+            continue;
         }
+        let shown = record.detail_shown;
+        blocks.push(crate::tool_summary::tool_detail_block_from(
+            record, shown, max_lines,
+        ));
+        let total = record
+            .output
+            .as_deref()
+            .map_or(0, |output| output.lines().count());
+        record.detail_shown = if shown.saturating_add(max_lines) >= total {
+            usize::MAX
+        } else {
+            shown + max_lines
+        };
     }
-    for block in blocks {
+    for block in &blocks {
         println!("{}", block.dimmed());
     }
+    blocks
 }
 
 /// Auto-save the session at each turn boundary (the retired TUI's
@@ -4481,15 +4501,20 @@ mod tests {
         // The surviving records all belong to the current turn.
         assert!(state.tool_log.iter().all(|record| record.turn == 3));
 
-        replay_turn_tool_detail(&mut state);
-        assert!(
-            state.tool_log.iter().all(|record| record.replayed),
-            "every current-turn record is marked replayed"
+        assert_eq!(
+            replay_turn_tool_detail(&mut state).len(),
+            crate::tool_summary::TOOL_LOG_CAP,
+            "every current-turn record prints its detail"
         );
-        // A second toggle reprints nothing: all records are already replayed
-        // (observable as the same flags, no duplicates added).
-        replay_turn_tool_detail(&mut state);
-        assert!(state.tool_log.iter().all(|record| record.replayed));
+        assert!(
+            state
+                .tool_log
+                .iter()
+                .all(|record| record.detail_shown == usize::MAX),
+            "every current-turn record is printed in full"
+        );
+        // A second toggle reprints nothing: every record is already printed.
+        assert!(replay_turn_tool_detail(&mut state).is_empty());
     }
 
     /// The lines a call prints, without styling: comparisons must not depend
@@ -4591,11 +4616,11 @@ mod tests {
         // The summarized tiers only announce themselves.
         cycle_transcript_view(&mut state);
         assert_eq!(state.transcript_view, TranscriptView::Standard);
-        assert!(!state.tool_log[0].replayed);
+        assert_eq!(state.tool_log[0].detail_shown, 0);
         // The open tiers reprint the turn's earlier calls — once per record.
         cycle_transcript_view(&mut state);
         assert_eq!(state.transcript_view, TranscriptView::Detailed);
-        assert!(state.tool_log[0].replayed);
+        assert_eq!(state.tool_log[0].detail_shown, usize::MAX);
         cycle_transcript_view(&mut state);
         assert_eq!(state.transcript_view, TranscriptView::Verbose);
         cycle_transcript_view(&mut state);
@@ -4604,6 +4629,85 @@ mod tests {
             TranscriptView::Compact,
             "the ring wraps"
         );
+    }
+
+    /// A call that ran under `Verbose` printed its whole output live: cycling
+    /// round to `Detailed` must not reprint it (OCR review 2026-12-09: every
+    /// record was marked un-replayed, so the same output printed twice).
+    #[test]
+    fn a_call_that_ran_under_verbose_is_not_replayed_again() {
+        let mut state = test_repl_state();
+        state.tool_log_turn = 1;
+        state.transcript_view = TranscriptView::Verbose;
+        push_tool_record(
+            &mut state,
+            "bash",
+            None,
+            Some("all\nthe\nlines".to_string()),
+            None,
+        );
+        for view in [
+            TranscriptView::Compact,
+            TranscriptView::Standard,
+            TranscriptView::Detailed,
+        ] {
+            state.transcript_view = view;
+            assert!(
+                replay_turn_tool_detail(&mut state).is_empty(),
+                "nothing is left to print at {view:?}"
+            );
+        }
+    }
+
+    /// A call an earlier `Detailed` replay cut off continues from that line
+    /// when the tier reaches `Verbose` — the cap lifts without printing the
+    /// first lines twice — and nothing is left to print after that.
+    #[test]
+    fn a_call_cut_off_at_detailed_continues_at_verbose() {
+        let mut state = test_repl_state();
+        state.tool_log_turn = 1;
+        push_tool_record(
+            &mut state,
+            "bash",
+            None,
+            Some(
+                (1..=80)
+                    .map(|n| format!("line {n}"))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            ),
+            None,
+        );
+
+        state.transcript_view = TranscriptView::Detailed;
+        let cut = replay_turn_tool_detail(&mut state);
+        assert_eq!(cut.len(), 1);
+        assert!(
+            cut[0].contains("\n  line 50\n") && cut[0].contains("(+30 more lines)"),
+            "{}",
+            cut[0]
+        );
+        assert!(!cut[0].contains("\n  line 51\n"), "{}", cut[0]);
+
+        state.transcript_view = TranscriptView::Verbose;
+        let rest = replay_turn_tool_detail(&mut state);
+        assert_eq!(rest.len(), 1);
+        assert!(
+            rest[0].contains("… continued")
+                && rest[0].contains("\n  line 51\n")
+                && rest[0].ends_with("\n  line 80"),
+            "{}",
+            rest[0]
+        );
+        assert!(
+            !rest[0].contains("\n  line 50\n") && !rest[0].contains("more lines"),
+            "{}",
+            rest[0]
+        );
+
+        // Fully shown now: a full cycle prints nothing more.
+        state.transcript_view = TranscriptView::Detailed;
+        assert!(replay_turn_tool_detail(&mut state).is_empty());
     }
 
     #[test]

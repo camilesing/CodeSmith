@@ -555,6 +555,66 @@ fn subagent_llm_never_reuses_a_custom_gateway_parent_for_a_builtin_entry() {
     assert_eq!(llm.client.provider_name(), "deepseek");
 }
 
+/// A gateway may keep its key in the root `api_key` — a custom endpoint
+/// legitimately reuses it. That key is the gateway's: an entry on a builtin
+/// provider with no key of its own is refused, never built with it (OCR
+/// review 2026-12-09: the entry's client carried it to api.deepseek.com).
+#[test]
+fn subagent_llm_is_never_handed_a_root_key_gateways_key() {
+    let _guard = lock_test_env();
+    let _code_smith_key = EnvVarGuard::set("CODESMITH_API_KEY", "");
+    let _deepseek_key = EnvVarGuard::set("DEEPSEEK_API_KEY", "");
+    let cfg = Config {
+        custom_provider: Some("gw".to_string()),
+        api_key: Some("k-gateway".to_string()),
+        subagents: Some(crate::config::SubagentsConfig {
+            llm: Some(HashMap::from([(
+                "default".to_string(),
+                crate::config::SubagentLlmConfig {
+                    model: "deepseek-v4-flash".to_string(),
+                    provider: Some(crate::config::ApiProvider::Deepseek),
+                    ..Default::default()
+                },
+            )])),
+            ..Default::default()
+        }),
+        ..Config::default()
+    };
+    let llms = super::resolve_subagent_llms(&cfg, None);
+    let Err(reason) = &llms["default"] else {
+        panic!("an entry with no key of its own does not build")
+    };
+    assert!(reason.contains("no api_key"), "{reason}");
+}
+
+/// A blank `api_key` is an unset one: the provider's own environment
+/// variable still serves the entry instead of a blank key shadowing it.
+#[test]
+fn a_blank_entry_key_falls_through_to_the_providers_environment() {
+    let _guard = lock_test_env();
+    let _openai = EnvVarGuard::set("OPENAI_API_KEY", "k-openai");
+    let cfg = Config {
+        subagents: Some(crate::config::SubagentsConfig {
+            llm: Some(HashMap::from([(
+                "explore".to_string(),
+                crate::config::SubagentLlmConfig {
+                    model: "gpt-x".to_string(),
+                    provider: Some(crate::config::ApiProvider::Openai),
+                    api_key: Some("   ".to_string()),
+                    ..Default::default()
+                },
+            )])),
+            ..Default::default()
+        }),
+        ..Config::default()
+    };
+    let llms = super::resolve_subagent_llms(&cfg, None);
+    let Ok(llm) = &llms["explore"] else {
+        panic!("the environment variable is the entry's key")
+    };
+    assert_eq!(llm.client.provider_name(), "openai");
+}
+
 /// The utility provider's own key, read by the host: the deepseek / openai /
 /// openai-compat factories resolve no environment of their own, and the host
 /// used to hand them an empty string — every assist went out as `Bearer `.
@@ -1263,6 +1323,65 @@ fn parallel_batch_width_follows_the_subagent_cap() {
     assert_eq!(parallel_batch_width(Some(0)), MAX_PARALLEL_BATCH);
     assert_eq!(parallel_batch_width(Some(3)), MAX_PARALLEL_BATCH);
     assert_eq!(parallel_batch_width(Some(32)), 32);
+}
+
+/// A cap below the floor is still the ceiling for the spawn family: a
+/// foreground child takes no pool slot while it runs, so the batch is the
+/// only ceiling the cap has (OCR review 2026-12-09: the width was the larger
+/// of ten and the cap, so a cap of three ran ten children at once).
+#[test]
+fn a_low_subagent_cap_still_bounds_the_spawn_family() {
+    let width = parallel_batch_width(Some(3));
+    assert_eq!(width, MAX_PARALLEL_BATCH, "readers keep the floor");
+
+    let spawns: Vec<ToolExecutionPlan> = (0..8).map(make_spawner_at).collect();
+    let batches = plan_tool_execution_batches_with_spawn_cap(spawns, width, Some(3));
+    let sizes: Vec<usize> = batches
+        .iter()
+        .map(|batch| match batch {
+            ToolExecutionBatch::Parallel(plans) => plans.len(),
+            ToolExecutionBatch::Serial(_) => 1,
+        })
+        .collect();
+    assert_eq!(
+        sizes,
+        vec![3, 3, 2],
+        "no group holds more spawns than the cap"
+    );
+
+    // Readers do not count against the cap: the group still reaches the
+    // width around them, in declaration order.
+    let mut mixed: Vec<ToolExecutionPlan> = (0..4)
+        .map(|index| make_plan_at(index, true, true, false, false))
+        .collect();
+    mixed.extend((4..8).map(make_spawner_at));
+    let batches = plan_tool_execution_batches_with_spawn_cap(mixed, width, Some(2));
+    assert_eq!(batches.len(), 2);
+    match &batches[0] {
+        ToolExecutionBatch::Parallel(plans) => assert_eq!(
+            plans.iter().map(|plan| plan.index).collect::<Vec<_>>(),
+            vec![0, 1, 2, 3, 4, 5],
+            "the four readers and two spawns share the first group"
+        ),
+        ToolExecutionBatch::Serial(_) => panic!("the first batch is parallel"),
+    }
+    match &batches[1] {
+        ToolExecutionBatch::Parallel(plans) => {
+            assert_eq!(
+                plans.iter().map(|plan| plan.index).collect::<Vec<_>>(),
+                vec![6, 7]
+            )
+        }
+        ToolExecutionBatch::Serial(_) => panic!("the rest is parallel"),
+    }
+
+    // Without sub-agents the cap bounds nothing.
+    let batches = plan_tool_execution_batches_with_spawn_cap(
+        (0..12).map(make_spawner_at).collect(),
+        width,
+        Some(0),
+    );
+    assert_eq!(batches.len(), 2, "the width alone applies");
 }
 
 #[test]

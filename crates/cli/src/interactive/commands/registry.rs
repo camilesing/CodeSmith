@@ -225,7 +225,7 @@ impl Command {
             args: &[],
             aliases: &[],
             group: Group::Context,
-            help: "reprint hidden tool-call detail (Ctrl+O toggles mid-turn)",
+            help: "reprint hidden tool-call detail (Ctrl+O cycles the work-step tier)",
         },
         CommandInfo {
             command: Command::Model,

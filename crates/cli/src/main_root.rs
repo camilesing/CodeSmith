@@ -3580,6 +3580,35 @@ fn memory_summary(config: &Config) -> serde_json::Value {
 }
 
 #[cfg(test)]
+mod retired_shell_env_tests {
+    use super::*;
+
+    /// The retired shell env vars have no `unknown_keys` to land in: a set
+    /// one must still be named, or an operator's `CODESMITH_ALLOW_SHELL=false`
+    /// drops without a word while Agent sessions get the shell.
+    #[test]
+    fn a_set_retired_shell_env_var_is_named() {
+        use codesmith_agent_runtime::test_support::EnvVarGuard;
+
+        let _guard = codesmith_agent_runtime::test_support::lock_test_env();
+        let _allow = EnvVarGuard::remove("CODESMITH_ALLOW_SHELL");
+        let _auto = EnvVarGuard::remove("CODESMITH_AUTO_ALLOW_BASH_IF_SANDBOXED");
+
+        assert!(
+            set_retired_shell_env_vars().is_empty(),
+            "nothing set, nothing named"
+        );
+        let _allow = EnvVarGuard::set("CODESMITH_ALLOW_SHELL", "false");
+        let _auto = EnvVarGuard::set("CODESMITH_AUTO_ALLOW_BASH_IF_SANDBOXED", "");
+        assert_eq!(
+            set_retired_shell_env_vars(),
+            vec!["CODESMITH_ALLOW_SHELL"],
+            "a set one is named; a blank one is not"
+        );
+    }
+}
+
+#[cfg(test)]
 mod doctor_memory_tests {
     use super::*;
 
@@ -4365,12 +4394,46 @@ fn warn_unknown_config_keys(config: &Config) {
             "allow_shell" | "sandbox.auto_allow_bash_if_sandboxed"
         )
     }) {
-        eprintln!(
-            "note: `allow_shell` and `[sandbox] auto_allow_bash_if_sandboxed` are retired — the \
-             mode decides the shell now: Plan has none, Agent runs a command the sandbox confines \
-             to the workspace without a prompt and asks for the rest, YOLO runs everything."
-        );
+        eprintln!("{RETIRED_SHELL_KEYS_NOTE}");
     }
+}
+
+const RETIRED_SHELL_KEYS_NOTE: &str = "note: `allow_shell` and `[sandbox] auto_allow_bash_if_sandboxed` are retired — the \
+     mode decides the shell now: Plan has none, Agent runs a command the sandbox confines to the \
+     workspace without a prompt and asks for the rest, YOLO runs everything.";
+
+/// The retired shell env vars. Nothing reads them either, and an env var has
+/// no `unknown_keys` to land in — so a set one is named instead of dropping
+/// without a word.
+const RETIRED_SHELL_ENV_VARS: [&str; 2] = [
+    "CODESMITH_ALLOW_SHELL",
+    "CODESMITH_AUTO_ALLOW_BASH_IF_SANDBOXED",
+];
+
+/// The retired shell env vars that are set to a non-empty value.
+fn set_retired_shell_env_vars() -> Vec<&'static str> {
+    RETIRED_SHELL_ENV_VARS
+        .iter()
+        .copied()
+        .filter(|name| {
+            name.strip_prefix("CODESMITH_")
+                .and_then(codesmith_config::codesmith_env)
+                .is_some()
+        })
+        .collect()
+}
+
+fn warn_retired_shell_env_vars() {
+    let set = set_retired_shell_env_vars();
+    if set.is_empty() {
+        return;
+    }
+    eprintln!(
+        "warning: {} set but retired — nothing reads {} (ignored)",
+        set.join(" and "),
+        if set.len() == 1 { "it" } else { "them" }
+    );
+    eprintln!("{RETIRED_SHELL_KEYS_NOTE}");
 }
 
 pub(crate) fn load_config_from_cli(cli: &Cli) -> Result<Config> {
@@ -4387,6 +4450,7 @@ pub(crate) fn load_config_from_cli_with_exec_model(
         .or_else(|| codesmith_config::codesmith_env("PROFILE"));
     let mut config = Config::load(cli.config.clone(), profile.as_deref())?;
     warn_unknown_config_keys(&config);
+    warn_retired_shell_env_vars();
     // Top-level `--custom-provider <id>`: the same fold `Config::load`
     // performs for the `CODESMITH_CUSTOM_PROVIDER` handoff. `validate` runs
     // again so a bad id fails loud here instead of being silently dropped.

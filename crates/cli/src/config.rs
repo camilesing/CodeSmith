@@ -3532,7 +3532,9 @@ impl Config {
                 .api_key
                 .as_deref()
                 .is_some_and(|key| !key.trim().is_empty());
-            if !own_key && !has_api_key_for(self, provider) {
+            // The resolver's own probe: an entry that loads here builds its
+            // client, and one that cannot is refused now, not per child.
+            if !own_key && provider_own_key(self, provider).is_none() {
                 anyhow::bail!(
                     "[subagents.llm.{key}]: provider '{}' has no api_key (keys are never \
                      inherited across providers); set `api_key` here, that provider's \
@@ -5458,9 +5460,12 @@ pub fn has_api_key_for(config: &Config, provider: ApiProvider) -> bool {
 }
 
 /// A provider's own configured key: the `[providers.<p>] api_key` entry,
-/// or the root `api_key` for DeepSeek (its legacy mirror). Never another
-/// provider's, and never the keyring sentinel — that names a stored secret
-/// the caller resolves through the secret store, not a key to hand over.
+/// or the root `api_key` for DeepSeek (its legacy mirror — only while no
+/// custom gateway is the active route: under one the root key is the
+/// gateway's, and a client built for another provider is never handed it).
+/// Never another provider's, and never the keyring sentinel — that names a
+/// stored secret the caller resolves through the secret store, not a key to
+/// hand over.
 pub(crate) fn configured_provider_api_key(
     config: &Config,
     provider: ApiProvider,
@@ -5468,12 +5473,25 @@ pub(crate) fn configured_provider_api_key(
     let slot = config
         .provider_config_for(provider)
         .and_then(|entry| entry.api_key.as_deref());
-    let root = (provider == ApiProvider::Deepseek)
+    let root = (provider == ApiProvider::Deepseek && config.custom_provider().is_none())
         .then_some(config.api_key.as_deref())
         .flatten();
     slot.or(root)
         .filter(|key| !key.trim().is_empty() && *key != API_KEYRING_SENTINEL)
         .map(str::to_string)
+}
+
+/// A provider's own key where the host can read it without a prompt:
+/// [`configured_provider_api_key`], else that provider's environment
+/// variable. The one probe every "a client on another provider" path uses —
+/// the utility model, a `[subagents.llm.<key>]` entry and that entry's
+/// load-time validation — so what loads is exactly what builds.
+pub fn provider_own_key(config: &Config, provider: ApiProvider) -> Option<String> {
+    configured_provider_api_key(config, provider).or_else(|| {
+        codesmith_config::ProviderKind::parse(provider.as_str())
+            .and_then(crate::provider_env_value)
+            .map(|(_var, value)| value)
+    })
 }
 
 const KIMI_CODE_CLIENT_ID: &str = "17e5f671-d194-4dfb-9706-5516cb48c098";
@@ -12220,6 +12238,94 @@ context_window = 200000
             llm["default"].provider, None,
             "an unset provider inherits the parent's"
         );
+    }
+
+    /// The root `api_key` is DeepSeek's own only while no custom gateway is
+    /// the active route: under one it is the gateway's (a custom endpoint
+    /// legitimately reuses it), so a client built for another provider is
+    /// never handed it (OCR review 2026-12-09).
+    #[test]
+    fn provider_own_key_never_borrows_a_custom_gateways_root_key() {
+        let _guard = lock_test_env();
+        let _code_smith_key = EnvVarGuard::set("CODESMITH_API_KEY", "");
+        let _deepseek_key = EnvVarGuard::set("DEEPSEEK_API_KEY", "");
+
+        let plain = Config {
+            api_key: Some("k-deepseek".to_string()),
+            ..Config::default()
+        };
+        assert_eq!(
+            provider_own_key(&plain, ApiProvider::Deepseek).as_deref(),
+            Some("k-deepseek"),
+            "without a gateway the root key is DeepSeek's own"
+        );
+        let gateway = Config {
+            custom_provider: Some("gw".to_string()),
+            ..plain.clone()
+        };
+        assert_eq!(
+            provider_own_key(&gateway, ApiProvider::Deepseek),
+            None,
+            "under a gateway the root key is the gateway's"
+        );
+
+        // The provider's own slot stays its key either way.
+        let mut slotted = gateway;
+        slotted.providers = Some(ProvidersConfig {
+            deepseek: ProviderConfig {
+                api_key: Some("k-slot".to_string()),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        assert_eq!(
+            provider_own_key(&slotted, ApiProvider::Deepseek).as_deref(),
+            Some("k-slot")
+        );
+    }
+
+    /// An entry on a provider whose only credential is a Kimi OAuth login is
+    /// refused at load: that login is not a key the host can hand a dedicated
+    /// client, so the entry used to load and then refuse every spawn (OCR
+    /// review 2026-12-09 — validation now reads what the resolver reads).
+    #[test]
+    fn subagent_llm_on_an_oauth_only_provider_is_refused_at_load() -> Result<()> {
+        let _guard = lock_test_env();
+        let _moonshot = EnvVarGuard::set("MOONSHOT_API_KEY", "");
+        let _kimi = EnvVarGuard::set("KIMI_API_KEY", "");
+        let tmp = tempfile::tempdir()?;
+        let credential_dir = tmp.path().join("credentials");
+        fs::create_dir_all(&credential_dir)?;
+        fs::write(credential_dir.join(KIMI_CODE_CREDENTIAL_FILE), "{}")?;
+        let _share = EnvVarGuard::set("KIMI_SHARE_DIR", tmp.path());
+        assert!(
+            kimi_cli_credentials_present(),
+            "the fixture puts an OAuth login on the host"
+        );
+
+        let mut providers = ProvidersConfig::default();
+        providers.moonshot.auth_mode = Some("kimi_oauth".to_string());
+        let config = Config {
+            providers: Some(providers),
+            ..Config::default()
+        };
+        let llm = HashMap::from([(
+            "explore".to_string(),
+            SubagentLlmConfig {
+                model: "kimi-k2.6".to_string(),
+                provider: Some(ApiProvider::Moonshot),
+                ..Default::default()
+            },
+        )]);
+        let err = config
+            .validate_subagent_llms(&llm)
+            .expect_err("an OAuth login is not a key the host can hand over")
+            .to_string();
+        assert!(
+            err.contains("[subagents.llm.explore]") && err.contains("no api_key"),
+            "{err}"
+        );
+        Ok(())
     }
 
     /// `[subagents.llm.<key>]` is self-contained, so a broken entry fails at

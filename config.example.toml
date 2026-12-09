@@ -311,11 +311,12 @@ sandbox_mode = "workspace-write" # read-only | workspace-write | danger-full-acc
 # worker = "deepseek-v4-pro"
 # explore = "deepseek-v4-flash"
 # [subagents.llm.explorer]         # a child on its OWN provider (builtin ids
-# model = "kimi-k2.6"              # only): required model, provider, and
-# provider = "moonshot"            # optional api_key / base_url. Keys match
-# # api_key = "sk-..."             # [subagents.models]; unset api_key uses
-#                                  # that provider's [providers.<p>] api_key
-#                                  # or env var. Wins over a per-call `model`.
+# model = "kimi-k2.6"              # only): required model; optional provider
+# provider = "moonshot"            # (unset inherits the parent's), api_key and
+# api_key = "sk-..."               # base_url. Keys match [subagents.models];
+#                                  # unset api_key uses that provider's
+#                                  # [providers.<p>] api_key or env var. Wins
+#                                  # over a per-call `model`.
 # [subagents.executors]            # per-agent-type turn_executor overrides;
 # explore = "rhai"                 # types without an entry run the session's
 #                                  # turn_executor (unknown ids fail at the

@@ -106,8 +106,9 @@ codesmith skill unlink review                # remove links by name
 - Nothing is overwritten. A name that already exists in the skills directory
   — as an entry or as a skill's frontmatter `name` — is skipped and reported,
   and re-running reports `already linked`.
-- Links are absolute: moving the source directory breaks them, and re-running
-  re-points them.
+- Links are absolute: moving the source directory breaks them. Re-running does
+  not re-point a stale link (it is skipped and reported) — remove it with
+  `skill unlink` first, then link again.
 - `~/.claude/skills` and `~/.agents/skills` are discovery roots already, so
   linking them changes nothing — on a name conflict the original wins. The
   command prints that note.

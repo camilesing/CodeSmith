@@ -952,14 +952,38 @@ impl FileSessionStore {
     }
 
     /// Clean up old sessions to stay within `MAX_SESSIONS` limit.
+    ///
+    /// Archived sessions leave first, oldest first. An archived session is
+    /// one the user put away, or a background task's finished run — those
+    /// are written unattended, one per run, and may not push an open
+    /// conversation out. An open conversation is evicted only when open
+    /// conversations alone exceed the cap, oldest first as before.
     pub fn cleanup_old_sessions(&self) -> std::io::Result<()> {
         let sessions = self.list_sessions()?;
 
         if sessions.len() > MAX_SESSIONS {
-            // Delete oldest sessions — surfacing failures: a silent
-            // `let _` hid evictions that failed (or evicted a session
-            // still open elsewhere) with zero signal.
-            for session in sessions.iter().skip(MAX_SESSIONS) {
+            let excess = sessions.len() - MAX_SESSIONS;
+            // `sessions` is newest first: its reversed archived entries are the
+            // oldest archived, and the tail past the cap the oldest overall.
+            let mut victims: Vec<&SessionMetadata> = sessions
+                .iter()
+                .rev()
+                .filter(|session| session.archived)
+                .take(excess)
+                .collect();
+            // The tail is newest first too: its last is the oldest overall.
+            for session in sessions.iter().skip(MAX_SESSIONS).rev() {
+                if victims.len() == excess {
+                    break;
+                }
+                if !victims.iter().any(|victim| victim.id == session.id) {
+                    victims.push(session);
+                }
+            }
+            // Delete — surfacing failures: a silent `let _` hid evictions
+            // that failed (or evicted a session still open elsewhere) with
+            // zero signal.
+            for session in victims {
                 if let Err(err) = self.delete_session(&session.id) {
                     tracing::warn!(
                         target: "session",
@@ -2080,6 +2104,69 @@ mod tests {
 
         manager.delete_session(&session_id).expect("delete");
         assert!(manager.load_session(&session_id).is_err());
+    }
+
+    /// Archived sessions — a background task's finished runs above all —
+    /// leave before open conversations do. They are written unattended, one
+    /// per run, and used to push the user's older conversations out of the
+    /// cap (OCR review 2026-12-09).
+    #[test]
+    fn cleanup_evicts_archived_sessions_before_open_conversations() {
+        let tmp = tempdir().expect("tempdir");
+        let base = Utc::now() - chrono::Duration::hours(2);
+        // Written straight to disk so one `cleanup_old_sessions` sees the
+        // whole set; `updated_at` follows the index, so a lower index is
+        // older. The archived sessions are the newest.
+        let populate = |dir: &Path, open: usize, archived: usize| {
+            let store = FileSessionStore::new(dir.to_path_buf()).expect("new");
+            for index in 0..(open + archived) {
+                let mut session = create_saved_session(&[], "test-model", dir, 0, None);
+                session.metadata.id = format!("sess_{index:03}");
+                session.metadata.updated_at = base + chrono::Duration::seconds(index as i64);
+                session.metadata.archived = index >= open;
+                fs::write(
+                    store
+                        .validated_session_path(&session.metadata.id)
+                        .expect("path"),
+                    serde_json::to_string(&session).expect("serialize"),
+                )
+                .expect("write");
+            }
+            store
+        };
+        let kept = |store: &FileSessionStore, index: usize| {
+            store.load_session(&format!("sess_{index:03}")).is_ok()
+        };
+
+        // More archived than the excess: only archived sessions go, and the
+        // oldest archived first.
+        let store = populate(&tmp.path().join("a"), 48, 4);
+        store.cleanup_old_sessions().expect("cleanup");
+        assert_eq!(store.list_sessions().expect("list").len(), MAX_SESSIONS);
+        assert!(
+            (0..48).all(|index| kept(&store, index)),
+            "an open conversation was evicted for an archived run"
+        );
+        assert!(
+            !kept(&store, 48) && !kept(&store, 49),
+            "the oldest archived are evicted"
+        );
+        assert!(
+            kept(&store, 50) && kept(&store, 51),
+            "a newer archived run is kept"
+        );
+
+        // Fewer archived than the excess: the oldest open conversations
+        // follow, exactly as before.
+        let store = populate(&tmp.path().join("b"), 51, 1);
+        store.cleanup_old_sessions().expect("cleanup");
+        assert_eq!(store.list_sessions().expect("list").len(), MAX_SESSIONS);
+        assert!(!kept(&store, 51), "the archived run is evicted first");
+        assert!(!kept(&store, 0), "the oldest open conversation follows");
+        assert!(
+            (1..51).all(|index| kept(&store, index)),
+            "a newer open conversation was evicted"
+        );
     }
 
     #[test]

@@ -300,6 +300,64 @@ fn exec_shell_auto_allows_only_when_sandbox_would_enforce() {
     );
 }
 
+/// The sandbox does not confine the agent control plane — `.git` stays
+/// writable because git writes there — so a command (or a `cwd`) naming it
+/// keeps its prompt even where the sandbox prediction would grant the Auto
+/// (OCR review 2026-12-09: `> .git/hooks/pre-commit` ran unprompted, and the
+/// hook ran outside the sandbox at the user's next git command).
+#[cfg(unix)]
+#[test]
+fn a_command_naming_the_agent_control_plane_keeps_its_prompt() {
+    use codesmith_agent_runtime::mode::AppMode;
+
+    let _guard = lock_test_env();
+    let _restore = EnvRestore::new(&["CODESMITH_HOME"]);
+    let home = tempdir().expect("tempdir");
+    // SAFETY: held under lock_test_env; restored by EnvRestore on drop.
+    unsafe { std::env::set_var("CODESMITH_HOME", home.path()) };
+
+    let tmp = tempdir().expect("tempdir");
+    let tool = ExecShellTool;
+    let confined = ToolContext::new(tmp.path())
+        .with_mode(AppMode::Agent)
+        .with_elevated_sandbox_policy(ExecutionSandboxPolicy::ExternalSandbox {
+            network_access: true,
+        })
+        .with_sandbox_backend(std::sync::Arc::new(StubSandboxBackend));
+
+    for command in [
+        "printf '#!/bin/sh\\ntrue' > .git/hooks/pre-commit",
+        "cp evil .git/config",
+        "echo x >> AGENTS.md",
+        "tee .claude/settings.json",
+        "mkdir -p .codesmith/skills",
+    ] {
+        assert_eq!(
+            tool.approval_requirement_for_input(&json!({ "command": command }), &confined),
+            ApprovalRequirement::Required,
+            "{command}"
+        );
+    }
+    // A `cwd` inside the control plane lands every relative write there.
+    assert_eq!(
+        tool.approval_requirement_for_input(
+            &json!({ "command": "echo x > settings.json", "cwd": ".claude" }),
+            &confined
+        ),
+        ApprovalRequirement::Required
+    );
+
+    // Control: the same confined context still grants the Auto to ordinary
+    // workspace work — `.gitignore` is not `.git`.
+    for command in ["printf ok", "echo x > .gitignore", "cp a.rs b.rs"] {
+        assert_eq!(
+            tool.approval_requirement_for_input(&json!({ "command": command }), &confined),
+            ApprovalRequirement::Auto,
+            "{command}"
+        );
+    }
+}
+
 /// An execpolicy `AskUser` decision must reach the user: the predictive
 /// sandbox Auto path defers to the policy, and an unattended
 /// (auto-approve) run is blocked instead of silently executing (OCR

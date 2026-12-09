@@ -87,6 +87,7 @@ pub use codesmith_agent_runtime::engine::{
     maybe_hydrate_requested_deferred_tool,
     parallel_batch_width,
     plan_tool_execution_batches,
+    plan_tool_execution_batches_with_spawn_cap,
     preflight_requested_deferred_tool,
     should_force_update_plan_first,
     should_parallelize_tool_batch,
@@ -674,11 +675,7 @@ fn retry_wrap(
 /// prompt: its configured entry, else its environment variable. A keyring
 /// sentinel or an OAuth credential is not a key the host can hand over.
 fn utility_provider_own_key(api_config: &Config, provider: ApiProvider) -> Option<String> {
-    crate::config::configured_provider_api_key(api_config, provider).or_else(|| {
-        codesmith_config::ProviderKind::parse(provider.as_str())
-            .and_then(crate::provider_env_value)
-            .map(|(_var, value)| value)
-    })
+    crate::config::provider_own_key(api_config, provider)
 }
 
 /// Resolve the optional `[utility_model]` into a ready-to-use handle.
@@ -731,7 +728,7 @@ pub(crate) fn resolve_utility_llm(
         api_config
             .provider_api_key_from_secrets(&codesmith_secrets::Secrets::auto_detect())
             .unwrap_or_default()
-    } else if crate::config::has_api_key_for(api_config, provider)
+    } else if utility_provider_own_key(api_config, provider).is_some()
         || crate::config::provider_is_self_hosted(provider)
     {
         // The utility provider's own key as far as the host can read it
@@ -824,7 +821,15 @@ fn resolve_subagent_llm(
     main_provider: ApiProvider,
 ) -> Result<crate::tools::subagent::SubagentLlm, String> {
     let provider = entry.provider.unwrap_or(main_provider);
-    let dedicated = entry.api_key.is_some() || entry.base_url.is_some();
+    // A blank key is an unset one: it must not shadow the provider's own
+    // slot or environment variable, nor make the entry look dedicated.
+    let entry_key = entry
+        .api_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+        .map(str::to_string);
+    let dedicated = entry_key.is_some() || entry.base_url.is_some();
     // A custom-gateway parent is not this builtin provider, however
     // `api_provider()` reports it: nothing of the parent's — client, key,
     // endpoint or headers — is the entry's to inherit.
@@ -840,7 +845,7 @@ fn resolve_subagent_llm(
         });
     }
 
-    let api_key = if let Some(key) = entry.api_key.clone() {
+    let api_key = if let Some(key) = entry_key {
         key
     } else if on_main_provider {
         // The main client's own resolution (config → env → credential store).

@@ -1269,7 +1269,7 @@ mod tests {
             args_summary: None,
             output: None,
             error: None,
-            replayed: false,
+            detail_shown: 0,
         });
         state.is_loading = true; // force must push past the blocker
 

@@ -83,8 +83,40 @@ fn command_would_be_sandboxed(context: &ToolContext, command: &str) -> bool {
 /// run consults this same predicate to go fail-closed and to flag an
 /// unsandboxed fallback. Plan mode registers no shell tool at all; a
 /// context built by hand stays behind the prompt through `shell_allowed`.
+///
+/// Known limitation: what the sandbox confines is writes. Under the default
+/// Agent policy the network stays on and the whole disk stays readable, so an
+/// unprompted command can still read outside the workspace and send it out;
+/// the network half follows the sandbox policy (`[sandbox.network]`). The
+/// agent control plane is not confined either — the gate keeps it behind the
+/// prompt by name ([`command_names_agent_control_plane`]).
 fn auto_approved_by_sandbox(context: &ToolContext, command: &str) -> bool {
     context.mode.shell_allowed() && command_would_be_sandboxed(context, command)
+}
+
+/// Whether a shell command names the agent control plane — a `.git/`
+/// path, `AGENTS.md`, `.claude/`, … — and so keeps its prompt even when
+/// the sandbox would confine it.
+///
+/// The sandbox does not confine these: `.git` stays writable because git
+/// itself writes there, and a hook planted through it runs outside the
+/// sandbox at the user's next git command; the other control files are
+/// read-only under seatbelt only, and creating a missing one still passes on
+/// the other backends. The names are the approval gate's own
+/// ([`is_agent_control_plane`]), so the promise the model is given — a write
+/// to `.git/` or the control files always asks — holds for the shell too.
+///
+/// Known limitation: a name match over the command text. A control-plane
+/// path reached through a variable, a command substitution or an archive
+/// extraction is not resolved here and still rides the sandbox auto-allow,
+/// and a commit message that names a control file keeps the prompt as well.
+fn command_names_agent_control_plane(command: &str) -> bool {
+    command
+        .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '.' | '/' | '\\' | '-' | '_'))
+        .filter(|token| !token.is_empty())
+        .any(|token| {
+            codesmith_sandbox::runtime::is_agent_control_plane(Path::new(&token.replace('\\', "/")))
+        })
 }
 
 // === ToolSpec Implementations ===
@@ -749,7 +781,16 @@ impl ToolSpec for ExecShellTool {
         {
             return ApprovalRequirement::Required;
         }
-        if auto_approved_by_sandbox(context, command) {
+        // A command — or a `cwd` — that names the agent control plane keeps
+        // its prompt whatever the sandbox prediction says: the sandbox does
+        // not confine it (see [`command_names_agent_control_plane`]).
+        let names_control_plane = command_names_agent_control_plane(command)
+            || input
+                .get("cwd")
+                .or_else(|| input.get("working_dir"))
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(command_names_agent_control_plane);
+        if auto_approved_by_sandbox(context, command) && !names_control_plane {
             ApprovalRequirement::Auto
         } else {
             self.approval_requirement()

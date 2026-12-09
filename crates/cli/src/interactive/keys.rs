@@ -32,8 +32,8 @@
 /// Keys the tap reports while a turn runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TurnKey {
-    /// Toggle collapsed/expanded tool-call detail (`app.tools.expand`;
-    /// `Ctrl+O` by default).
+    /// Cycle the work-step detail tier (`app.tools.expand`; `Ctrl+O` by
+    /// default).
     ToggleDetail,
     /// Toggle the task checklist (`app.tasks.toggle`; `Ctrl+T`).
     TaskList,

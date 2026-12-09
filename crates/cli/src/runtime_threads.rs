@@ -2683,7 +2683,11 @@ impl RuntimeThreadManager {
     /// effort by design — the turn already completed, so a failed write is
     /// logged rather than turning a completed turn into an error. Known
     /// limitation: no `SessionUpdated` for the turn (channel full, or a turn
-    /// that failed before any append) means no write for it.
+    /// that failed before any append) means no write for it. Such a turn then
+    /// lives only in the runtime turn records: the engine loads the session
+    /// file, so a later turn's context does not hold it, and once a later
+    /// write-back moves the session clock past it the detail view stops
+    /// merging it in.
     async fn persist_session_snapshot(
         &self,
         thread: &ThreadRecord,
@@ -3185,11 +3189,18 @@ impl RuntimeThreadManager {
         thread = self.get_thread(thread_id).await?;
         let mode = parse_mode(req_mode.as_deref().unwrap_or(&thread.mode));
         // The turn's mode decides its shell. A request that states
-        // `allow_shell` itself wins, and a turn that names no mode keeps
-        // the thread's stored value — so a thread created before the mode
-        // owned the shell keeps its restriction until it is patched.
+        // `allow_shell` itself wins, and a turn that switches mode takes the
+        // new mode's value. A turn that names no mode — or restates the
+        // thread's own — keeps the stored value: a thread created before the
+        // mode owned the shell keeps its restriction until it is patched, and
+        // a thread's explicit `allow_shell` survives a client that echoes the
+        // mode back on every turn.
         let allow_shell = req_allow_shell
-            .or_else(|| req_mode.as_deref().map(|_| mode.shell_allowed()))
+            .or_else(|| {
+                req_mode
+                    .filter(|requested| parse_mode(requested) != parse_mode(&thread.mode))
+                    .map(|_| mode.shell_allowed())
+            })
             .unwrap_or(thread.allow_shell);
         let trust_mode = req_trust_mode.unwrap_or(thread.trust_mode);
         let auto_approve = req_auto_approve.unwrap_or(thread.auto_approve);
@@ -7441,6 +7452,61 @@ pub(crate) mod tests {
             .await?;
         assert_eq!(patched.mode, "agent");
         assert!(!patched.allow_shell, "an explicit value is kept");
+
+        Ok(())
+    }
+
+    /// A turn that restates the thread's own mode is not a mode switch: the
+    /// thread's stored `allow_shell` stands. Only a turn that names a
+    /// different mode takes that mode's shell (OCR review 2026-12-09: a
+    /// client echoing the mode back on every turn lifted an unattended
+    /// thread's explicit `allow_shell: false`).
+    #[tokio::test]
+    async fn a_turn_restating_the_threads_mode_keeps_its_shell_restriction() -> Result<()> {
+        let manager = test_manager(test_runtime_dir())?;
+        let turn = |mode: &str| StartTurnRequest {
+            prompt: "run".to_string(),
+            input_summary: None,
+            model: None,
+            mode: Some(mode.to_string()),
+            allow_shell: None,
+            trust_mode: None,
+            auto_approve: None,
+            attachments: Vec::new(),
+        };
+        let create = |mode: &str| CreateThreadRequest {
+            mode: Some(mode.to_string()),
+            allow_shell: Some(false),
+            ..create_request(None)
+        };
+
+        // Same mode, other spelling: the stored restriction is what runs.
+        let thread = manager.create_thread(create("agent")).await?;
+        let harness = install_mock_engine(&manager, &thread.id).await;
+        let mut rx_op = harness.rx_op;
+        let _ = manager.start_turn(&thread.id, turn("Agent")).await?;
+        match rx_op.recv().await {
+            Some(Op::SendMessage { allow_shell, .. }) => assert!(
+                !allow_shell,
+                "restating the thread's mode lifted its restriction"
+            ),
+            other => panic!("expected SendMessage op, got {other:?}"),
+        }
+
+        // A real switch still takes the new mode's shell.
+        let thread = manager.create_thread(create("plan")).await?;
+        let harness = install_mock_engine(&manager, &thread.id).await;
+        let mut rx_op = harness.rx_op;
+        let _ = manager.start_turn(&thread.id, turn("yolo")).await?;
+        match rx_op.recv().await {
+            Some(Op::SendMessage {
+                allow_shell, mode, ..
+            }) => {
+                assert!(allow_shell, "a turn that switches to YOLO has the shell");
+                assert_eq!(mode, AppMode::Yolo);
+            }
+            other => panic!("expected SendMessage op, got {other:?}"),
+        }
 
         Ok(())
     }
