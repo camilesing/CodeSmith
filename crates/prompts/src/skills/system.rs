@@ -120,6 +120,7 @@ fn looks_like_our_install(target_file: &Path, name: &str) -> bool {
 }
 
 /// Returns `true` if installation occurred (fresh install or version bump).
+/// A symlinked target directory is never written through.
 fn install_one(
     skills_dir: &Path,
     skill: &BundledSkill,
@@ -127,6 +128,12 @@ fn install_one(
 ) -> std::io::Result<bool> {
     let target_dir = skills_dir.join(skill.name);
     let target_file = target_dir.join("SKILL.md");
+    // A symlinked skill directory is not ours to write: the bundled body
+    // would land in whatever the link points at — another agent's skills
+    // directory, when `skill link` created it.
+    if fs::symlink_metadata(&target_dir).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return Ok(false);
+    }
     let dir_exists = target_dir.exists();
     let installed_number = installed_version.and_then(|value| value.parse::<u32>().ok());
 
@@ -381,6 +388,63 @@ mod tests {
 
         let ver = fs::read_to_string(marker_file(&tmp)).unwrap();
         assert_eq!(ver.trim(), BUNDLED_SKILL_VERSION);
+    }
+
+    // ── symlinked skill directories ──────────────────────────────────────────
+
+    /// A version bump must not write through a symlinked skill directory: the
+    /// bundled body would replace another agent's `SKILL.md` at the link's
+    /// target, which is exactly what `skill link` puts here.
+    #[cfg(unix)]
+    #[test]
+    fn version_bump_does_not_write_through_a_symlinked_skill_dir() {
+        let tmp = TempDir::new().unwrap();
+        let foreign = tmp.path().join("foreign-skills").join("pdf");
+        fs::create_dir_all(&foreign).unwrap();
+        let foreign_body = "---\nname: pdf\ndescription: another agent's pdf\n---\nbody\n";
+        fs::write(foreign.join("SKILL.md"), foreign_body).unwrap();
+        std::os::unix::fs::symlink(&foreign, skill_dir(&tmp, "pdf")).unwrap();
+        fs::write(marker_file(&tmp), "0").unwrap(); // older than BUNDLED_SKILL_VERSION
+
+        install_system_skills(tmp.path()).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(foreign.join("SKILL.md")).unwrap(),
+            foreign_body,
+            "the file at the link's target must be left alone"
+        );
+        assert!(
+            fs::symlink_metadata(skill_dir(&tmp, "pdf"))
+                .is_ok_and(|meta| meta.file_type().is_symlink()),
+            "the link itself stays a link"
+        );
+        assert_eq!(
+            fs::read_to_string(skill_file(&tmp, "delegate")).unwrap(),
+            DELEGATE_BODY,
+            "the rest of the bundle still upgrades"
+        );
+    }
+
+    /// A dangling link under a bundled name must not abort the bundle: the
+    /// skills after it in the list still install.
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_link_under_a_bundled_name_does_not_abort_the_bundle() {
+        let tmp = TempDir::new().unwrap();
+        std::os::unix::fs::symlink(
+            tmp.path().join("gone"),
+            skill_dir(&tmp, BUNDLED_SKILLS[0].name),
+        )
+        .unwrap();
+        fs::write(marker_file(&tmp), "0").unwrap();
+
+        install_system_skills(tmp.path()).unwrap();
+
+        assert!(
+            skill_file(&tmp, BUNDLED_SKILLS[1].name).exists(),
+            "{} installs after the dangling link",
+            BUNDLED_SKILLS[1].name
+        );
     }
 
     // ── partial previous install ─────────────────────────────────────────────

@@ -65,7 +65,9 @@ CodeSmith 按顺序扫描以下目录，并合并找到的一切。只扫描实�
 | 9 | global | `~/.codesmith/skills`（设置 `CODESMITH_HOME` 时为 `$CODESMITH_HOME/skills`） |
 
 这些跨工具位置（`.agents`、`.opencode`、`.claude`、`.cursor`）意味着
-你已为其他代理维护的技能可原样复用——无需复制或建立符号链接。
+你已为其他代理维护的技能可原样复用——无需复制或建立符号链接。Codex 的目录
+不在扫描范围内：用 `codesmith skill link` 带进来（见下文“从其他工具链接
+技能”）。
 
 关于目录遍历方式的说明：
 
@@ -77,6 +79,35 @@ CodeSmith 按顺序扫描以下目录，并合并找到的一切。只扫描实�
   `~/.codesmith/skills`）是技能安装放置新技能的位置。如果
   你把它指到标准集合之外，它会被追加到发现列表。参见
   [CONFIGURATION.md](CONFIGURATION.md)。
+
+## 从其他工具链接技能
+
+Codex 的技能目录不在上表之内。`codesmith skill link` 把它的技能——或任意
+目录下的技能——以“每个技能一条符号链接”的方式带进 `~/.codesmith/skills`
+（即 `skills_dir` 配置键）：
+
+```bash
+codesmith skill link codex claude            # ~/.codex/skills 与 ~/.claude/skills
+codesmith skill link ~/shared/skills         # 任意目录
+codesmith skill link codex --dry-run         # 只报告，不写入
+codesmith skill unlink review                # 按名称移除链接
+```
+
+- 来源下每个包含 `SKILL.md` 的目录（含嵌套布局）以自己的目录名建立链接，
+  并指向其真实目录，因此本身是链接的来源条目会收敛为一跳。来源本身就是
+  单个技能目录时，贡献的就是那一个技能。
+- 不覆盖任何东西。技能目录中已存在的名字——无论是目录条目还是某个技能的
+  frontmatter `name`——都会被跳过并报告；重复运行会报告 `already linked`。
+- 链接是绝对路径：移动来源目录会使链接失效，重新运行即可重新指向。
+- `~/.claude/skills` 和 `~/.agents/skills` 本来就是发现根目录，链接它们不会
+  改变任何东西——同名冲突时原目录胜出。命令会打印这条说明。
+- 技能目录会认 `.trusted` 标记。链接 git 检出内的目录，会让其中提交的标记
+  （包括之后提交的）信任该技能的 shell 片段；来源位于检出内时命令会给出
+  警告。只链接你信任的检出。
+- `/skill uninstall`、`/skill trust` 和 `/skill update` 不会穿透链接。移除
+  链接用 `skill unlink`，它绝不会动真实的技能目录。
+
+链接在下个会话（或 `/reload-skills`）生效。
 
 ## SKILL.md 格式
 

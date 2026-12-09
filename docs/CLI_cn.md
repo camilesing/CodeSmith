@@ -30,6 +30,7 @@ codesmith pr <N>                                  # fetch PR and pre-seed review
 codesmith mcp list                                # list configured MCP servers
 codesmith mcp validate                            # validate MCP config/connectivity
 codesmith mcp-server                              # run dispatcher MCP stdio server
+codesmith skill link codex claude                 # 把其他 agent 的技能软链进 ~/.codesmith/skills（--dry-run 预览）
 codesmith update                                  # check for and apply binary updates
 codesmith version                                 # print the CLI version (same output as --version)
 codesmith docker                                  # print the container quick start
@@ -69,6 +70,11 @@ shell 工具会跳过自己的危险命令拦截。审批模式见
 受信任时的 `.env` 与项目 overlay，最后叠加预设基线——以 TOML 输出，凡是
 看起来像密钥的键（`api_key`、`token`、`secret`、`password`、`authorization`、
 `cookie`）对应的值都显示为 `<redacted>`。
+
+`codesmith skill link <source>...` 把 `codex`（`~/.codex/skills`）、`claude`
+（`~/.claude/skills`）或任意目录下的技能软链进 `~/.codesmith/skills`——每个技能
+一条链接、不覆盖任何已有内容，`--dry-run` 预览。`codesmith skill unlink <name>...`
+移除链接，绝不会动真实的技能目录。参见 [SKILLS_cn.md](SKILLS_cn.md)。
 
 在 REPL 内，`/help` 是斜杠命令的实时清单——输入 `/` 会显示命令数量，
 `Tab` 补全命令名（多个匹配时连按两次列出候选），光标后的暗色文字预览匹配命令

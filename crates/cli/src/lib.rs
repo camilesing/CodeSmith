@@ -56,6 +56,7 @@ mod schema_migration;
 mod seam_manager;
 mod settings;
 mod shell_dispatcher;
+mod skill;
 mod skill_state;
 mod slop_ledger;
 mod task_manager;
@@ -1478,6 +1479,51 @@ mod tests {
     }
 
     #[test]
+    fn parses_skill_command_matrix() {
+        let cli = parse_ok(&["codesmith", "skill", "link", "codex", "claude", "--dry-run"]);
+        assert!(matches!(
+            cli.command,
+            Some(main_root::Commands::Skill(crate::skill::SkillArgs {
+                command: crate::skill::SkillCommand::Link { ref sources, dry_run: true }
+            })) if sources == &["codex".to_string(), "claude".to_string()]
+        ));
+        assert!(matches!(
+            parse_ok(&["codesmith", "skill", "link", "/opt/skills"]).command,
+            Some(main_root::Commands::Skill(crate::skill::SkillArgs {
+                command: crate::skill::SkillCommand::Link { dry_run: false, .. }
+            }))
+        ));
+        assert!(matches!(
+            parse_ok(&["codesmith", "skill", "unlink", "review"]).command,
+            Some(main_root::Commands::Skill(crate::skill::SkillArgs {
+                command: crate::skill::SkillCommand::Unlink { ref names, dry_run: false }
+            })) if names == &["review".to_string()]
+        ));
+
+        // The sources and the names are what the command acts on: leaving
+        // them out is a usage error, not a run over everything.
+        for argv in [
+            &["codesmith", "skill", "link"][..],
+            &["codesmith", "skill", "unlink"][..],
+            &["codesmith", "skill"][..],
+        ] {
+            let err = Cli::try_parse_from(argv).expect_err("expected a usage error");
+            assert!(
+                !matches!(err.kind(), ErrorKind::InvalidSubcommand),
+                "{argv:?} must parse as the skill command: {err}"
+            );
+        }
+
+        let link_help = help_for(&["codesmith", "skill", "link", "--help"]);
+        for token in ["<SOURCE>", "codex", "claude", "--dry-run"] {
+            assert!(
+                link_help.contains(token),
+                "expected `skill link --help` to include `{token}`:\n{link_help}"
+            );
+        }
+    }
+
+    #[test]
     fn parses_update_beta_flag() {
         let cli = parse_ok(&["codesmith", "update"]);
         assert!(matches!(
@@ -2420,6 +2466,7 @@ mod tests {
             "thread",
             "sandbox",
             "app-server",
+            "skill",
             "completion",
             "metrics",
             "docker",
@@ -2472,6 +2519,7 @@ mod tests {
                 ],
             ),
             ("sandbox", vec!["check"]),
+            ("skill", vec!["link", "unlink", "skills directory"]),
             (
                 "exec",
                 vec![

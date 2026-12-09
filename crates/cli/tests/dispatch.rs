@@ -172,3 +172,67 @@ fn dashboard_prints_live_sessions_when_piped_and_skips_stale_ones() {
         "redirected output carries no escape sequences:\n{stdout:?}"
     );
 }
+
+/// `skill link` puts one symlink per skill into the skills directory a session
+/// discovers from; `--dry-run` reports the same run without writing, and
+/// `unlink` removes the link without touching the skill it points at.
+#[cfg(unix)]
+#[test]
+fn skill_link_dry_run_writes_nothing_and_the_real_run_links() {
+    let home = scratch_home();
+    let source = tempfile::tempdir().expect("source skills directory");
+    let skill = source.path().join("review");
+    std::fs::create_dir_all(&skill).expect("create the skill directory");
+    std::fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: review\ndescription: review a diff\n---\nbody\n",
+    )
+    .expect("write SKILL.md");
+    let link = home.path().join("skills").join("review");
+
+    let mut cmd = codesmith(home.path());
+    cmd.args(["skill", "link"])
+        .arg(source.path())
+        .arg("--dry-run");
+    let (status, stdout, stderr) = run_with_timeout(cmd, Duration::from_secs(30));
+    assert_eq!(status.code(), Some(0), "stderr:\n{stderr}");
+    assert!(
+        stdout.contains("would link review"),
+        "the dry run names the link:\n{stdout}"
+    );
+    assert!(
+        !home.path().join("skills").exists(),
+        "a dry run creates nothing"
+    );
+
+    let mut cmd = codesmith(home.path());
+    cmd.args(["skill", "link"]).arg(source.path());
+    let (status, stdout, stderr) = run_with_timeout(cmd, Duration::from_secs(30));
+    assert_eq!(status.code(), Some(0), "stderr:\n{stderr}");
+    assert!(
+        stdout.contains("linked 1 skill(s)"),
+        "the real run reports the link:\n{stdout}"
+    );
+    assert_eq!(
+        std::fs::read_link(&link).expect("the link exists"),
+        std::fs::canonicalize(&skill).unwrap(),
+        "the link points at the skill's real directory"
+    );
+
+    let mut cmd = codesmith(home.path());
+    cmd.args(["skill", "unlink", "review"]);
+    let (status, stdout, stderr) = run_with_timeout(cmd, Duration::from_secs(30));
+    assert_eq!(status.code(), Some(0), "stderr:\n{stderr}");
+    assert!(
+        stdout.contains("unlinked review"),
+        "the unlink names the link:\n{stdout}"
+    );
+    assert!(
+        std::fs::symlink_metadata(&link).is_err(),
+        "the link is gone"
+    );
+    assert!(
+        skill.join("SKILL.md").exists(),
+        "the skill it pointed at survives"
+    );
+}

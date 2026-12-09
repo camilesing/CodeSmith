@@ -70,7 +70,9 @@ same frontmatter `name`, the first match wins.
 
 The cross-tool locations (`.agents`, `.opencode`, `.claude`, `.cursor`) mean
 skills you already maintain for other agents are reused as-is — no
-duplication or symlinking needed.
+duplication or symlinking needed. Codex's directories are not scanned:
+`codesmith skill link` brings them in (see "Linking skills from other tools"
+below).
 
 Notes on how directories are walked:
 
@@ -83,6 +85,41 @@ Notes on how directories are walked:
   (default `~/.codesmith/skills`) is where skill installs place new
   skills. If you point it somewhere outside the standard set, it is appended
   to the discovery list. See [CONFIGURATION.md](CONFIGURATION.md).
+
+## Linking skills from other tools
+
+Codex's skill directories are not in the table above. `codesmith skill link`
+brings its skills — or skills from any directory — into `~/.codesmith/skills`
+(the `skills_dir` config key) with one symlink per skill:
+
+```bash
+codesmith skill link codex claude            # ~/.codex/skills and ~/.claude/skills
+codesmith skill link ~/shared/skills         # any directory
+codesmith skill link codex --dry-run         # report only, write nothing
+codesmith skill unlink review                # remove links by name
+```
+
+- Each directory holding a `SKILL.md` under the source (nested layouts
+  included) is linked under its own directory name and points at its real
+  directory, so a source entry that is itself a link collapses to one hop. A
+  source that is a single skill directory contributes that one skill.
+- Nothing is overwritten. A name that already exists in the skills directory
+  — as an entry or as a skill's frontmatter `name` — is skipped and reported,
+  and re-running reports `already linked`.
+- Links are absolute: moving the source directory breaks them, and re-running
+  re-points them.
+- `~/.claude/skills` and `~/.agents/skills` are discovery roots already, so
+  linking them changes nothing — on a name conflict the original wins. The
+  command prints that note.
+- The skills directory honours `.trusted` markers. Linking a directory inside
+  a git checkout lets a marker committed there — including by a later commit —
+  trust that skill's shell snippets; the command warns when a source is inside
+  one. Link only checkouts you trust.
+- `/skill uninstall`, `/skill trust` and `/skill update` do not reach through
+  a link. Remove one with `skill unlink`, which never touches a real skill
+  directory.
+
+The next session (or `/reload-skills`) picks the links up.
 
 ## The SKILL.md format
 

@@ -1641,7 +1641,7 @@ fn skill_target_path(name: &str, skills_dir: &Path) -> Result<PathBuf> {
     Ok(skills_dir.join(name))
 }
 
-fn validate_skill_name_segment(name: &str) -> Result<&str> {
+pub(super) fn validate_skill_name_segment(name: &str) -> Result<&str> {
     if name.is_empty() || name.trim() != name || name.chars().any(char::is_whitespace) {
         bail!("skill name must be a single path-safe segment (got '{name}')");
     }

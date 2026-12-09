@@ -265,6 +265,8 @@ The command prints the completion script to stdout; redirect it to a path your s
         #[command(subcommand)]
         command: McpCommand,
     },
+    /// Manage skills
+    Skill(crate::skill::SkillArgs),
     /// Execpolicy tooling
     Execpolicy(ExecpolicyCommand),
     /// Inspect feature flags
@@ -1266,6 +1268,10 @@ pub(crate) async fn real_main() -> Result<()> {
             Commands::Mcp { command } => {
                 let config = load_config_from_cli(&cli)?;
                 run_mcp_command(&config, command).await
+            }
+            Commands::Skill(args) => {
+                let config = load_config_from_cli(&cli)?;
+                crate::skill::run_skill_command(&config, args.command)
             }
             Commands::Execpolicy(command) => {
                 let config = load_config_from_cli(&cli)?;

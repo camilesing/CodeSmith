@@ -1,6 +1,7 @@
 //! Skill discovery and registry for local SKILL.md files.
 
 pub mod install;
+pub mod link;
 mod system;
 // Re-exports kept for documentation parity and downstream consumers; the
 // binary itself imports directly from `skills::install`. `#[allow(...)]`

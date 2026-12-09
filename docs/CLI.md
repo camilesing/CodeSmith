@@ -31,6 +31,7 @@ codesmith pr <N>                                  # fetch PR and pre-seed review
 codesmith mcp list                                # list configured MCP servers
 codesmith mcp validate                            # validate MCP config/connectivity
 codesmith mcp-server                              # run dispatcher MCP stdio server
+codesmith skill link codex claude                 # symlink another agent's skills into ~/.codesmith/skills (--dry-run to preview)
 codesmith update                                  # check for and apply binary updates
 codesmith version                                 # print the CLI version (same output as --version)
 codesmith docker                                  # print the container quick start
@@ -77,6 +78,12 @@ the file and selected profile, env and managed overrides, the workspace
 baseline — as TOML, with every value under a secret-looking key (`api_key`,
 `token`, `secret`, `password`, `authorization`, `cookie`) shown as
 `<redacted>`.
+
+`codesmith skill link <source>...` symlinks skills from `codex`
+(`~/.codex/skills`), `claude` (`~/.claude/skills`), or any directory into
+`~/.codesmith/skills` — one link per skill, nothing overwritten, `--dry-run`
+to preview. `codesmith skill unlink <name>...` removes links and never a
+real skill directory. See [SKILLS.md](SKILLS.md).
 
 Inside the REPL, `/help` is the live list of slash commands — typing `/`
 reports how many exist, `Tab` completes the name (press it twice to list the

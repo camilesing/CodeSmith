@@ -11,6 +11,7 @@
 //! | `CLAUDE.md`, `.claude/instructions.md`, `AGENTS.md` | already a memory tier — nothing to import |
 //! | `.claude/commands/*.md`, `.cursor/commands/*.md` | already scanned as user commands |
 //! | `~/.claude/skills`, `~/.agents/skills` | already scanned by the skill registry |
+//! | `~/.codex/skills` | not scanned — `codesmith skill link codex` symlinks its skills into `~/.codesmith/skills` |
 //! | MCP servers (`mcpServers` in Claude/Cursor/Gemini, `[mcp_servers]` in Codex) | **imported** into `~/.codesmith/mcp.json`, stdio and URL alike |
 //! | sub-agent definitions (`.claude/agents/*.md`) | no equivalent: CodeSmith sub-agents are spawned per task |
 //! | `GEMINI.md`, `~/.codex/AGENTS.md` | not a memory tier; the scan names the file to copy |
@@ -116,10 +117,15 @@ impl Source {
                 "{} is not a memory tier — copy what you need into ~/.codesmith/AGENTS.md",
                 home.join(".gemini").join("GEMINI.md").display()
             )],
-            Self::Codex => vec![format!(
-                "{} is not a memory tier — copy what you need into ~/.codesmith/AGENTS.md",
-                home.join(".codex").join("AGENTS.md").display()
-            )],
+            Self::Codex => vec![
+                format!(
+                    "{} is not a memory tier — copy what you need into ~/.codesmith/AGENTS.md",
+                    home.join(".codex").join("AGENTS.md").display()
+                ),
+                "~/.codex/skills is not scanned — `codesmith skill link codex` symlinks its \
+                 skills into ~/.codesmith/skills"
+                    .to_string(),
+            ],
             Self::Claude => vec![
                 "CLAUDE.md and .claude/instructions.md are already read as memory".to_string(),
                 ".claude/commands/*.md are already scanned as user commands".to_string(),
