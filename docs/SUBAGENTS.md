@@ -133,10 +133,10 @@ agent_open {name: "repo-b", cwd: "/abs/other-repo", agent_type: "Explore", promp
 
 A cwd outside the workspace that was never trusted is refused with the exact
 `/trust add <path>` line to run, so a mistyped path cannot become a silent read
-of an unrelated tree. The two spawns are approval-gated one at a time; answer
-the first with `[a]` and it covers every later `agent_open` in the run, so the
-second asks nothing. Each returns immediately, so both children then run
-concurrently.
+of an unrelated tree. Neither spawn asks for approval — opening a child is
+session management, not a workspace write, and each child's own reads and
+writes are gated under the parent's posture. Both calls run in one concurrent
+batch and return immediately, so both children run together.
 
 A child's own file tools are scoped the same way, and a path it cannot reach
 becomes a question rather than a dead end: the child emits the path-access
@@ -242,14 +242,62 @@ Set `[subagents] inherit_full_registry = true` in `~/.codesmith/config.toml`
 regardless of the parent's effective set. Use this only for flows that
 need the unrestricted surface; the default posture is the subset.
 
+## Model and provider selection
+
+A child's model is resolved in this order, first match wins:
+
+1. An `[subagents.llm.<key>]` entry for its role, type, or `default` (next
+   section) — it fixes the provider **and** the model.
+2. The `model` argument of the `agent_open` / `agent_run` call.
+3. The `model:` line of the agent definition file.
+4. A per-role/type default from `[subagents]`: `default_model`, `worker_model`,
+   `explorer_model`, `awaiter_model`, `review_model`, `custom_model`, or a
+   free-form key under `[subagents.models]` (role or type names).
+5. Auto-routing under `--model auto`, else the parent's model.
+
+### Running children on another provider
+
+By default every child uses the parent's provider, so a `model` has to be one
+that provider serves. `[subagents.llm.<key>]` pins a role or type to its own
+LLM — another vendor, or a second key on the same one:
+
+```toml
+[subagents.llm.explorer]   # same keys as [subagents.models]: roles, types, or default
+model = "kimi-k2.6"        # required
+provider = "moonshot"      # builtin provider id; unset inherits the parent's
+# api_key = "sk-..."       # unset: that provider's [providers.<p>] api_key or env var
+# base_url = "https://…"   # unset: the provider's default endpoint
+```
+
+- An entry wins over the per-call `model`, the definition file,
+  `[subagents.models]` and auto-routing; a call that also passes `model` is
+  refused.
+- Builtin providers only. A key for another provider must be readable without
+  a prompt — `api_key` in the entry, that provider's `[providers.<p>] api_key`,
+  or its environment variable — and config load rejects the entry otherwise.
+  Keys are never borrowed across providers.
+- Not combinable with `[subagents] external_provider`: out-of-process children
+  run on the parent's provider, so load rejects the two together.
+- The child's session record carries the base URL of the client it ran on, so
+  a child on another provider is reconstructable from the log.
+
 ## Concurrency cap
 
-The dispatcher caps concurrent sub-agents at 10 by default
-(configurable via `[subagents].max_concurrent` in `~/.codesmith/config.toml`,
-hard ceiling 20). When the parent hits the cap, `agent_open` returns
+The manager caps concurrent sub-agents at the preset's `max_subagents` — 32
+under `full`, the factory default, and 32 under `experiment`; `simple` sets
+`0`, which removes the sub-agent tools. Top-level `max_subagents` and
+`[subagents].max_concurrent` override it, clamped to `1..=32`. When the parent
+hits the cap, `agent_open` returns
 an error with the cap value; the parent should use `agent_eval` to wait for a
 running agent to complete, or `agent_close` to cancel a running agent, before
 retrying.
+
+Spawn calls issued in one assistant message share a concurrent batch, and the
+batch is as wide as the cap — so a foreground fan-out of `agent_run` calls
+runs as many children at once as the pool admits. Two things the cap does
+**not** bound: a foreground `agent_run` child is registered only after it
+finishes, so it takes no slot while it runs; and a `/preset` switch does not
+move the cap of a running session (the manager is built once at startup).
 
 The cap counts only **running** agents — completed / failed /
 cancelled records persist for inspection but don't occupy a slot.

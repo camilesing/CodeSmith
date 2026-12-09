@@ -596,6 +596,12 @@ pub struct SubagentsConfig {
     pub custom_model: Option<String>,
     #[serde(default)]
     pub models: Option<HashMap<String, String>>,
+    /// Per-role/type LLMs: `[subagents.llm.<key>]`, keyed like `models`
+    /// (role names, type names, `default`). An entry fixes both the provider
+    /// and the model its children run on — it wins over a per-call `model`
+    /// (which is then refused), definition files, `models`, and auto-routing.
+    #[serde(default)]
+    pub llm: Option<HashMap<String, SubagentLlmConfig>>,
     /// Per-agent-type turn-executor overrides (`[subagents.executors]`).
     /// Keys are agent-type names (`general`, `explore`, `plan`, `review`,
     /// …); values are `turn_executor` registry ids (`builtin`, `rhai`, a
@@ -638,6 +644,39 @@ pub struct SubagentsConfig {
     /// `external_provider = "acp"`.
     #[serde(default)]
     pub acp: Option<AcpSubagentConfig>,
+}
+
+/// One `[subagents.llm.<key>]` entry — the LLM every child of that role or
+/// type runs on, independently of the parent's provider. The same shape as
+/// `[utility_model]`.
+///
+/// Known limitations:
+/// - Builtin provider ids only: a `[[providers.custom]]` id has no factory
+///   the host can build a second client from, and an entry cannot inherit a
+///   parent that runs one (rejected at load).
+/// - A key for another provider must be readable without a prompt — `api_key`
+///   here, that provider's `[providers.<p>] api_key`, or its environment
+///   variable. One that lives only in the credential store is rejected at
+///   load rather than discovered as a 401 per child.
+/// - Out-of-process children cannot honour an entry: `external_provider` runs
+///   every child on the parent's provider, so the two are rejected together.
+#[derive(Debug, Clone, Default, Deserialize, serde::Serialize, schemars::JsonSchema)]
+pub struct SubagentLlmConfig {
+    /// Model id as the entry's provider names it (e.g. "kimi-k2.6"). Required:
+    /// the entry fixes the model as well as the provider.
+    pub model: String,
+    /// Builtin provider id (`moonshot`, `openai`, …). Unset inherits the
+    /// parent's provider, so the entry only pins the model — or, with
+    /// `api_key` / `base_url`, a dedicated endpoint of that provider.
+    #[serde(default)]
+    pub provider: Option<ApiProvider>,
+    /// API key for the entry's provider. Unset uses that provider's own key;
+    /// another provider's key is never inherited.
+    #[serde(default)]
+    pub api_key: Option<String>,
+    /// Base URL for the entry's provider. Unset uses the provider's default.
+    #[serde(default)]
+    pub base_url: Option<String>,
 }
 
 /// `[subagents.acp]` — how to spawn and bound the ACP child agent.
@@ -692,7 +731,7 @@ pub struct WorkflowConfig {
     pub timeout_secs: Option<u64>,
     /// Per-run cap on sub-agents a workflow may spawn (concurrent +
     /// total). Unset → the engine default (`DEFAULT_MAX_SUBAGENTS` = 10);
-    /// values of 0 or above `MAX_SUBAGENTS` (20) are rejected at load.
+    /// values of 0 or above `MAX_SUBAGENTS` (32) are rejected at load.
     #[serde(default)]
     pub max_agents: Option<u32>,
 }
@@ -1982,6 +2021,13 @@ impl Config {
             anyhow::bail!(
                 "[subagents] external_provider = \"acp\" requires [subagents.acp] command = \"<executable>\""
             );
+        }
+        if let Some(llm) = self
+            .subagents
+            .as_ref()
+            .and_then(|subagents| subagents.llm.as_ref())
+        {
+            self.validate_subagent_llms(llm)?;
         }
         if let Some(features) = &self.features {
             for key in features.entries.keys() {
@@ -3421,6 +3467,81 @@ impl Config {
         }
 
         overrides
+    }
+
+    /// The `[subagents.llm.<key>]` entries, with the same key hygiene as
+    /// [`Self::subagent_model_overrides`] (trimmed, lower-cased; blank keys
+    /// dropped). The values are checked at load and resolved once at engine
+    /// construction.
+    #[must_use]
+    pub fn subagent_llms(&self) -> HashMap<String, SubagentLlmConfig> {
+        let Some(cfg) = self.subagents.as_ref() else {
+            return HashMap::new();
+        };
+        cfg.llm
+            .iter()
+            .flatten()
+            .filter(|(key, _)| !key.trim().is_empty())
+            .map(|(key, entry)| (key.trim().to_ascii_lowercase(), entry.clone()))
+            .collect()
+    }
+
+    /// `[subagents.llm.<key>]` is self-contained config, so everything that
+    /// can be checked without a prompt is checked here, at load. What is
+    /// left — building the client — fails the spawn that needs it, never by
+    /// running that child on the parent's model.
+    fn validate_subagent_llms(
+        &self,
+        llm: &HashMap<String, SubagentLlmConfig>,
+    ) -> anyhow::Result<()> {
+        if let Some(external) = self.subagent_external_provider() {
+            anyhow::bail!(
+                "[subagents.llm] needs in-process sub-agents: external_provider = \"{external}\" \
+                 runs every child on the parent's provider, so no entry could be honoured; \
+                 unset one of the two"
+            );
+        }
+        for (key, entry) in llm {
+            let key = key.trim();
+            if key.is_empty() {
+                anyhow::bail!("[subagents.llm] keys cannot be blank");
+            }
+            if entry.model.trim().is_empty() {
+                anyhow::bail!(
+                    "[subagents.llm.{key}]: `model` is required — the entry fixes the model its \
+                     children run on"
+                );
+            }
+            let Some(provider) = entry.provider else {
+                if self.custom_provider().is_some() {
+                    anyhow::bail!(
+                        "[subagents.llm.{key}]: the parent runs a custom provider, which an \
+                         entry cannot inherit; set `provider` to a builtin provider id"
+                    );
+                }
+                continue;
+            };
+            // A child on the parent's own provider takes the main client's key
+            // path (config → env → credential store), like the main turn.
+            let on_main_provider =
+                provider == self.api_provider() && self.custom_provider().is_none();
+            if on_main_provider || provider_is_self_hosted(provider) {
+                continue;
+            }
+            let own_key = entry
+                .api_key
+                .as_deref()
+                .is_some_and(|key| !key.trim().is_empty());
+            if !own_key && !has_api_key_for(self, provider) {
+                anyhow::bail!(
+                    "[subagents.llm.{key}]: provider '{}' has no api_key (keys are never \
+                     inherited across providers); set `api_key` here, that provider's \
+                     `[providers.<p>] api_key`, or its environment variable",
+                    provider.as_str()
+                );
+            }
+        }
+        Ok(())
     }
 
     /// Per-agent-type turn-executor override map (`[subagents.executors]`),
@@ -6683,7 +6804,7 @@ modle = "x"
                 "workflow.timeout_secs {bad} must be rejected at load"
             );
         }
-        for bad in [0u32, 21, 100] {
+        for bad in [0u32, 33, 100] {
             let config = Config {
                 workflow: Some(WorkflowConfig {
                     timeout_secs: None,
@@ -12067,6 +12188,141 @@ context_window = 200000
         // Blank values are dropped, models keys lowercased.
         assert!(!overrides.contains_key("custom"));
         assert_eq!(overrides["planner"], "planner-model");
+    }
+
+    #[test]
+    fn subagent_llm_entries_parse_and_normalize_their_keys() {
+        assert!(Config::default().subagent_llms().is_empty());
+
+        let config: Config = toml::from_str(
+            r#"
+            [subagents.llm."Explorer"]
+            model = "kimi-k2.6"
+            provider = "moonshot"
+            api_key = "sk-moonshot"
+
+            [subagents.llm.default]
+            model = "deepseek-v4-flash"
+
+            [subagents.llm.""]
+            model = "dropped"
+            "#,
+        )
+        .expect("config");
+        let llm = config.subagent_llms();
+        assert_eq!(llm.len(), 2, "blank keys are dropped");
+        let explorer = &llm["explorer"];
+        assert_eq!(explorer.model, "kimi-k2.6");
+        assert_eq!(explorer.provider, Some(ApiProvider::Moonshot));
+        assert_eq!(explorer.api_key.as_deref(), Some("sk-moonshot"));
+        assert_eq!(explorer.base_url, None);
+        assert_eq!(
+            llm["default"].provider, None,
+            "an unset provider inherits the parent's"
+        );
+    }
+
+    /// `[subagents.llm.<key>]` is self-contained, so a broken entry fails at
+    /// load and names the key — instead of once per child at spawn time.
+    #[test]
+    fn subagent_llm_entries_fail_loud_at_load() {
+        let _guard = lock_test_env();
+        // The host's own environment must not answer the key probes.
+        let _openai = EnvVarGuard::set("OPENAI_API_KEY", "");
+        let _moonshot = EnvVarGuard::set("MOONSHOT_API_KEY", "");
+        let _kimi = EnvVarGuard::set("KIMI_API_KEY", "");
+
+        let load = |table: &str| {
+            let config: Config = toml::from_str(table).expect("config parses");
+            config.validate().map(|()| config)
+        };
+
+        let err = load(
+            r#"[subagents.llm.explore]
+            model = " ""#,
+        )
+        .expect_err("a blank model is not an LLM")
+        .to_string();
+        assert!(
+            err.contains("[subagents.llm.explore]") && err.contains("`model` is required"),
+            "{err}"
+        );
+
+        // Another provider, and no key the host can read without a prompt:
+        // the parent's key is never borrowed across providers.
+        let err = load(
+            r#"[subagents.llm.explore]
+            model = "gpt-x"
+            provider = "openai""#,
+        )
+        .expect_err("no key anywhere")
+        .to_string();
+        assert!(
+            err.contains("[subagents.llm.explore]") && err.contains("no api_key"),
+            "{err}"
+        );
+
+        // An explicit key, the provider's own config entry, the parent's own
+        // provider, and a self-hosted endpoint are all fine.
+        load(
+            r#"[subagents.llm.explore]
+            model = "gpt-x"
+            provider = "openai"
+            api_key = "k-openai""#,
+        )
+        .expect("an explicit key is enough");
+        load(
+            r#"[providers.moonshot]
+            api_key = "k-moonshot"
+
+            [subagents.llm.explore]
+            model = "kimi-k2.6"
+            provider = "moonshot""#,
+        )
+        .expect("the provider's own config entry is enough");
+        load(
+            r#"[subagents.llm.default]
+            model = "deepseek-v4-flash""#,
+        )
+        .expect("the parent's provider takes the main client's key path");
+        load(
+            r#"[subagents.llm.default]
+            model = "local-model"
+            provider = "ollama""#,
+        )
+        .expect("a self-hosted endpoint needs no key");
+
+        // Out-of-process children run on the parent's provider, so an entry
+        // could not be honoured.
+        let err = load(
+            r#"[subagents]
+            external_provider = "headless"
+
+            [subagents.llm.default]
+            model = "deepseek-v4-flash""#,
+        )
+        .expect_err("headless cannot honour an entry")
+        .to_string();
+        assert!(err.contains("needs in-process sub-agents"), "{err}");
+
+        // A custom-gateway parent is not a builtin provider an entry could
+        // inherit.
+        let err = load(
+            r#"
+            custom_provider = "gw"
+
+            [[providers.custom]]
+            id = "gw"
+            base_url = "https://gw.example/v1"
+            model = "gw-model"
+            api_key = "k-gw"
+
+            [subagents.llm.default]
+            model = "m""#,
+        )
+        .expect_err("an entry cannot inherit a custom provider")
+        .to_string();
+        assert!(err.contains("cannot inherit"), "{err}");
     }
 
     #[test]

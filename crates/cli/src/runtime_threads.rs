@@ -11090,6 +11090,42 @@ pub(crate) mod tests {
         assert_eq!(detail_for("b.rs").as_deref(), Some("RESULT_B"));
     }
 
+    /// "Model-visible means logged": a child's turn record carries the base
+    /// URL of the client its requests went through. A child may run on
+    /// another provider than its parent (`[subagents.llm.<key>]`), so the
+    /// model id alone does not say who answered.
+    #[tokio::test]
+    async fn child_turn_record_carries_the_provider_envelope() {
+        let data_dir = test_runtime_dir();
+        let manager = test_manager(data_dir).expect("manager");
+        manager
+            .store
+            .save_thread(&sample_thread("thr_parent"))
+            .expect("parent thread");
+        let factory = subagent_journal::RuntimeChildJournalFactory::new(Arc::clone(&manager.store));
+        let mut descriptor = subagent_journal::descriptor_for_test(
+            "agent_envelope",
+            "thr_parent",
+            ChildSessionMode::OneShot,
+            "map the auth middleware",
+        );
+        descriptor.base_url = Some("https://api.moonshot.ai/v1".to_string());
+        let journal = factory.open(descriptor).expect("child journal");
+        journal.record(ChildSessionEvent::Started).await;
+
+        let turn_id = manager
+            .store
+            .load_thread("agent_envelope")
+            .expect("child thread")
+            .latest_turn_id
+            .expect("the child's turn");
+        let record = manager.store.load_turn(&turn_id).expect("turn record");
+        assert_eq!(
+            record.base_url.as_deref(),
+            Some("https://api.moonshot.ai/v1")
+        );
+    }
+
     /// A child session is a durable thread/turn/item record: its transcript
     /// replays through the same store the desktop bridge reads, the parent
     /// catalog finds it by lineage, and the parent transcript stays empty.

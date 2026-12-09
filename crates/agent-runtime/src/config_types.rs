@@ -13,7 +13,7 @@ pub const DEFAULT_MAX_SUBAGENTS: usize = 10;
 /// `[subagents] max_concurrent` unset): this is the ceiling that user-set
 /// values are clamped to. Migrated from the TUI so the sub-agent tool (which
 /// moves to `codesmith-tool-impls`) can reference it without a host dependency.
-pub const MAX_SUBAGENTS: usize = 20;
+pub const MAX_SUBAGENTS: usize = 32;
 
 /// Search provider enumeration — selects which backend `web_search` uses.
 #[derive(

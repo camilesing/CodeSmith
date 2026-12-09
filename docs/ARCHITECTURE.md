@@ -413,7 +413,9 @@ its own sequential batch when it is interactive or destructive, or when it
 writes without naming a target (`exec_shell` — it can write anywhere). Two
 calls naming one file never share a batch, and neither does an unnamed reader
 with a writer: `grep_files` over a tree can be looking at the file a write is
-rewriting. A batch holds at most `MAX_PARALLEL_BATCH` (10) calls.
+rewriting. A batch holds at most `MAX_PARALLEL_BATCH` (10) calls, widened to
+the session's sub-agent cap (`engine::dispatch::parallel_batch_width`) so a
+foreground fan-out runs as many children at once as the pool admits.
 **Approval does not force a call out of a concurrent batch**: every member that
 needs approval is asked about in a sequential pre-dispatch pass, in declaration
 order, before any future spawns — one denial stops that call and leaves its

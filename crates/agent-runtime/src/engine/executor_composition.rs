@@ -215,6 +215,11 @@ pub struct TurnDeps {
     // --- turn-shape config ---------------------------------------------------
     pub mode: AppMode,
     pub max_subagents: usize,
+    /// The `subagent_fanout` feature flag: lets the executor nudge a turn
+    /// that is sweeping serially (see `plan_reminder::note_fanout_reminder`).
+    /// `false` in a child's own bundle — a child's fan-out is its depth
+    /// budget's business.
+    pub fanout_nudge: bool,
     /// Sub-agent recursion ceiling (`[runtime] max_spawn_depth`) — the
     /// loop surface's `spawn_child` enforces it loudly. `0` in a child's
     /// own bundle: script-side fan-out is one level in v1.
@@ -760,6 +765,7 @@ pub(crate) fn build_host_executor(deps: TurnDeps) -> Arc<HostAgentExecutor> {
         .with_capacity_gate(capacity_gate)
         .with_turn_mode(deps.mode)
         .with_subagent_cap(deps.max_subagents)
+        .with_fanout_nudge(deps.fanout_nudge)
         .with_plan_mode_state(deps.plan_mode_state)
         .with_request_catalog(deps.request_catalog)
         .with_progressive_disclosure(deps.progressive_disclosure)

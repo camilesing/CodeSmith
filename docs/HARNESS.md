@@ -148,7 +148,7 @@ quick tool work and background summaries.
 Every turn records a side-git snapshot outside your repo's `.git`.
 `/rewind` and `revert_turn` roll back the workspace.
 
-Sub-agents run concurrently (up to 20). `agent_open` returns immediately;
+Sub-agents run concurrently (up to 32 under the `full` preset). `agent_open` returns immediately;
 results arrive inline as completion sentinels with a summary. Full
 transcripts stay behind bounded handles through `agent_eval`.
 
@@ -178,9 +178,9 @@ concurrent task queue:
 - **Non-blocking launch.** `agent_open` returns immediately. The child gets
   its own fresh context and tool registry and runs independently. The
   parent keeps working.
-- **Background execution.** Sub-agents execute concurrently (default cap:
-  10, configurable to 20). The engine manages the pool — no polling loop
-  needed.
+- **Background execution.** Sub-agents execute concurrently (32 under the
+  `full` preset, the factory default; the ceiling is 32). The engine manages
+  the pool — no polling loop needed.
 - **One turn, one fan-out.** Several spawn calls in a single assistant
   message start their children together: the dispatch batch is what makes
   the cap meaningful, so issuing them one per turn serializes the fan-out no

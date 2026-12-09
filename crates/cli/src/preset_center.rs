@@ -126,6 +126,7 @@ const FEATURE_KEYS: &[&str] = &[
     "agent_teams",
     "coordinator_mode",
     "file_freshness",
+    "subagent_fanout",
 ];
 
 pub fn catalog() -> &'static [CatalogKey] {
@@ -1451,7 +1452,7 @@ mod tests {
         );
         assert_eq!(
             effective_value(&startup, "max_subagents"),
-            Some(Json::Number(20u64.into()))
+            Some(Json::Number(32u64.into()))
         );
         // A key the tier leaves unset resolves to None (default), not panic.
         assert_eq!(effective_value(&startup, "api_key"), None);

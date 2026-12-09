@@ -110,9 +110,9 @@ agent_open {name: "repo-b", cwd: "/abs/other-repo", agent_type: "Explore", promp
 ```
 
 工作区之外且未授权的 cwd 会被拒绝，并在错误里给出需要执行的 `/trust add <path>` 命令，
-因此写错的路径不会变成对无关目录的静默读取。两次 spawn 依次经过审批；第一次答 `[a]`
-即覆盖本次运行里之后每一次 `agent_open`，第二次不再询问。每次都立即返回，
-所以两个子代理随后并发运行。
+因此写错的路径不会变成对无关目录的静默读取。两次 spawn 都不询问审批——开启子代理是
+会话管理而非工作区写入，每个子级自己的读写按父级的姿态受门控。两个调用在同一个
+并发批次里执行并立即返回，所以两个子代理一起运行。
 
 子代理自己的文件工具同样受此约束，而它够不到的路径会变成一个**问题**而不是死路：
 子代理把路径访问提示发到派发它的那个会话里，你回答一次，授权即写入父子共读的信任列表。
@@ -207,14 +207,56 @@ todo 或计划状态时，使用分叉会话。
 代理工具面，无论父代理的有效集合是什么。仅对确实需要
 无限制工具面的流程使用此选项；默认姿态是子集。
 
+## 模型与 provider 选择
+
+子代理的模型按以下顺序解析，先命中者生效：
+
+1. 其角色、类型或 `default` 对应的 `[subagents.llm.<key>]` 条目（见下节）——它同时
+   固定 provider **和**模型。
+2. `agent_open` / `agent_run` 调用的 `model` 参数。
+3. 代理定义文件里的 `model:` 行。
+4. `[subagents]` 里的按角色/类型默认值：`default_model`、`worker_model`、
+   `explorer_model`、`awaiter_model`、`review_model`、`custom_model`，或
+   `[subagents.models]` 下的自由键（角色名或类型名）。
+5. `--model auto` 下的自动路由，否则为父代理的模型。
+
+### 让子代理运行在另一个 provider 上
+
+默认每个子代理都使用父代理的 provider，因此 `model` 必须是该 provider 提供的模型。
+`[subagents.llm.<key>]` 可以把某个角色或类型固定到它自己的 LLM 上——另一家厂商，
+或同一家厂商的第二个 key：
+
+```toml
+[subagents.llm.explorer]   # 键与 [subagents.models] 相同：角色名、类型名或 default
+model = "kimi-k2.6"        # 必填
+provider = "moonshot"      # 内置 provider id；不填则继承父代理的
+# api_key = "sk-..."       # 不填：该 provider 的 [providers.<p>] api_key 或环境变量
+# base_url = "https://…"   # 不填：该 provider 的默认端点
+```
+
+- 条目优先于单次调用的 `model`、定义文件、`[subagents.models]` 和自动路由；调用
+  同时带 `model` 时会被拒绝。
+- 仅支持内置 provider。另一家 provider 的密钥必须能免交互读取——条目里的
+  `api_key`、该 provider 的 `[providers.<p>] api_key` 或其环境变量——否则配置
+  加载时会拒绝该条目。密钥绝不跨厂商借用。
+- 不能与 `[subagents] external_provider` 同时使用：进程外子代理运行在父代理的
+  provider 上，所以二者并存时加载会被拒绝。
+- 子代理的会话记录会带上它所用 client 的 base URL，因此运行在另一个 provider 上的
+  子代理可以从日志重建。
+
 ## 并发上限
 
-调度器默认将并发子代理数量限制为 10
-（可通过 `~/.codesmith/config.toml` 中的 `[subagents].max_concurrent`
-配置，硬上限为 20）。当父代理达到上限时，`agent_open` 会返回
-一个包含上限值的错误；父代理应先使用 `agent_eval` 等待一个
+管理器按预设的 `max_subagents` 限制并发子代理数量——出厂默认的 `full` 预设下为 32，
+`experiment` 也是 32；`simple` 设为 `0`，即移除子代理工具。顶层 `max_subagents` 和
+`[subagents].max_concurrent` 可覆盖它，钳制在 `1..=32`。当父代理达到上限时，
+`agent_open` 会返回一个包含上限值的错误；父代理应先使用 `agent_eval` 等待一个
 正在运行的代理完成，或使用 `agent_close` 取消一个正在运行的代理，
 然后再重试。
+
+同一条助手消息里的多个 spawn 调用共享一个并发批次，批宽等于上限——因此一次
+`agent_run` 前台扇出能同时运行的子代理数量与池允许的一样多。上限**不**约束的两点：
+前台 `agent_run` 子代理在结束后才登记，运行期间不占槽位；`/preset` 切换不会改变
+正在运行的会话的上限（管理器在启动时构建一次）。
 
 该上限只统计**正在运行**的代理——已完成 / 失败 /
 已取消的记录会保留以供检查，但不占用槽位。丢失了 `task_handle`

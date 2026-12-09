@@ -5,7 +5,7 @@
 name = "experiment"
 description = "Everything on except auto cost-saving: preview flags, context/capacity seams, strict tool mode, tool-search-on-demand."
 memory_level = "elephant"
-max_subagents = 20
+max_subagents = 32
 index_enabled = true
 lsp_enabled = true
 lsp_include_warnings = true
@@ -33,3 +33,4 @@ knowledge_on_demand = true
 agent_teams = true
 coordinator_mode = true
 file_freshness = true
+subagent_fanout = true

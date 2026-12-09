@@ -52,9 +52,9 @@ pub const DEFAULT_WORKFLOW_TIMEOUT_SECS: u64 = 600;
 /// ceiling family (1800s).
 pub const MAX_WORKFLOW_TIMEOUT_SECS: u64 = 1800;
 /// Hard upper bound on `max_agents` for one run, mirroring the CLI
-/// sub-agent ceiling (`MAX_SUBAGENTS` = 20). The provider rejects larger
+/// sub-agent ceiling (`MAX_SUBAGENTS` = 32). The provider rejects larger
 /// requests with [`WorkflowError::TooManyAgents`] before spawning a kernel.
-pub const MAX_WORKFLOW_AGENTS: u32 = 20;
+pub const MAX_WORKFLOW_AGENTS: u32 = 32;
 
 /// One workflow run request. Built by the provider (the `workflow` tool)
 /// from model input + config; `timeout` is the effective wall-clock bound

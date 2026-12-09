@@ -53,6 +53,10 @@ pub struct ChildSessionDescriptor {
     pub mode: ChildSessionMode,
     /// The routed model the child's requests name.
     pub model: String,
+    /// The base URL of the client the child's requests go through — the
+    /// provider envelope, the same slot a parent turn's record carries. `None`
+    /// when the client exposes none (mocks).
+    pub base_url: Option<String>,
     /// The child's workspace (the parent's).
     pub workspace: PathBuf,
     /// The opening assignment text shown as the child's first user message

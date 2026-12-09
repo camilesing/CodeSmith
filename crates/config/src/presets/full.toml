@@ -3,7 +3,7 @@
 # experimental/controversial switches. It was named `middle` until the same
 # day's rename; that name still resolves here (`FORMER_TIER_NAMES` in
 # presets.rs). The dials are `all`'s:
-# 20 sub-agents, LSP warnings, the sandbox runtime, cross-session memory at
+# 32 sub-agents, LSP warnings, the sandbox runtime, cross-session memory at
 # notebook level (explicit saves, no Knowledge On Demand — that arrives with
 # experiment's elephant level), the lazy code index, workspace snapshots,
 # sub-agents, web search, MCP, tool search on demand (the request carries
@@ -25,9 +25,9 @@
 # former name `middle` is resolved, never rewritten in the user's config.
 # Keep `description` below in sync with this posture.
 name = "full"
-description = "Factory default, everything stable on: 20 sub-agents, LSP warnings, sandbox runtime, tool-search-on-demand; auto cost-saving, strict tool mode, and preview flags off."
+description = "Factory default, everything stable on: 32 sub-agents, LSP warnings, sandbox runtime, tool-search-on-demand; auto cost-saving, strict tool mode, and preview flags off."
 memory_level = "notebook"
-max_subagents = 20
+max_subagents = 32
 index_enabled = true
 lsp_enabled = true
 lsp_include_warnings = true
@@ -58,3 +58,4 @@ knowledge_on_demand = false
 agent_teams = false
 coordinator_mode = false
 file_freshness = true
+subagent_fanout = true

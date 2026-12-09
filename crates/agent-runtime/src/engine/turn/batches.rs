@@ -56,7 +56,7 @@ use super::approval::input_requires_approval;
 use super::stream::{EarlyToolTask, early_start_safe};
 use super::truncation::stop_reason_indicates_output_truncation;
 use crate::engine::dispatch::{
-    ToolExecutionBatch, ToolExecutionPlan, batch_stays_parallel_safe_with,
+    ToolExecutionBatch, ToolExecutionPlan, batch_stays_parallel_safe_with, parallel_batch_width,
     plan_tool_execution_batches, should_stop_after_plan_tool,
 };
 use crate::engine::host_executor::HostAgentExecutor;
@@ -355,7 +355,9 @@ impl HostAgentExecutor {
         }
 
         // --- Phase 2: batch classification (reuses the production classifier).
-        let batches = plan_tool_execution_batches(plans);
+        // As wide as the session's sub-agent cap, so a foreground fan-out
+        // runs as many children at once as the pool admits.
+        let batches = plan_tool_execution_batches(plans, parallel_batch_width(self.subagent_cap));
 
         // --- Phase 3: per-batch dispatch. A `Parallel` batch runs its plans
         // concurrently via `FuturesUnordered` (each future is `'static` — it

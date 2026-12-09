@@ -85,6 +85,11 @@ pub struct PromptSessionContext<'a> {
     /// "caveman" style — short sentences, no filler — while keeping code,
     /// commands, and error messages byte-exact.
     pub is_simple: bool,
+    /// When true, the `## Sub-Agent Fan-Out` section is part of the system
+    /// prompt — the `subagent_fanout` feature flag (off in `simple`, on from
+    /// `full` up). A plain bool because this crate cannot depend on the
+    /// feature registry (`agent-runtime` depends on this crate).
+    pub subagent_fanout: bool,
     /// Pre-rendered `## Skills` block. The caller resolves this from the
     /// workspace/skills directories via `crate::skills::render_available_skills_context*`
     /// so the prompt builder stays free of skills-discovery dependencies
@@ -147,6 +152,7 @@ impl Default for PromptSessionContext<'_> {
             model_id: "codesmith",
             show_thinking: true,
             is_simple: false,
+            subagent_fanout: false,
             skills_block: None,
             personality: Personality::Calm,
         }
@@ -460,6 +466,14 @@ pub const BASE_PROMPT: &str = include_str!("assets/base.md");
 /// is true (the `is_simple` user setting). Presentation-only: compressed
 /// sentences, byte-exact technical content.
 pub const SIMPLE_CONVERSATION_STYLE: &str = include_str!("assets/styles/simple.md");
+
+/// The task-splitting advocacy the `subagent_fanout` flag adds to the system
+/// prompt (`PromptSessionContext::subagent_fanout`). It states the positive
+/// default — split, then open every child in one message — and leaves the
+/// "when not to" boundaries to `base.md`'s Sub-Agent Strategy, which every
+/// preset carries. The session's numeric cap is deliberately not in here: it
+/// is configuration, so the runtime note that nudges a serial sweep states it.
+pub const SUBAGENT_FANOUT_PROMPT: &str = include_str!("assets/subagent_fanout.md");
 
 // ── Embedder prompt overrides ──
 // Let an embedder replace these compile-time prompt constants at startup,
@@ -1301,6 +1315,23 @@ pub fn default_prompt_bundle_for_mode_with_context_skills_session_and_approval(
             "context_management",
             "Context management",
             context_management_prompt(),
+            PromptSectionStability::Static,
+            PromptSectionSource::Builtin,
+        );
+    }
+
+    // Cache effect: a `Static` section, so it sits in the frozen prefix and
+    // a wording change is a one-time cache miss. The flag is read once at
+    // engine construction and never changes mid-session, which is what makes
+    // the section safe to pin. A turn-specific nudge (the session's real cap,
+    // "you are sweeping serially") rides the append-only history instead —
+    // never this prefix.
+    if session_context.subagent_fanout {
+        append_section(
+            &mut bundle,
+            "subagent_fanout",
+            "Sub-agent fan-out",
+            SUBAGENT_FANOUT_PROMPT,
             PromptSectionStability::Static,
             PromptSectionSource::Builtin,
         );

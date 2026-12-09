@@ -75,6 +75,7 @@ mod tests {
                 model_id: "codesmith",
                 show_thinking: true,
                 is_simple: false,
+                subagent_fanout: false,
                 personality: Personality::Calm,
                 skills_block:
                     codesmith_agent_runtime::skills::render_available_skills_context_for_workspace(
@@ -503,6 +504,7 @@ mod tests {
                 model_id: "codesmith",
                 show_thinking: true,
                 is_simple: false,
+                subagent_fanout: false,
                 personality: Personality::Calm,
                 skills_block: None,
             },
@@ -578,6 +580,7 @@ mod tests {
                 model_id: "codesmith",
                 show_thinking: true,
                 is_simple: false,
+                subagent_fanout: false,
                 personality: Personality::Calm,
                 skills_block: None,
             },
@@ -627,6 +630,7 @@ mod tests {
                     model_id: "codesmith",
                     show_thinking: true,
                     is_simple,
+                    subagent_fanout: false,
                     personality: Personality::Calm,
                     skills_block: None,
                 },
@@ -643,6 +647,40 @@ mod tests {
         assert!(
             !build(false).contains("## Conversation Style: Simple"),
             "default prompt must not include the conversation-style section"
+        );
+    }
+
+    /// Structural, not prose (the header rule above): the section is present
+    /// exactly when its flag is on — `simple` ships without it, `full` and up
+    /// with it.
+    #[test]
+    fn subagent_fanout_section_is_conditional_on_its_flag() {
+        let tmp = tempdir().expect("tempdir");
+        let build = |subagent_fanout| {
+            match system_prompt_for_mode_with_context_skills_session_and_approval(
+                AppMode::Agent,
+                tmp.path(),
+                None,
+                None,
+                None,
+                PromptSessionContext {
+                    subagent_fanout,
+                    ..PromptSessionContext::default()
+                },
+                ApprovalMode::Suggest,
+            ) {
+                SystemPrompt::Text(text) => text,
+                SystemPrompt::Blocks(_) => panic!("expected text system prompt"),
+            }
+        };
+
+        assert!(
+            build(true).contains("## Sub-Agent Fan-Out"),
+            "the flag must add the fan-out section"
+        );
+        assert!(
+            !build(false).contains("## Sub-Agent Fan-Out"),
+            "without the flag the prompt carries no fan-out section"
         );
     }
 
@@ -665,6 +703,7 @@ mod tests {
                 model_id: "codesmith",
                 show_thinking: false,
                 is_simple: false,
+                subagent_fanout: false,
                 personality: Personality::Calm,
                 skills_block: None,
             },
@@ -723,6 +762,7 @@ mod tests {
                 model_id: "codesmith",
                 show_thinking: true,
                 is_simple: false,
+                subagent_fanout: false,
                 personality: Personality::Calm,
                 skills_block: None,
             },
@@ -832,6 +872,7 @@ mod tests {
                 model_id: "codesmith",
                 show_thinking: true,
                 is_simple: false,
+                subagent_fanout: false,
                 personality: Personality::Calm,
                 skills_block: None,
             },
@@ -873,6 +914,7 @@ mod tests {
                 model_id: "codesmith",
                 show_thinking: true,
                 is_simple: false,
+                subagent_fanout: false,
                 personality: Personality::Calm,
                 skills_block: None,
             },
@@ -906,6 +948,7 @@ mod tests {
                 model_id: "codesmith",
                 show_thinking: true,
                 is_simple: false,
+                subagent_fanout: false,
                 personality: Personality::Calm,
                 skills_block: None,
             },
@@ -968,6 +1011,7 @@ mod tests {
                 model_id: "codesmith",
                 show_thinking: true,
                 is_simple: false,
+                subagent_fanout: false,
                 personality: Personality::Calm,
                 skills_block: None,
             },
@@ -1001,6 +1045,7 @@ mod tests {
                 model_id: "codesmith",
                 show_thinking: true,
                 is_simple: false,
+                subagent_fanout: false,
                 personality: Personality::Calm,
                 skills_block: None,
             },
@@ -1253,6 +1298,7 @@ mod tests {
                 model_id: "codesmith",
                 show_thinking: true,
                 is_simple: false,
+                subagent_fanout: false,
                 personality: Personality::Calm,
                 skills_block: None,
             },
@@ -1292,6 +1338,7 @@ mod tests {
                 model_id: "codesmith",
                 show_thinking: true,
                 is_simple: false,
+                subagent_fanout: false,
                 personality: Personality::Calm,
                 skills_block: None,
             },

@@ -33,8 +33,8 @@ codesmith preset show         # 档位矩阵 + 你的生效预设
 | 档位 | 思考 | 工具 | 记忆 | 子代理 | 资源开关 |
 |---|---|---|---|---|---|
 | `simple` | medium | 仅核心文件 + shell（`tools.include`），全部常驻 | goldfish（无） | 关闭 | 索引/LSP/快照/记忆/审计全关 |
-| `full`（默认） | 继承 | 全量 − 声明延迟长尾（`tool_search`） | notebook（记忆开、KOD 关） | 20 | 稳定功能全开（索引、LSP 含警告、快照、沙箱运行时、强脑自动路由）；预览旗标仍关闭 |
-| `experiment` | 继承 | 全量 − 声明延迟长尾（`tool_search`） | elephant + Knowledge On Demand | 20 | 全部开启（视觉、agent teams、coordinator、上下文管理器、容量控制器、strict tool mode） |
+| `full`（默认） | 继承 | 全量 − 声明延迟长尾（`tool_search`） | notebook（记忆开、KOD 关） | 32 | 稳定功能全开（索引、LSP 含警告、快照、沙箱运行时、强脑自动路由）；预览旗标仍关闭 |
+| `experiment` | 继承 | 全量 − 声明延迟长尾（`tool_search`） | elephant + Knowledge On Demand | 32 | 全部开启（视觉、agent teams、coordinator、上下文管理器、容量控制器、strict tool mode） |
 
 Plan 是应用模式而非预设：用 `/plan` 或 `/mode plan` 进入（见[应用模式](#应用模式)），`/preset plan` 不是可选项。
 
@@ -72,6 +72,7 @@ Plan 是应用模式而非预设：用 `/plan` 或 `/mode plan` 进入（见[应
 | `[sandbox].enabled` | 关 | 开 | 开 |
 | `strict_tool_mode` | 关 | 关 | 开 |
 | 特性：`subagents` / `web_search` / `mcp` | 关 | 开 | 开 |
+| 特性：`subagent_fanout`（任务拆分提示词与提醒） | 关 | 开 | 开 |
 | 特性：`vision_model` / `knowledge_on_demand` / `agent_teams` / `coordinator_mode` | 关 | 关 | 开 |
 
 任何档位都不会治理：安全键（`yolo`、`approval_policy`、`sandbox_mode`）、
@@ -131,10 +132,11 @@ web_search = false
 只保留你显式保存的内容（`# note`、`/remember`），`elephant` 开启带预算与
 衰减的 Knowledge On Demand。
 
-**热切换 vs 需重启。** 应用模式、思考、审批、工具白/黑名单、子代理上限和模型
+**热切换 vs 需重启。** 应用模式、思考、审批、工具白/黑名单和模型
 下一轮即生效。资源开关（索引、LSP、快照、沙箱运行时、context/capacity 接缝）、
 工具目录拨盘（`tools_progressive_disclosure`）、Provider、
-feature 开关和记忆注入在引擎启动时读取——切换到包含这些字段的预设时，会明确
+feature 开关、子代理上限（池在启动时构建一次）和记忆注入在引擎启动时读取——
+切换到包含这些字段的预设时，会明确
 提示哪些将在重启后生效。
 
 **活动预设的优先级：** `--preset name`（CLI；弃用的 `--mode` 写法仍有效）>
@@ -299,7 +301,7 @@ MCP 工具以 `mcp__<server>__<tool>` 的形式暴露（双下划线；旧的单
 - `--yolo`：以 YOLO 模式启动
 - `-r, --resume <ID|PREFIX|latest>`：恢复一个已保存的会话
 - `-c, --continue`：恢复该工作区最近的会话
-- `--max-subagents <N>`：限制为 `1..=20`
+- `--max-subagents <N>`：限制为 `1..=32`
 - `--profile <NAME>`：选择配置 profile
 - `--preset <NAME>`：选择配置预设（simple | full | experiment | 自定义名；`all` 选中的开关与 `full` 相同，`middle` 是它的旧名）；见上文[配置预设](#配置预设preset-name)一节。改名前的 `--mode` 写法仍有效。
 - `--config <PATH>`：配置文件路径

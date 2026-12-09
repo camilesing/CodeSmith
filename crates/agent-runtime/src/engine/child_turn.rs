@@ -347,6 +347,7 @@ pub async fn run_child_turn(spec: ChildTurnSpec) -> ChildTurnOutcome {
         context: None,
         mode: AppMode::Agent,
         max_subagents: 0,
+        fanout_nudge: false,
         // Script-side fan-out is one level in v1: a child's own
         // `spawn_child` calls are rejected loudly against this zero (see
         // the rhai_executor module's known limitations).

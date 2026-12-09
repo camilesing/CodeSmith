@@ -58,6 +58,10 @@ pub enum Feature {
     /// reject files that were never read in this session or that changed
     /// on disk since their last read.
     FileFreshness,
+    /// Advocate task-splitting fan-out to sub-agents: adds the fan-out
+    /// section to the system prompt and a runtime nudge when a turn sweeps
+    /// serially. Off in `simple`, on from `full` up.
+    SubagentFanout,
 }
 
 impl fmt::Display for Stage {
@@ -250,6 +254,12 @@ pub const FEATURES: &[FeatureSpec] = &[
         key: "file_freshness",
         stage: Stage::Beta,
         default_enabled: true,
+    },
+    FeatureSpec {
+        id: Feature::SubagentFanout,
+        key: "subagent_fanout",
+        stage: Stage::Beta,
+        default_enabled: false,
     },
 ];
 

@@ -3043,6 +3043,7 @@ fn stub_runtime() -> SubAgentRuntime {
         reasoning_effort: None,
         reasoning_effort_auto: false,
         role_models: std::collections::HashMap::new(),
+        role_llms: std::collections::HashMap::new(),
         auto_route: crate::config::AutoRouteContext::default(),
         context,
         allow_shell: true,
@@ -5628,6 +5629,173 @@ async fn a_child_request_carries_the_provider_derived_max_tokens() {
             MODEL
         ),
         "the child derives max_tokens the same way the main turn does"
+    );
+}
+
+/// An `[subagents.llm.<key>]` entry decides where a child's requests go:
+/// its client, its model, and the provider `max_tokens` derives from.
+#[test]
+fn a_role_llm_entry_points_the_child_at_its_own_client_model_and_provider() {
+    let entry = SubagentLlm {
+        client: stub_client(),
+        model: "kimi-k2.6".to_string(),
+        provider: crate::config::ApiProvider::Moonshot,
+    };
+    let entry_client = entry.client.clone();
+    let mut runtime = stub_runtime();
+    runtime.role_llms.insert("explore".to_string(), Ok(entry));
+
+    let mut child = runtime.background_runtime();
+    apply_role_llm(&mut child, None, &SubAgentType::Explore, false).expect("the entry applies");
+    assert_eq!(child.model, "kimi-k2.6");
+    assert_eq!(
+        child.api_provider,
+        Some(crate::config::ApiProvider::Moonshot)
+    );
+    assert!(
+        std::sync::Arc::ptr_eq(&child.client, &entry_client),
+        "the child sends its requests through the entry's client"
+    );
+
+    // A type with no entry is left on the parent's route.
+    let mut other = runtime.background_runtime();
+    apply_role_llm(&mut other, None, &SubAgentType::Review, false)
+        .expect("no entry is not an error");
+    assert_eq!(other.model, runtime.model);
+    assert_eq!(other.api_provider, None);
+}
+
+/// The lookup follows the model map's order — role, then type, then
+/// `default` — and the map reaches grandchildren.
+#[test]
+fn role_llm_lookup_prefers_the_role_then_the_type_then_default() {
+    let llm = |model: &str| -> Result<SubagentLlm, String> {
+        Ok(SubagentLlm {
+            client: stub_client(),
+            model: model.to_string(),
+            provider: crate::config::ApiProvider::Moonshot,
+        })
+    };
+    let mut runtime = stub_runtime();
+    runtime
+        .role_llms
+        .insert("default".to_string(), llm("from-default"));
+    runtime
+        .role_llms
+        .insert("explore".to_string(), llm("from-type"));
+    runtime
+        .role_llms
+        .insert("explorer".to_string(), llm("from-role"));
+
+    let mut child = runtime.background_runtime();
+    apply_role_llm(&mut child, Some("explorer"), &SubAgentType::Explore, false)
+        .expect("role key applies");
+    assert_eq!(child.model, "from-role");
+    apply_role_llm(&mut child, None, &SubAgentType::Explore, false).expect("type key applies");
+    assert_eq!(child.model, "from-type");
+    apply_role_llm(&mut child, None, &SubAgentType::Verifier, false).expect("default key applies");
+    assert_eq!(child.model, "from-default");
+
+    assert_eq!(
+        child.child_runtime().role_llms.len(),
+        3,
+        "a grandchild's runtime carries the same map"
+    );
+}
+
+/// The entry fixes the model: a per-call `model` is refused, never dropped;
+/// an entry that could not be built refuses with its reason.
+#[test]
+fn role_llm_entry_refuses_a_per_call_model_and_a_broken_entry() {
+    let mut runtime = stub_runtime();
+    runtime.role_llms.insert(
+        "explore".to_string(),
+        Ok(SubagentLlm {
+            client: stub_client(),
+            model: "kimi-k2.6".to_string(),
+            provider: crate::config::ApiProvider::Moonshot,
+        }),
+    );
+    runtime.role_llms.insert(
+        "review".to_string(),
+        Err("provider 'x' client: boom".to_string()),
+    );
+
+    let mut child = runtime.background_runtime();
+    let err = apply_role_llm(&mut child, None, &SubAgentType::Explore, true)
+        .expect_err("a per-call model is refused");
+    assert!(
+        err.to_string().contains("omit `model`"),
+        "the refusal says what to do: {err}"
+    );
+    assert_eq!(
+        child.model, runtime.model,
+        "a refused call leaves the child on its route"
+    );
+
+    let err = apply_role_llm(&mut child, None, &SubAgentType::Review, false)
+        .expect_err("a broken entry refuses");
+    let err = err.to_string();
+    assert!(
+        err.contains("[subagents.llm.review]") && err.contains("boom"),
+        "the refusal names the entry and its reason: {err}"
+    );
+}
+
+/// End to end through `run_subagent`: once the entry is applied, the child's
+/// one model request leaves through the entry's client, naming its model and
+/// the `max_tokens` of the provider that answers.
+#[tokio::test]
+async fn a_child_request_leaves_through_its_role_llm_client() {
+    use codesmith_agent_runtime::test_support::mock_llm::{MockLlmClient, canned};
+
+    let workspace = tempdir().expect("workspace");
+    let mock = std::sync::Arc::new(
+        MockLlmClient::new(vec![canned::simple_text_turn("done")]).with_provider("moonshot"),
+    );
+    let mut runtime = stub_runtime().background_runtime();
+    runtime.context = ToolContext::new(workspace.path().to_path_buf());
+    runtime.context.auto_approve = true;
+    runtime.role_llms.insert(
+        "general".to_string(),
+        Ok(SubagentLlm {
+            client: mock.clone(),
+            model: "kimi-k2.6".to_string(),
+            provider: crate::config::ApiProvider::Moonshot,
+        }),
+    );
+    apply_role_llm(&mut runtime, None, &SubAgentType::General, false).expect("the entry applies");
+
+    let (_input_tx, input_rx) = mpsc::channel(CHILD_INPUT_CAPACITY);
+    let result = run_subagent(
+        &runtime,
+        "agent_role_llm_probe".to_string(),
+        SubAgentType::General,
+        codesmith_agent_runtime::child_journal::ChildSessionMode::OneShot,
+        "say done".to_string(),
+        make_assignment(),
+        None,
+        false,
+        None,
+        std::time::Instant::now(),
+        DEFAULT_MAX_STEPS,
+        input_rx,
+    )
+    .await
+    .expect("child run");
+    assert_eq!(result.status, SubAgentStatus::Completed);
+
+    let request = mock
+        .last_request()
+        .expect("the child's request reached the entry's client");
+    assert_eq!(request.model, "kimi-k2.6");
+    assert_eq!(
+        request.max_tokens,
+        codesmith_agent_runtime::engine::effective_max_output_tokens_for_provider(
+            crate::config::ApiProvider::Moonshot,
+            "kimi-k2.6"
+        ),
+        "max_tokens derives from the provider that answers, not the parent's"
     );
 }
 

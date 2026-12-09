@@ -232,16 +232,30 @@ pub fn parse_parallel_tool_calls(
 
 // === Dispatch policy ==================================================
 
-/// How many calls may share one concurrent batch.
+/// How many calls may share one concurrent batch when the session's
+/// sub-agent cap is at or below this.
 ///
-/// The same order of magnitude as the sub-agent cap (`[subagents].
-/// max_concurrent`, default 10): a model that emits forty `grep_files` calls
-/// in one turn gets four groups of ten rather than forty concurrent
-/// processes. The cap only delays the tail — groups stay in declaration order
-/// — and it is deliberately not a config knob: fan-out width is a resource
+/// A floor, not a ceiling — the width a turn actually uses is
+/// [`parallel_batch_width`], the larger of this and the session's sub-agent
+/// cap. The width only delays the tail — groups stay in declaration order —
+/// and it is deliberately not a config knob: fan-out width is a resource
 /// question the runtime can answer, and `[subagents].max_concurrent` is
 /// already the dial that matters for the expensive case.
 pub const MAX_PARALLEL_BATCH: usize = 10;
+
+/// The width of a concurrent batch for a session whose sub-agent cap is
+/// `subagent_cap` (`TurnDeps::max_subagents`; `None` or `0` when the turn
+/// carries no sub-agents): [`MAX_PARALLEL_BATCH`], widened to the cap.
+///
+/// Batches run one after another, so the width is also the ceiling on how
+/// many *foreground* children (`agent_run`) one message runs at once —
+/// background opens only wait for the group ahead of them. Without the
+/// widening a foreground fan-out stalls at ten however many children the pool
+/// admits.
+#[must_use]
+pub fn parallel_batch_width(subagent_cap: Option<usize>) -> usize {
+    MAX_PARALLEL_BATCH.max(subagent_cap.unwrap_or(0))
+}
 
 /// Whether `plan` could run concurrently *at all*, before looking at what else
 /// is in the batch. Group-level conflicts (two calls naming one file) are
@@ -320,6 +334,10 @@ pub fn batch_stays_parallel_safe_with(
 #[derive(Default)]
 struct ParallelGroup {
     plans: Vec<ToolExecutionPlan>,
+    /// How many members this group may hold (see [`parallel_batch_width`]).
+    /// Zero only in the `Default` placeholder, which is always replaced by
+    /// [`plan_tool_execution_batches`].
+    width: usize,
     /// Every path the members name.
     paths: HashSet<PathBuf>,
     /// A member with no path information — `grep_files` over a tree, a
@@ -332,7 +350,7 @@ struct ParallelGroup {
 
 impl ParallelGroup {
     fn accepts(&self, plan: &ToolExecutionPlan) -> bool {
-        if !tool_plan_is_parallel_safe(plan) || self.plans.len() >= MAX_PARALLEL_BATCH {
+        if !tool_plan_is_parallel_safe(plan) || self.plans.len() >= self.width {
             return false;
         }
         // Never pair a writer with a reader whose reach we cannot bound, in
@@ -379,9 +397,18 @@ impl ParallelGroup {
 /// ordering. Calls that are not eligible at all (interactive, destructive, an
 /// unnamed writer) become one-call `Serial` batches: a barrier, exactly as
 /// before.
-pub fn plan_tool_execution_batches(plans: Vec<ToolExecutionPlan>) -> Vec<ToolExecutionBatch> {
+///
+/// `batch_width` is how many eligible calls one `Parallel` batch holds —
+/// the turn passes [`parallel_batch_width`] of its sub-agent cap.
+pub fn plan_tool_execution_batches(
+    plans: Vec<ToolExecutionPlan>,
+    batch_width: usize,
+) -> Vec<ToolExecutionBatch> {
     let mut batches = Vec::new();
-    let mut group = ParallelGroup::default();
+    let mut group = ParallelGroup {
+        width: batch_width.max(1),
+        ..ParallelGroup::default()
+    };
 
     for plan in plans {
         if group.accepts(&plan) {

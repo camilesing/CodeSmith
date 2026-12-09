@@ -60,6 +60,9 @@ pub(crate) enum RuntimeEventKind {
     /// The capacity guardrail re-ran a read-only tool to verify its result;
     /// the payload carries the verdict.
     CapacityReplay,
+    /// A sub-agent fan-out nudge is due: the turn is sweeping serially while
+    /// `agent_open` is available (the `subagent_fanout` flag).
+    SubagentFanout,
 }
 
 impl RuntimeEventKind {
@@ -75,6 +78,7 @@ impl RuntimeEventKind {
             Self::IdleWake => "idle_wake",
             Self::TicketBoard => "ticket_board",
             Self::CapacityReplay => "capacity_replay",
+            Self::SubagentFanout => "subagent_fanout",
         }
     }
 }
@@ -115,6 +119,7 @@ mod tests {
                 RuntimeEventKind::IdleWake => "idle_wake",
                 RuntimeEventKind::TicketBoard => "ticket_board",
                 RuntimeEventKind::CapacityReplay => "capacity_replay",
+                RuntimeEventKind::SubagentFanout => "subagent_fanout",
             }
         }
         let all = [
@@ -127,6 +132,7 @@ mod tests {
             RuntimeEventKind::IdleWake,
             RuntimeEventKind::TicketBoard,
             RuntimeEventKind::CapacityReplay,
+            RuntimeEventKind::SubagentFanout,
         ];
         for kind in all {
             let frame = runtime_event_frame(kind, " Prose.\n\nPayload");

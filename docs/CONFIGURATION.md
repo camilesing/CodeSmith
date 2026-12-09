@@ -12,7 +12,7 @@ tier that baselines most of the switches documented in this file:
 
 ```toml
 preset = "simple"      # Pi-style minimal: 9 core tools, nothing in the background
-preset = "full"        # factory default: everything stable on (20 sub-agents, LSP warnings, sandbox runtime, …)
+preset = "full"        # factory default: everything stable on (32 sub-agents, LSP warnings, sandbox runtime, …)
 preset = "experiment"  # everything on, including preview flags and invasive seams
 ```
 
@@ -115,7 +115,7 @@ Supported keys in the project overlay (top-level fields only):
 | `sandbox_mode` | tighten only — see below |
 | `notes_path` | keep notes in-repo |
 | `personality` | per-repo voice/tone overlay (`"calm"` / `"playful"`) |
-| `max_subagents` | clamp concurrency for a constrained repo (clamped to 1..=20) |
+| `max_subagents` | clamp concurrency for a constrained repo (clamped to 1..=32) |
 | `instructions` | **replaces** the user's array wholesale; `instructions = []` clears it for this repo |
 
 `approval_policy` and `sandbox_mode` may only move in the tightening
@@ -627,7 +627,7 @@ Remaining app-level variables:
   manifest path)
 - `CODESMITH_MANAGED_CONFIG_PATH`
 - `CODESMITH_REQUIREMENTS_PATH`
-- `CODESMITH_MAX_SUBAGENTS` (clamped to `1..=20`)
+- `CODESMITH_MAX_SUBAGENTS` (clamped to `1..=32`)
 - `CODESMITH_TASKS_DIR` (runtime task queue/artifact storage, default
   `~/.codesmith/tasks`; state written under `~/.codesmith/.codesmith/` by
   v0.10–v0.12 (`snapshots/`, `tasks/`, `clipboard-images/`) moves up to
@@ -1076,7 +1076,7 @@ and the capacity controller remains disabled unless configured.
   A path set here that names no file fails startup with `requirements file not found: …`
   (`managed config file not found: …` for `managed_config_path`): a configured file is
   never silently skipped. The built-in default being absent enforces nothing.
-- `max_subagents` (int, optional): defaults to `10` and is clamped to `1..=20`.
+- `max_subagents` (int, optional): defaults to `10` and is clamped to `1..=32`.
 - `stream_idle_timeout_secs` (int, optional, default `120`): streaming idle
   watchdog — the maximum silence between two consecutive stream events
   before the stream is declared silently stalled and aborted into the
@@ -1133,9 +1133,17 @@ and the capacity controller remains disabled unless configured.
   overrides, then the parent runtime model. Supported convenience keys are
   `default_model`, `worker_model`, `explorer_model`, `awaiter_model`,
   `review_model`, `custom_model`, `max_concurrent`, `api_timeout_secs`,
-  `inherit_full_registry`, and `external_provider`. The
+  `inherit_full_registry`, and `external_provider`; free-form role/type keys
+  go under `[subagents.models]`. `[subagents.llm.<key>]` (table, optional)
+  pins a role or type — or `default` — to its own LLM: `model` (required),
+  `provider` (a builtin provider id; unset inherits the parent's), and
+  optional `api_key` / `base_url`, so children can run on another vendor or a
+  second key. An entry wins over the per-call `model` (which is then refused),
+  needs a key readable without a prompt when the provider differs, and cannot
+  be combined with `external_provider` — see
+  [SUBAGENTS.md](SUBAGENTS.md#running-children-on-another-provider). The
   `[subagents] max_concurrent` value overrides top-level `max_subagents` and is
-  also clamped to `1..=20`; `[subagents] api_timeout_secs` is the idle
+  also clamped to `1..=32`; `[subagents] api_timeout_secs` is the idle
   watchdog window for a sub-agent's model streams (a stream silent this long
   is retried, then fails the child) and is clamped to `1..=1800`, with `0` or
   unset keeping the 120 second default.
@@ -1630,6 +1638,12 @@ default to off and gate preview functionality: `vision_model` (the
 (directory-based memory via `[memory].kod_enabled`), `agent_teams`, and
 `coordinator_mode`.
 
+A fifth off-by-default flag, `subagent_fanout`, makes the prompt advocate
+splitting work across sub-agents. It adds the `## Sub-Agent Fan-Out` section
+to the system prompt and, in Agent and Yolo mode, pushes a runtime note when a
+turn has made six read-only calls of its own without opening a child. The
+presets spell it out: off in `simple`, on in `full` and `experiment`.
+
 `file_freshness` (default on) makes editing tools reject files that were
 never read in the session or that changed on disk since their last read —
 the error tells the model to `read_file` first. It is a correctness guard,
@@ -1640,7 +1654,7 @@ You can also override features for a single run:
 - `codesmith --enable web_search`
 - `codesmith --disable subagents`
 
-Use `codesmith features list` to inspect known flags and their effective state.
+Use `codesmith features list` to inspect known flags and the state your own config gives them. The table is printed before the preset is folded in, so a value the selected preset fills in at session start does not show here.
 
 ## Coordinator Mode (Router/Worker)
 

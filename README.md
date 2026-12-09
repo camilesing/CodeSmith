@@ -25,7 +25,7 @@ Key traits:
 - **
 Rollback snapshots** — every turn leaves one, so edits are revert
 ible.
-- **Sub-agents** — up to 20 run
+- **Sub-agents** — up to 32 run
  concurrently for
  parallel work.
 - **Provider
@@ -75,7 +75,7 @@ REPL, and `codes <subcommand>` matches `codesmith <subcommand>`.
 
 ## What Is It?
 
-A model answers a question; an agent finishes a task. CodeSmith is the harness in between: a written Constitution ranks competing authorities (user intent outranks stale instructions, verification outranks confidence), tools are approval-gated and OS-sandboxed, every turn leaves a rollback snapshot, and up to 20 sub-agents run concurrently. How it all works: [docs/HARNESS.md](docs/HARNESS.md).
+A model answers a question; an agent finishes a task. CodeSmith is the harness in between: a written Constitution ranks competing authorities (user intent outranks stale instructions, verification outranks confidence), tools are approval-gated and OS-sandboxed, every turn leaves a rollback snapshot, and up to 32 sub-agents run concurrently. How it all works: [docs/HARNESS.md](docs/HARNESS.md).
 
 ## Quickstart
 
@@ -93,7 +93,7 @@ Don't read a hundred config keys to get the tool you want — pick a tier. `pres
 
 ```bash
 codesmith --preset simple    # Pi-style minimal: 9 tools, no index/LSP/memory
-codesmith --preset full       # everything stable on, 20 sub-agents (the factory default)
+codesmith --preset full       # everything stable on, 32 sub-agents (the factory default)
 codesmith preset show        # the tier matrix + your effective preset
 ```
 

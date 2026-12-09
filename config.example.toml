@@ -15,7 +15,7 @@
 #
 #   simple      Pi-style minimal: 9 core tools, no index/LSP/memory/snapshots,
 #               no background work
-#   full        factory default: everything stable on — 20 sub-agents, LSP
+#   full        factory default: everything stable on — 32 sub-agents, LSP
 #               warnings, sandbox runtime, notebook memory, lazy code index,
 #               workspace snapshots
 #   all         the same switches as `full`; the selection that opens the
@@ -172,11 +172,13 @@ memory_path = "~/.codesmith/memory.md"
 approval_policy = "on-request" # on-request | untrusted | never
 sandbox_mode = "workspace-write" # read-only | workspace-write | danger-full-access | external-sandbox
 
-# Root-level sub-agent cap: optional (1-20). The commented [subagents] table
+# Root-level sub-agent cap: optional (1-32). The commented [subagents] table
 # further down (max_concurrent) overrides it. Root-scope keys must stay above
 # the [memory] table header — anything below it parses as memory.* and is
-# silently dropped (MemoryConfig has no deny_unknown_fields).
-max_subagents = 10
+# silently dropped (MemoryConfig has no deny_unknown_fields). Leave it unset to
+# take the preset's cap (32 under `full`); an explicit value here wins over the
+# preset.
+# max_subagents = 32
 
 # ─────────────────────────────────────────────────────────────────────────────────
 # User memory (#489) — default ON. When enabled, CodeSmith reads memory_path on
@@ -308,6 +310,12 @@ max_subagents = 10
 # [subagents.models]               # free-form role/type keys
 # worker = "deepseek-v4-pro"
 # explore = "deepseek-v4-flash"
+# [subagents.llm.explorer]         # a child on its OWN provider (builtin ids
+# model = "kimi-k2.6"              # only): required model, provider, and
+# provider = "moonshot"            # optional api_key / base_url. Keys match
+# # api_key = "sk-..."             # [subagents.models]; unset api_key uses
+#                                  # that provider's [providers.<p>] api_key
+#                                  # or env var. Wins over a per-call `model`.
 # [subagents.executors]            # per-agent-type turn_executor overrides;
 # explore = "rhai"                 # types without an entry run the session's
 #                                  # turn_executor (unknown ids fail at the
@@ -653,6 +661,10 @@ exec_policy = true
 #                        # reject files never read in this session or changed on disk since
 #                        # their last read. Correctness guard (not a security control);
 #                        # applies in all modes including Yolo.
+# subagent_fanout = true          # task-splitting advocacy: a fan-out section in
+#                        # the system prompt plus a runtime nudge when a turn
+#                        # reads serially. Presets spell it out: off in `simple`,
+#                        # on from `full` up.
 
 # ─────────────────────────────────────────────────────────────────────────────────
 # Vision Model Configuration (optional)

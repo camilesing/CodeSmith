@@ -28,7 +28,7 @@ workspace /Users/camile/Work/Rust/CodeSmith · /help lists commands (Tab complet
 - **回滚快照** —— 每一轮对话都留
 有快照，编辑可回退
 - **子代理** —— 最多
- 20 个并发运行，支持并行工作
+ 32 个并发运行，支持并行工作
 - **提供商中立** —— `rig-core` 只是自己
  `LlmClient`/`Tool` trait
 背后可替换的一种实现，不绑定单一厂商
@@ -76,7 +76,7 @@ cargo install --path crates/cli --locked   # 提供 `codesmith`（以及 `codes`
 
 ## 这是什么？
 
-模型回答问题；智能体完成任务。CodeSmith 是两者之间的运行框架：一部宪法为每轮排出清晰的权威链（用户意图优先于陈旧指令，验证优先于自信），工具经审批门控并受操作系统级沙箱约束，每轮留下可回滚快照，最多 20 个子智能体并发运行。
+模型回答问题；智能体完成任务。CodeSmith 是两者之间的运行框架：一部宪法为每轮排出清晰的权威链（用户意图优先于陈旧指令，验证优先于自信），工具经审批门控并受操作系统级沙箱约束，每轮留下可回滚快照，最多 32 个子智能体并发运行。
 
 完整原理：[docs/HARNESS_cn.md](docs/HARNESS_cn.md)。
 
@@ -96,7 +96,7 @@ codesmith                                # 交互式 REPL
 
 ```bash
 codesmith --preset simple    # Pi 式极简：9 个工具，无索引/LSP/记忆
-codesmith --preset full       # 稳定特性全开，20 个子代理（出厂默认）
+codesmith --preset full       # 稳定特性全开，32 个子代理（出厂默认）
 codesmith preset show        # 档位矩阵 + 你当前生效的预设
 ```
 

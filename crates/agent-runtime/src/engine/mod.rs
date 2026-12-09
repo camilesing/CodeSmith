@@ -1952,6 +1952,10 @@ impl Engine {
             }),
             mode,
             max_subagents: self.config.max_subagents,
+            fanout_nudge: self
+                .config
+                .features
+                .enabled(crate::features::Feature::SubagentFanout),
             max_spawn_depth: self.config.max_spawn_depth,
             plan_mode_state: Some(self.config.plan_mode_state.clone()),
             progressive_disclosure: tool_catalog_for_event.as_deref().is_some_and(|catalog| {
@@ -3884,6 +3888,10 @@ impl Engine {
             model: self.config.model.clone(),
             show_thinking: self.config.show_thinking,
             is_simple: self.config.is_simple,
+            subagent_fanout: self
+                .config
+                .features
+                .enabled(crate::features::Feature::SubagentFanout),
             personality: self.config.personality,
         }
     }
@@ -4301,6 +4309,8 @@ struct PromptBuildInputs {
     model: String,
     show_thinking: bool,
     is_simple: bool,
+    /// The `subagent_fanout` feature flag — gates the static fan-out section.
+    subagent_fanout: bool,
     personality: prompts::Personality,
 }
 
@@ -4334,6 +4344,7 @@ fn build_base_prompt(
         model,
         show_thinking,
         is_simple,
+        subagent_fanout,
         personality,
     } = build;
     let runtime_context = prompts::PromptSessionContext {
@@ -4346,6 +4357,7 @@ fn build_base_prompt(
         model_id: &model,
         show_thinking,
         is_simple,
+        subagent_fanout,
         personality,
         skills_block,
     }
@@ -4514,7 +4526,7 @@ pub use self::approval::{ApprovalDecision, ApprovalRouter, ApprovalWaitError, Us
 pub use self::dispatch::should_parallelize_tool_batch;
 pub use self::dispatch::{
     MAX_PARALLEL_BATCH, ToolExecOutcome, ToolExecutionBatch, ToolExecutionPlan,
-    caller_allowed_for_tool, format_tool_error, plan_tool_execution_batches,
+    caller_allowed_for_tool, format_tool_error, parallel_batch_width, plan_tool_execution_batches,
     should_force_update_plan_first, should_stop_after_plan_tool,
 };
 use self::dispatch::{

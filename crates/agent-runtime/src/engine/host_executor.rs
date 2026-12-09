@@ -1224,6 +1224,13 @@ pub struct HostAgentExecutor {
     /// reminder renders Phase 1 without the fan-out mandate.
     pub(crate) subagent_cap: Option<usize>,
 
+    /// The `subagent_fanout` feature flag: with it on, a turn that has made
+    /// `FANOUT_SWEEP_THRESHOLD` read-only calls of its own since the user's
+    /// last message — with no spawn — is nudged once to split the work (see
+    /// `plan_reminder::note_fanout_reminder`). `false` by default (embeds,
+    /// tests, children): no nudge.
+    pub(crate) fanout_nudge: bool,
+
     /// The host-built request catalog (`TurnDispatchPlan::tools`), when the
     /// host wired one in: the tool definitions the model receives for this
     /// turn, with the user/preset selection (`apply_tool_selection`) already
@@ -1715,6 +1722,7 @@ impl HostAgentExecutor {
             turn_mode: AppMode::Agent,
             plan_mode_state: None,
             subagent_cap: None,
+            fanout_nudge: false,
             request_catalog: None,
             progressive_disclosure: false,
             deliverables: None,
@@ -2003,6 +2011,15 @@ impl HostAgentExecutor {
     #[must_use]
     pub fn with_subagent_cap(mut self, cap: usize) -> Self {
         self.subagent_cap = Some(cap);
+        self
+    }
+
+    /// Turn on the sub-agent fan-out nudge (the `subagent_fanout` feature
+    /// flag). The production wire-in passes the flag with the cap; embeds and
+    /// tests skip it — the default is off. Consumes and returns `self`.
+    #[must_use]
+    pub fn with_fanout_nudge(mut self, enabled: bool) -> Self {
+        self.fanout_nudge = enabled;
         self
     }
 
@@ -4020,6 +4037,21 @@ impl HostAgentExecutor {
                 plan_active,
                 plan_subagent_cap,
             );
+            // The fan-out nudge rides the same seam on the same terms — a
+            // serial read-only sweep in a turn that could fan out is steered
+            // once, on the append-only transcript. It needs the cap's own
+            // filter (`agent_open` actually in the request surface): a note
+            // that named a tool the model cannot call would be a lie.
+            if self.fanout_nudge
+                && let Some(cap) = plan_subagent_cap
+            {
+                crate::engine::plan_reminder::note_fanout_reminder(
+                    history,
+                    self.turn_mode,
+                    plan_active,
+                    cap,
+                );
+            }
             // Coordinator mode's Router board (open-ticket digest): one shot
             // at the turn's first request, so a follow-up about an open
             // ticket routes to its worker instead of a duplicate spawn.

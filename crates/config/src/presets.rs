@@ -808,16 +808,35 @@ mod tests {
         }
         // Notebook (not elephant): KOD arrives only with experiment.
         assert_eq!(full.memory_level.as_deref(), Some("notebook"));
-        assert_eq!(full.max_subagents, Some(20));
+        assert_eq!(full.max_subagents, Some(32));
         assert_eq!(full.capacity_enabled, Some(false));
 
         let experiment = &catalog.get("experiment").unwrap().definition;
+        assert_eq!(experiment.max_subagents, Some(32));
         assert_eq!(experiment.capacity_enabled, Some(true));
         assert_eq!(experiment.strict_tool_mode, Some(true));
         assert_eq!(experiment.sandbox_enabled, Some(true));
         assert_eq!(
             experiment.features.as_ref().unwrap().get("vision_model"),
             Some(&true)
+        );
+        // The cap never shrinks as the tiers climb. It is a bare number per
+        // file with no matrix row of its own, so a raise applied to one tier
+        // and not the next would otherwise go unnoticed.
+        let caps: Vec<usize> = TIER_NAMES
+            .iter()
+            .map(|id| {
+                catalog
+                    .get(id)
+                    .unwrap()
+                    .definition
+                    .max_subagents
+                    .unwrap_or(0)
+            })
+            .collect();
+        assert!(
+            caps.windows(2).all(|pair| pair[0] <= pair[1]),
+            "sub-agent cap regresses across tiers: {caps:?}"
         );
 
         // Every tier but `simple` ships the on-demand tool catalog.

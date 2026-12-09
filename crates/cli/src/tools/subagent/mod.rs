@@ -554,6 +554,16 @@ pub struct SubAgentForkContext {
     pub structured_state_block: Option<String>,
 }
 
+/// A resolved `[subagents.llm.<key>]` entry: the client a child of that key
+/// sends its requests through, the model they name, and the provider that
+/// answers — the last so `max_tokens` derives from that provider's table.
+#[derive(Clone)]
+pub struct SubagentLlm {
+    pub client: LlmClientHandle,
+    pub model: String,
+    pub provider: crate::config::ApiProvider,
+}
+
 /// Runtime configuration for spawning sub-agents.
 ///
 /// Carries everything a child needs to (a) build its own tool registry —
@@ -575,6 +585,12 @@ pub struct SubAgentRuntime {
     pub reasoning_effort: Option<String>,
     pub reasoning_effort_auto: bool,
     pub role_models: HashMap<String, String>,
+    /// Resolved `[subagents.llm.<key>]` entries (see [`SubagentLlm`]): the
+    /// client, model and provider a child of that role/type runs on. A value
+    /// is the handle to run on, or the reason it could not be built — the
+    /// spawn that needs it refuses with that text. Propagated to descendants
+    /// via the runtime clone.
+    pub role_llms: HashMap<String, Result<SubagentLlm, String>>,
     /// Distilled auto-routing context (resolved tier pair, router-model
     /// override, cost-saving switch) from the parent's `Config`. Lets
     /// children translate tier answers into concrete model IDs without
@@ -756,6 +772,7 @@ impl SubAgentRuntime {
             reasoning_effort: None,
             reasoning_effort_auto: false,
             role_models: HashMap::new(),
+            role_llms: HashMap::new(),
             auto_route: crate::config::AutoRouteContext::default(),
             context,
             allow_shell,
@@ -981,6 +998,17 @@ impl SubAgentRuntime {
         self
     }
 
+    /// Attach the resolved `[subagents.llm.<key>]` entries (see
+    /// [`SubagentLlm`]) — built once by the engine host.
+    #[must_use]
+    pub fn with_role_llms(
+        mut self,
+        role_llms: HashMap<String, Result<SubagentLlm, String>>,
+    ) -> Self {
+        self.role_llms = role_llms;
+        self
+    }
+
     /// Attach the distilled auto-routing context (tier pair + router
     /// override + cost-saving switch) from the parent's `Config`.
     #[must_use]
@@ -1074,6 +1102,7 @@ impl SubAgentRuntime {
             reasoning_effort: self.reasoning_effort.clone(),
             reasoning_effort_auto: self.reasoning_effort_auto,
             role_models: self.role_models.clone(),
+            role_llms: self.role_llms.clone(),
             auto_route: self.auto_route.clone(),
             context: child_context,
             allow_shell: self.allow_shell,
@@ -2455,6 +2484,14 @@ impl ToolSpec for AgentOpenTool {
         true
     }
 
+    /// `ExecutesCode` makes the trait default call this destructive, and the
+    /// classifier gives a destructive call a one-call `Serial` batch — so
+    /// without this override the declaration above never matters and every
+    /// spawn in a message queues behind the previous one.
+    fn is_destructive(&self, _input: &Value) -> bool {
+        false
+    }
+
     fn capabilities(&self) -> Vec<ToolCapability> {
         vec![
             ToolCapability::ExecutesCode,
@@ -2594,6 +2631,14 @@ impl ToolSpec for ToolAgentTool {
         true
     }
 
+    /// `ExecutesCode` makes the trait default call this destructive, and the
+    /// classifier gives a destructive call a one-call `Serial` batch — so
+    /// without this override the declaration above never matters and every
+    /// spawn in a message queues behind the previous one.
+    fn is_destructive(&self, _input: &Value) -> bool {
+        false
+    }
+
     fn capabilities(&self) -> Vec<ToolCapability> {
         vec![
             ToolCapability::ExecutesCode,
@@ -2679,7 +2724,7 @@ impl ToolSpec for AgentSpawnTool {
 
     fn description(&self) -> &'static str {
         concat!(
-            "Spawn a background sub-agent for a focused task. Returns an agent_id immediately; follow with agent_result to retrieve the final result. Default cap of 10 concurrent sub-agents (configurable via `[subagents].max_concurrent`); each is a full sub-agent loop, so cancel or wait if you hit the cap. For parallel one-shot LLM queries, just emit multiple tool calls in one turn — the dispatcher runs them in parallel.\n\n",
+            "Spawn a background sub-agent for a focused task. Returns an agent_id immediately; follow with agent_result to retrieve the final result. Concurrent spawns are bounded by the session's sub-agent cap (`[subagents].max_concurrent`); each is a full sub-agent loop, so cancel or wait if you hit the cap. For parallel one-shot LLM queries, just emit multiple tool calls in one turn — the dispatcher runs them in parallel.\n\n",
             "## Trust model: subagent results are self-reports, not verified facts\n\n",
             "`agent_result` returns the child's narrative summary of what happened. For operations with external side effects, the child's summary may be wrong. Re-verify before reporting success to the user:\n\n",
             "| Side effect | Re-verify with |\n|---|---|\n| URL claimed posted/written | `fetch_url` and check the response |\n| File claimed created | `read_file` or `list_dir` |\n| File claimed edited | `read_file` and check the change is present |\n| HTTP POST/PUT response | inspect status code and body |\n| Git operation | `git_status` / `git_diff` |\n| Test claimed passing | `run_tests` |\n| Process claimed started | `exec_shell` (e.g. `pgrep`, `lsof -i`) |\n\n",
@@ -2777,6 +2822,14 @@ impl ToolSpec for AgentSpawnTool {
     /// closing a child is session management, not a workspace write.
     fn supports_parallel(&self) -> bool {
         true
+    }
+
+    /// `ExecutesCode` makes the trait default call this destructive, and the
+    /// classifier gives a destructive call a one-call `Serial` batch — so
+    /// without this override the declaration above never matters and every
+    /// spawn in a message queues behind the previous one.
+    fn is_destructive(&self, _input: &Value) -> bool {
+        false
     }
 
     fn capabilities(&self) -> Vec<ToolCapability> {
@@ -2964,7 +3017,15 @@ impl ToolSpec for AgentSpawnTool {
         child_runtime.model = route.model.clone();
         child_runtime.reasoning_effort = route.reasoning_effort.clone();
         child_runtime.reasoning_effort_auto = false;
-        let effective_model = route.model;
+        // An `[subagents.llm.<key>]` entry wins over the route: its client,
+        // model and provider are what this child runs on.
+        apply_role_llm(
+            &mut child_runtime,
+            spawn_request.assignment.role.as_deref(),
+            &spawn_request.agent_type,
+            spawn_request.model.is_some(),
+        )?;
+        let effective_model = child_runtime.model.clone();
 
         if matches!(spawn_request.agent_type, SubAgentType::Team)
             || spawn_request.team_name.is_some()
@@ -3765,6 +3826,12 @@ impl SubagentRunTool {
         child_runtime.model = route.model.clone();
         child_runtime.reasoning_effort = route.reasoning_effort.clone();
         child_runtime.reasoning_effort_auto = false;
+        apply_role_llm(
+            &mut child_runtime,
+            request.assignment.role.as_deref(),
+            &request.agent_type,
+            request.model.is_some(),
+        )?;
 
         // Empty input channel — sync agents don't accept follow-up inputs
         let (_input_tx, input_rx) = mpsc::channel(CHILD_INPUT_CAPACITY);
@@ -4258,6 +4325,14 @@ impl ToolSpec for SubagentRunTool {
         true
     }
 
+    /// `ExecutesCode` makes the trait default call this destructive, and the
+    /// classifier gives a destructive call a one-call `Serial` batch — so
+    /// without this override the declaration above never matters and every
+    /// spawn in a message queues behind the previous one.
+    fn is_destructive(&self, _input: &Value) -> bool {
+        false
+    }
+
     fn capabilities(&self) -> Vec<ToolCapability> {
         vec![
             ToolCapability::ExecutesCode,
@@ -4730,6 +4805,14 @@ impl ToolSpec for AgentCloseTool {
     /// closing a child is session management, not a workspace write.
     fn supports_parallel(&self) -> bool {
         true
+    }
+
+    /// `ExecutesCode` makes the trait default call this destructive, and the
+    /// classifier gives a destructive call a one-call `Serial` batch — so
+    /// without this override the declaration above never matters and every
+    /// spawn in a message queues behind the previous one.
+    fn is_destructive(&self, _input: &Value) -> bool {
+        false
     }
 
     fn capabilities(&self) -> Vec<ToolCapability> {
@@ -5916,6 +5999,12 @@ async fn run_subagent(
             },
             mode: journal_mode,
             model: runtime.model.clone(),
+            // The provider envelope of this child's requests — the slot the
+            // parent turn's record already carries. A child may run on
+            // another provider than its parent (`[subagents.llm.<key>]`), so
+            // the model id alone does not say who answered.
+            base_url: (!runtime.client.base_url().is_empty())
+                .then(|| runtime.client.base_url().to_string()),
             workspace: runtime.context.workspace.clone(),
             assignment: build_assignment_prompt(&prompt, &assignment, &agent_type),
         })
@@ -6922,6 +7011,69 @@ pub(crate) fn configured_model_for_role_or_type(
         }
     }
     Ok(None)
+}
+
+/// Which `[subagents.llm.<key>]` entry a child of this role/type runs on:
+/// the role key, then the type key, then `default` — the order
+/// [`configured_model_for_role_or_type`] reads the model map in. `None` when
+/// no entry matches.
+fn role_llm_key(
+    runtime: &SubAgentRuntime,
+    role: Option<&str>,
+    agent_type: &SubAgentType,
+) -> Option<String> {
+    let mut keys = Vec::new();
+    if let Some(role) = role.map(str::trim).filter(|role| !role.is_empty()) {
+        keys.push(role.to_ascii_lowercase());
+    }
+    keys.push(agent_type.as_str().to_string());
+    keys.push("default".to_string());
+    keys.into_iter()
+        .find(|key| runtime.role_llms.contains_key(key))
+}
+
+/// Point `runtime` at its `[subagents.llm.<key>]` entry when it has one: the
+/// entry's client, model and provider replace the route's — the provider so
+/// `max_tokens` derives from the table of the provider that answers. The
+/// entry table reaches a child through `child_runtime()`, so this is applied
+/// in place on the child runtime.
+///
+/// `Err` names the entry when it could not be built, or when the call also
+/// passed a `model` (`per_call_model`): the entry fixes the model, so a
+/// per-call one is refused rather than quietly dropped.
+pub(crate) fn apply_role_llm(
+    runtime: &mut SubAgentRuntime,
+    role: Option<&str>,
+    agent_type: &SubAgentType,
+    per_call_model: bool,
+) -> Result<(), ToolError> {
+    let entry = role_llm_key(runtime, role, agent_type).and_then(|key| {
+        runtime
+            .role_llms
+            .get(&key)
+            .map(|entry| (key, entry.clone()))
+    });
+    let Some((key, entry)) = entry else {
+        return Ok(());
+    };
+    match entry {
+        Err(reason) => Err(ToolError::execution_failed(format!(
+            "[subagents.llm.{key}] cannot serve this sub-agent: {reason}"
+        ))),
+        Ok(llm) => {
+            if per_call_model {
+                return Err(ToolError::invalid_input(format!(
+                    "[subagents.llm.{key}] fixes the model this sub-agent runs on ({}); \
+                     omit `model`",
+                    llm.model
+                )));
+            }
+            runtime.client = llm.client;
+            runtime.api_provider = Some(llm.provider);
+            runtime.model = llm.model;
+            Ok(())
+        }
+    }
 }
 
 /// The executor id a child of `agent_type` builds its turn with: the

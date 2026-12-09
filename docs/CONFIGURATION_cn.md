@@ -12,7 +12,7 @@ codesmith 从一个 TOML 文件加上环境变量中读取配置。
 
 ```toml
 preset = "simple"      # Pi 式极简：9 个核心工具，无任何后台消耗
-preset = "full"        # 出厂默认：稳定功能全开（20 子代理、LSP 警告、沙箱运行时等）
+preset = "full"        # 出厂默认：稳定功能全开（32 子代理、LSP 警告、沙箱运行时等）
 preset = "experiment"  # 全部开启，含预览特性与侵入式机制
 ```
 
@@ -102,7 +102,7 @@ DeepSeek 用户，配置文件里的 `base_url` 仍会被它覆盖。
 | `sandbox_mode` | 只能收紧——见下文 |
 | `notes_path` | 将笔记保留在仓库内 |
 | `personality` | 按仓库的语气/风格叠加（`"calm"` / `"playful"`） |
-| `max_subagents` | 为受限仓库钳制并发数（钳制在 1..=20） |
+| `max_subagents` | 为受限仓库钳制并发数（钳制在 1..=32） |
 | `instructions` | **整体替换**用户数组；`instructions = []` 为该仓库清空列表 |
 
 `approval_policy` 与 `sandbox_mode` 只允许朝收紧方向移动：项目可以把
@@ -578,7 +578,7 @@ default_text_model = "codesmith-coder:1.3b"
 - `CODESMITH_PROVIDERS_MANIFEST`（覆盖内置 `providers.toml` 清单的路径）
 - `CODESMITH_MANAGED_CONFIG_PATH`
 - `CODESMITH_REQUIREMENTS_PATH`
-- `CODESMITH_MAX_SUBAGENTS`（钳制在 `1..=20`）
+- `CODESMITH_MAX_SUBAGENTS`（钳制在 `1..=32`）
 - `CODESMITH_TASKS_DIR`（运行时任务队列/产物存储，默认为
   `~/.codesmith/tasks`；v0.10–v0.12 写在 `~/.codesmith/.codesmith/` 下的
   snapshots/、tasks/、clipboard-images/ 会在下一次启动时上移到
@@ -964,7 +964,7 @@ DeepSeek V4 前缀缓存使得 token 标签很重要。这些数量是分开维�
   这里显式配置、但文件不存在的路径会让启动失败并报 `requirements file not found: …`
   （`managed_config_path` 报 `managed config file not found: …`）：显式配置的文件不会被静默跳过。
   内置默认路径不存在时不强制任何限制。
-- `max_subagents`（整数，可选）：默认为 `10`，并钳制在 `1..=20`。
+- `max_subagents`（整数，可选）：默认为 `10`，并钳制在 `1..=32`。
 - `stream_idle_timeout_secs`（整数，可选，默认 `120`）：流式空闲
   看门狗——两个连续流事件之间允许的最大静默秒数，超时即判定流已
   静默停滞并中止转入透明重试路径。`0` 关闭看门狗；其余值钳制在
@@ -1009,8 +1009,16 @@ DeepSeek V4 前缀缓存使得 token 标签很重要。这些数量是分开维�
   覆盖，再次是父运行时模型。支持的便捷键有 `default_model`、
   `worker_model`、`explorer_model`、`awaiter_model`、`review_model`、
   `custom_model`、`max_concurrent`、`api_timeout_secs`、
-  `inherit_full_registry` 和 `external_provider`。`[subagents] max_concurrent` 值会覆盖顶层
-  `max_subagents`，同样钳制在 `1..=20`；`[subagents] api_timeout_secs`
+  `inherit_full_registry` 和 `external_provider`；自由的角色/类型键放在
+  `[subagents.models]` 下。`[subagents.llm.<key>]`（表，可选）把某个角色
+  或类型——或 `default`——固定到它自己的 LLM 上：`model`（必填）、
+  `provider`（内置 provider id；不填则继承父代理的）以及可选的
+  `api_key` / `base_url`，这样子代理可以运行在另一家厂商或同一家厂商的
+  第二个 key 上。条目优先于单次调用的 `model`（此时该参数会被拒绝）；
+  provider 与父代理不同时，密钥必须能免交互读取；并且不能与
+  `external_provider` 同时使用——见
+  [SUBAGENTS_cn.md](SUBAGENTS_cn.md#让子代理运行在另一个-provider-上)。`[subagents] max_concurrent` 值会覆盖顶层
+  `max_subagents`，同样钳制在 `1..=32`；`[subagents] api_timeout_secs`
   是子代理模型流的 idle 看门狗窗口（静默这么久的流先重试、再让子代理
   失败），钳制在 `1..=1800`，为 `0` 或未设置时保持 120 秒默认值。
   `[subagents] inherit_full_registry`（布尔，可选，默认 `false`）
@@ -1435,6 +1443,11 @@ exec_policy = true
 `knowledge_on_demand`（经 `[memory].kod_enabled` 启用的目录式记忆）、
 `agent_teams` 和 `coordinator_mode`。
 
+第五个默认关闭的开关 `subagent_fanout` 让提示词提倡把工作拆分给子代理：
+它向系统提示加入 `## Sub-Agent Fan-Out` 段落，并在 Agent 与 Yolo 模式下，
+当一轮对话自己做了六次只读调用却没有开启任何子代理时，注入一条运行时
+提醒。预设会显式写出它：`simple` 关闭，`full` 和 `experiment` 打开。
+
 `file_freshness`（默认开启）使编辑工具拒绝会话中从未读取过、或自上次
 读取后在磁盘上发生变化的文件——错误信息会提示模型先 `read_file`。
 它是正确性防护，不是安全控制，在包括 Yolo 在内的所有模式下都适用。
@@ -1444,7 +1457,7 @@ exec_policy = true
 - `codesmith --enable web_search`
 - `codesmith --disable subagents`
 
-使用 `codesmith features list` 查看已知开关及其生效状态。
+使用 `codesmith features list` 查看已知开关及你自己的配置给它们设定的状态。这张表在折叠预设之前打印，所选预设在会话启动时填入的值不会显示在这里。
 
 ## Coordinator 模式（Router/Worker）
 

@@ -36,6 +36,30 @@ to v0.8.48 — is archived in [docs/legacy/CHANGELOG-upstream.md](docs/legacy/CH
 
 ## [Unreleased]
 
+### Added
+
+- **Sub-agents on their own provider.** `[subagents.llm.<key>]` pins a role,
+  type, or `default` to another builtin provider — or a second key on the
+  parent's — with a required `model` and optional `provider`, `api_key`, and
+  `base_url`. Config load rejects an entry it cannot honour (a blank model,
+  another provider with no readable key, `external_provider`), and an entry
+  that cannot be built refuses the spawn rather than running the child on the
+  parent's model. The child's session record carries the base URL it ran on.
+
+### Changed
+
+- **`full` and `experiment` allow 32 concurrent sub-agents** (was 20); the
+  hard ceiling and the `workflow` per-run ceiling move with them.
+- **Spawn calls fan out again.** `agent_open`, `agent_run`, `agent_spawn`,
+  `tool_agent`, and `agent_close` each ran in a batch of their own — the trait
+  default called them destructive over their `supports_parallel` — so a
+  foreground fan-out ran one child at a time. A concurrent batch is now as
+  wide as the sub-agent cap.
+- **The prompt advocates task splitting from `full` up.** The new
+  `subagent_fanout` feature flag (off in `simple`) adds a `## Sub-Agent
+  Fan-Out` section and a runtime nudge for a turn that is reading serially.
+  The Agent-mode approval text no longer says sub-agent spawns need approval.
+
 ## [0.13.0] - 2026-11-29
 
 ### Added

@@ -257,7 +257,7 @@ impl RuntimeChildJournal {
             item_ids: Vec::new(),
             steer_count: 0,
             tool_catalog: None,
-            base_url: None,
+            base_url: self.descriptor.base_url.clone(),
             model: None,
         };
         thread.latest_turn_id = Some(turn_id.clone());
@@ -741,6 +741,7 @@ pub(crate) fn descriptor_for_test(
         name: "test child".to_string(),
         mode,
         model: "deepseek-v4-flash".to_string(),
+        base_url: None,
         workspace: std::path::PathBuf::from("."),
         assignment: assignment.to_string(),
     }

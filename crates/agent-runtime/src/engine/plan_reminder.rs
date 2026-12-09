@@ -52,12 +52,12 @@
 //! * A reminder raises compliance; it cannot *force* fan-out. The cadence is
 //!   per real user turn, so one long investigation turn — many model steps,
 //!   the shape that failed the field run — is steered once at entry and only
-//!   re-steered on the fifth turn. The two unbuilt rungs, in the order they
-//!   would be tried if real runs still sweep with the phase mandate in
-//!   place: (1) an evidence-driven steer derived statelessly from the
-//!   transcript (a serial read-only sweep crossing the third area pushes a
-//!   targeted note), and (2) a dry-run gate logging the calls a refusal
-//!   would have blocked. Both are engine interventions, not prompt shape.
+//!   re-steered on the fifth turn. Of the two rungs that were unbuilt
+//!   here, (1) an evidence-driven steer derived statelessly from the
+//!   transcript is now built *outside* plan mode as the fan-out nudge
+//!   ([`note_fanout_reminder`]: a serial read-only sweep is the evidence);
+//!   (2) a dry-run gate logging the calls a refusal would have blocked is
+//!   still unbuilt. Both are engine interventions, not prompt shape.
 //! * Real user turns are classified by shape, not by a provenance flag the
 //!   transcript does not carry: a user message that itself begins with an
 //!   XML block (`<…>`) is read as an engine note and not counted. The test
@@ -252,6 +252,129 @@ pub(crate) fn note_plan_reminder(
     }
 }
 
+/// Runtime-event kind of the sub-agent fan-out nudge.
+pub const FANOUT_REMINDER_KIND: &str = "subagent_fanout";
+
+/// Read-only calls a turn may make on its own, since the user's last message,
+/// before the fan-out nudge is owed. Six is past "I am reading the three
+/// files this touches" and into a sweep; the field failure this module
+/// exists for ran to 54.
+pub const FANOUT_SWEEP_THRESHOLD: usize = 6;
+
+/// The read-only tools whose calls count as the parent doing the sweep
+/// itself. A shell call does not: `git status` and a test run are not
+/// evidence of an un-split investigation.
+const SWEEP_TOOLS: &[&str] = &["read_file", "grep_files", "file_search", "list_dir"];
+
+/// The tools that count as having delegated — any one of them in the window
+/// means the model is already fanning out.
+const SPAWN_TOOLS: &[&str] = &[
+    AGENT_OPEN_TOOL_NAME,
+    "agent_run",
+    "agent_spawn",
+    "tool_agent",
+];
+
+/// How many read-only calls the current turn has made on its own, and
+/// whether it is still eligible for the nudge: `Some(reads)` when the user's
+/// last message is followed by neither a spawn nor an earlier nudge, `None`
+/// otherwise. Statelessly derived, like [`plan_reminder_due`].
+fn fanout_sweep(messages: &[Message]) -> Option<usize> {
+    let start = messages
+        .iter()
+        .rposition(is_real_user_turn)
+        .map_or(0, |index| index + 1);
+    let mut reads = 0usize;
+    for message in &messages[start..] {
+        for block in &message.content {
+            match block {
+                ContentBlock::Text { text, .. }
+                    if message.role == "user"
+                        && text.contains(&format!("kind=\"{FANOUT_REMINDER_KIND}\"")) =>
+                {
+                    return None;
+                }
+                ContentBlock::ToolUse { name, .. } if message.role == "assistant" => {
+                    if SPAWN_TOOLS.contains(&name.as_str()) {
+                        return None;
+                    }
+                    if SWEEP_TOOLS.contains(&name.as_str()) {
+                        reads += 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Some(reads)
+}
+
+/// Whether the fan-out nudge is owed this step: the read count that owes it,
+/// `None` when nothing is owed.
+///
+/// Only where nothing else already mandates delegation: outside the plan
+/// contract (plan mode has its own reminder, and its sheet mandates Phase-1
+/// fan-out) and outside coordinator mode (the Router delegates by design).
+/// There, a turn that has made [`FANOUT_SWEEP_THRESHOLD`] read-only calls of
+/// its own since the user's last message — and spawned nothing — is owed one
+/// nudge. Whether the turn *can* fan out is the caller's check: the note is
+/// only ever pushed with a cap, which the executor only holds when the
+/// request surface carries `agent_open`.
+#[must_use]
+pub fn fanout_nudge_owed(messages: &[Message], mode: AppMode, plan_active: bool) -> Option<usize> {
+    if plan_active || !matches!(mode, AppMode::Agent | AppMode::Yolo) {
+        return None;
+    }
+    fanout_sweep(messages).filter(|reads| *reads >= FANOUT_SWEEP_THRESHOLD)
+}
+
+/// The nudge: the read count that triggered it, and the session's configured
+/// cap — the same number `SubAgentManager` enforces, so the note never
+/// advertises more children than the pool admits.
+#[must_use]
+pub fn fanout_reminder_body(reads: usize, subagent_cap: usize) -> String {
+    format!(
+        "## Sub-Agent Fan-Out\n\n\
+         You have made {reads} read-only calls in this turn without delegating. Up to \
+         {subagent_cap} sub-agents can run at once here. If the remaining work has \
+         independent pieces, split it now: one child per area or per leaf task, and \
+         every `agent_open` in ONE message — opening them one per turn serializes the \
+         fan-out. Keep a single read, or a step that needs another step's output, local."
+    )
+}
+
+/// Build the `<codesmith:runtime_event kind="subagent_fanout">` user message.
+/// Role is `"user"` for the same chat-template reason as the plan reminder.
+#[must_use]
+pub fn fanout_reminder_runtime_message(reads: usize, subagent_cap: usize) -> Message {
+    Message {
+        role: "user".to_string(),
+        content: vec![ContentBlock::Text {
+            text: runtime_event_frame(
+                RuntimeEventKind::SubagentFanout,
+                &format!("\n\n{}", fanout_reminder_body(reads, subagent_cap)),
+            ),
+            cache_control: None,
+        }],
+    }
+}
+
+/// Push the fan-out nudge when one is owed. No-op outside Agent/Yolo, under
+/// the plan contract, or in a turn that already delegated or was already
+/// nudged — once per turn is the whole cadence. `subagent_cap` follows
+/// [`note_plan_reminder`]'s contract, except the caller has already settled
+/// the `agent_open` filter (a nudge always needs the tool).
+pub(crate) fn note_fanout_reminder(
+    history: &mut dyn ChatHistory,
+    mode: AppMode,
+    plan_active: bool,
+    subagent_cap: usize,
+) {
+    if let Some(reads) = fanout_nudge_owed(&history.messages(), mode, plan_active) {
+        history.push(fanout_reminder_runtime_message(reads, subagent_cap));
+    }
+}
+
 /// Decide which reminder (if any) the transcript owes for this step.
 ///
 /// `plan_active` is the live model-initiated plan session
@@ -421,6 +544,31 @@ mod tests {
         }
     }
 
+    /// An assistant message that made one tool call — the shape the fan-out
+    /// nudge reads.
+    fn tool_call(name: &str) -> Message {
+        Message {
+            role: "assistant".to_string(),
+            content: vec![ContentBlock::ToolUse {
+                id: format!("call-{}", name),
+                name: name.to_string(),
+                input: serde_json::json!({}),
+                caller: None,
+            }],
+        }
+    }
+
+    /// A turn that opened with `prompt` and then made `count` calls of
+    /// `tool`, with each call's result after it.
+    fn sweep(prompt: &str, tool: &str, count: usize) -> Vec<Message> {
+        let mut turn = vec![user(prompt)];
+        for _ in 0..count {
+            turn.push(tool_call(tool));
+            turn.push(tool_result());
+        }
+        turn
+    }
+
     fn lsp_note() -> Message {
         user(
             "<turn_meta>\nprobe\n</turn_meta>\n<diagnostics file=\"foo.rs\">\nboom\n</diagnostics>",
@@ -428,7 +576,7 @@ mod tests {
     }
 
     /// The cap a plan turn advertises in these tests — a stand-in for the
-    /// session's configured `max_subagents` (preset `full` uses 20).
+    /// session's configured `max_subagents` (preset `full` uses 32).
     const TEST_CAP: usize = 10;
 
     fn texts(reminder: PlanReminder, subagent_cap: Option<usize>) -> String {
@@ -458,6 +606,77 @@ mod tests {
         assert!(text.contains("do not fan it out"));
         assert!(text.contains("the plan is rendered for review"));
         assert!(text.contains("Never ask \"is this plan okay?\""));
+    }
+
+    /// The evidence the nudge exists for: a turn reading serially, past the
+    /// threshold, is owed one; a shorter sweep is not.
+    #[test]
+    fn fanout_nudge_is_owed_for_a_serial_read_only_sweep() {
+        let short = sweep("map the repo", "read_file", FANOUT_SWEEP_THRESHOLD - 1);
+        assert_eq!(fanout_nudge_owed(&short, AppMode::Agent, false), None);
+
+        let long = sweep("map the repo", "read_file", FANOUT_SWEEP_THRESHOLD);
+        assert_eq!(
+            fanout_nudge_owed(&long, AppMode::Agent, false),
+            Some(FANOUT_SWEEP_THRESHOLD)
+        );
+        assert_eq!(
+            fanout_nudge_owed(&long, AppMode::Yolo, false),
+            Some(FANOUT_SWEEP_THRESHOLD)
+        );
+    }
+
+    /// Where something else already mandates delegation, or the turn already
+    /// delegated, or a new user message started a fresh window, no nudge.
+    #[test]
+    fn fanout_nudge_stays_silent_where_it_does_not_apply() {
+        let turn = sweep("map the repo", "grep_files", FANOUT_SWEEP_THRESHOLD);
+        // The plan contract carries its own fan-out mandate.
+        assert_eq!(fanout_nudge_owed(&turn, AppMode::Plan, false), None);
+        assert_eq!(fanout_nudge_owed(&turn, AppMode::Agent, true), None);
+        // The Router delegates by design.
+        assert_eq!(fanout_nudge_owed(&turn, AppMode::Coordinator, false), None);
+
+        // A shell call is not a sweep.
+        let shell = sweep("ship it", "exec_shell", FANOUT_SWEEP_THRESHOLD);
+        assert_eq!(fanout_nudge_owed(&shell, AppMode::Agent, false), None);
+
+        // A turn that delegated is already fanning out.
+        let mut delegated = sweep("map the repo", "read_file", FANOUT_SWEEP_THRESHOLD);
+        delegated.push(tool_call(AGENT_OPEN_TOOL_NAME));
+        assert_eq!(fanout_nudge_owed(&delegated, AppMode::Agent, false), None);
+
+        // A new user message starts a fresh window.
+        let mut next = sweep("map the repo", "read_file", FANOUT_SWEEP_THRESHOLD);
+        next.push(wrapped_user("and now the tests"));
+        assert_eq!(fanout_nudge_owed(&next, AppMode::Agent, false), None);
+    }
+
+    /// The nudge is a durable runtime event carrying the read count and the
+    /// configured cap, and it lands once: its own presence retires the turn.
+    #[test]
+    fn fanout_nudge_lands_once_as_a_runtime_event() {
+        let mut history = codesmith_agent::memory::VecChatHistory::new();
+        for message in sweep("map the repo", "read_file", FANOUT_SWEEP_THRESHOLD) {
+            history.push(message);
+        }
+        note_fanout_reminder(&mut history, AppMode::Agent, false, 32);
+        note_fanout_reminder(&mut history, AppMode::Agent, false, 32);
+
+        let messages = history.messages();
+        let nudges: Vec<_> = messages
+            .iter()
+            .filter(|message| {
+                first_text(message).is_some_and(|text| text.contains("subagent_fanout"))
+            })
+            .collect();
+        assert_eq!(nudges.len(), 1, "one nudge per turn");
+        let text = first_text(nudges[0]).expect("text block");
+        assert!(text.starts_with(RUNTIME_EVENT_PREFIX));
+        assert!(text.contains(&format!("kind=\"{FANOUT_REMINDER_KIND}\"")));
+        assert!(text.contains("6 read-only calls in this turn"));
+        assert!(text.contains("Up to 32 sub-agents can run at once"));
+        assert!(text.ends_with("</codesmith:runtime_event>"));
     }
 
     /// Without `agent_open` in the turn's request surface the mandate would

@@ -65,7 +65,8 @@ the `<codesmith:runtime_event>` envelope, and the closed kind set plus the one
 frame builder live in
 `crates/agent-runtime/src/engine/runtime_event.rs` (`subagent_completion`,
 `shell_job_completion`, `result_verification`, `plan_mode`,
-`plan_mode_exit`, `deliverables_check`, `idle_wake`, `ticket_board`). `<teammate-message>` and
+`plan_mode_exit`, `deliverables_check`, `idle_wake`, `ticket_board`,
+`capacity_replay`, `subagent_fanout`). `<teammate-message>` and
 `<turn_meta>` are separate envelopes on purpose (see that module's known
 limitations).
 

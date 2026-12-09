@@ -193,7 +193,7 @@ Use sub-agents liberally for parallel work — they run concurrently in one turn
 - **Parallel implementation**: after a plan is laid out, one sub-agent session per independent leaf task.
 - **Solo tasks**: a single read, search, or focused question — do it yourself; opening a sub-agent has overhead.
 - **Sequential work**: when B depends on A's output, run A yourself, then decide whether to open a sub-agent based on what A found.
-- **Concurrent cap**: the dispatcher defaults to 10 concurrent sub-agents (`[subagents].max_concurrent`, hard ceiling 20). Batch beyond that: open to the cap, wait for completions, open the next batch.
+- **Concurrent cap**: the session's configured sub-agent cap (`[subagents].max_concurrent`; the limit-reached error names it). Batch beyond that: open to the cap, wait for completions, open the next batch.
 
 ## Parallel-First Heuristic
 

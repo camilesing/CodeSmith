@@ -38,8 +38,8 @@ Built-in tiers, progressive from lightest to heaviest:
 | Tier | Thinking | Tools | Memory | Sub-agents | Resource switches |
 |---|---|---|---|---|---|
 | `simple` | medium | core file + shell only (`tools.include`), all resident | goldfish (none) | off | index/LSP/snapshots/memory/audit off |
-| `full` *(default)* | inherits | full surface − declared-deferred tail (`tool_search`) | notebook (memory on, KOD off) | 20 | everything stable on (index, LSP + warnings, snapshots, sandbox runtime, strong-brain auto router); preview flags still off |
-| `experiment` | inherits | full surface − declared-deferred tail (`tool_search`) | elephant + Knowledge On Demand | 20 | everything on (vision, agent teams, coordinator, context manager, capacity controller, strict tool mode) |
+| `full` *(default)* | inherits | full surface − declared-deferred tail (`tool_search`) | notebook (memory on, KOD off) | 32 | everything stable on (index, LSP + warnings, snapshots, sandbox runtime, strong-brain auto router); preview flags still off |
+| `experiment` | inherits | full surface − declared-deferred tail (`tool_search`) | elephant + Knowledge On Demand | 32 | everything on (vision, agent teams, coordinator, context manager, capacity controller, strict tool mode) |
 
 Plan is an app mode, not a preset: reach it with `/plan` or `/mode plan`
 (see [App Modes](#app-modes)); `/preset plan` is not a selection.
@@ -81,6 +81,7 @@ effective values):
 | `[sandbox].enabled` | off | on | on |
 | `strict_tool_mode` | off | off | on |
 | features: `subagents` / `web_search` / `mcp` | off | on | on |
+| features: `subagent_fanout` (task-splitting prompt and nudge) | off | on | on |
 | features: `vision_model` / `knowledge_on_demand` / `agent_teams` / `coordinator_mode` | off | off | on |
 
 Never governed by any tier: safety keys (`yolo`, `approval_policy`,
@@ -142,10 +143,11 @@ memory, `notebook` keeps only what you explicitly save (`# note`,
 `/remember`), `elephant` turns on Knowledge On Demand with budget and decay.
 
 **Hot vs. restart.** App mode, thinking, approvals, tool allow/denylists,
-sub-agent cap, and model switch on the next turn. The resource switches
+and model switch on the next turn. The resource switches
 (index, LSP, snapshots, sandbox runtime, context/capacity seams), the tool catalog dial
 (`tools_progressive_disclosure`), provider, feature flags,
-and memory injection are read at engine startup — switching to a preset
+the sub-agent cap (the pool is built once at startup), and memory injection
+are read at engine startup — switching to a preset
 that sets them prints what will apply after restart.
 
 **Precedence for the active preset:** `--preset name` (CLI; the deprecated
@@ -306,7 +308,7 @@ Run `codesmith --help` for the canonical list. Common flags:
 - `--yolo`: start in YOLO mode
 - `-r, --resume <ID|PREFIX|latest>`: resume a saved session
 - `-c, --continue`: resume the most recent session in this workspace
-- `--max-subagents <N>`: clamp to `1..=20`
+- `--max-subagents <N>`: clamp to `1..=32`
 - `--profile <NAME>`: select config profile
 - `--preset <NAME>`: select a configuration preset (simple | full | experiment | custom; `all` selects the same switches as `full`, `middle` is its former name); see [Configuration Presets](#configuration-presets-preset-name). The pre-rename `--mode` spelling still works.
 - `--config <PATH>`: config file path

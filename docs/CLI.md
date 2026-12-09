@@ -169,6 +169,14 @@ this fork's users asked for. The ones worth knowing:
   sub-agent per unit (`agent_open`, with `git worktree add` for units that
   would touch the same files) and reports each unit with the command that
   verified it.
+- **Fan-out is the default from `full` up.** The `subagent_fanout` feature
+  flag (off in `simple`, on in `full` and `experiment`) makes the prompt
+  advocate splitting work across sub-agents: the system prompt carries a
+  `## Sub-Agent Fan-Out` section, and in Agent and Yolo mode a turn that has
+  made six read-only calls of its own without opening a child gets a runtime
+  nudge. `codesmith --disable subagent_fanout` (or
+  `[features] subagent_fanout = false`) turns it off; see
+  [CONFIGURATION.md](CONFIGURATION.md#feature-flags).
 - **`/pr <number|url>`** fetches a GitHub pull request through `gh` — title,
   body, branches, and a truncated diff — into the prompt as an editable
   draft, so it reviews in the session and workspace you already have.
@@ -271,8 +279,10 @@ which is what `/pr` prepares the session to do).
 The rest, with the reason each has none here: `/artifact-capabilities` and
 `/artifact-diagramming` (Anthropic-hosted artifacts, excluded above),
 `/advisor [model|off]` (a second-model consultation wired into Claude's turn
-loop; the local second-model surface is `[subagents] model_overrides` plus
-`agent_open`), `/claude-api` (the Anthropic API reference), `/dataviz` (a
+loop; the local second-model surface is the `[subagents]` role model keys
+(`default_model` / `worker_model` / `explorer_model` / `awaiter_model` /
+`review_model` / `custom_model` and `[subagents.models]`), `[subagents.llm.<key>]`
+for a child on its own provider, plus `agent_open`), `/claude-api` (the Anthropic API reference), `/dataviz` (a
 skill package with palette-validation scripts this build does not ship),
 `/setup-bedrock` and `/setup-vertex` (provider auth for Anthropic's own
 Bedrock/Vertex paths — CodeSmith configures providers with `/provider` and

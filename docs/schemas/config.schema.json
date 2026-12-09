@@ -2611,6 +2611,17 @@
           },
           "default": null
         },
+        "llm": {
+          "description": "Per-role/type LLMs: `[subagents.llm.<key>]`, keyed like `models`\n(role names, type names, `default`). An entry fixes both the provider\nand the model its children run on — it wins over a per-call `model`\n(which is then refused), definition files, `models`, and auto-routing.",
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "$ref": "#/$defs/SubagentLlmConfig"
+          },
+          "default": null
+        },
         "executors": {
           "description": "Per-agent-type turn-executor overrides (`[subagents.executors]`).\nKeys are agent-type names (`general`, `explore`, `plan`, `review`,\n…); values are `turn_executor` registry ids (`builtin`, `rhai`, a\nhost-registered or dylib-contributed id). A type without an entry\nruns the session's `turn_executor`. Unknown ids fail loud at the\nchild's turn assembly (a dylib-contributed id exists only there),\nnever at config load.",
           "type": [
@@ -2671,6 +2682,68 @@
           "default": null
         }
       }
+    },
+    "SubagentLlmConfig": {
+      "description": "One `[subagents.llm.<key>]` entry — the LLM every child of that role or\ntype runs on, independently of the parent's provider. The same shape as\n`[utility_model]`.\n\nKnown limitations:\n- Builtin provider ids only: a `[[providers.custom]]` id has no factory\n  the host can build a second client from, and an entry cannot inherit a\n  parent that runs one (rejected at load).\n- A key for another provider must be readable without a prompt — `api_key`\n  here, that provider's `[providers.<p>] api_key`, or its environment\n  variable. One that lives only in the credential store is rejected at\n  load rather than discovered as a 401 per child.\n- Out-of-process children cannot honour an entry: `external_provider` runs\n  every child on the parent's provider, so the two are rejected together.",
+      "type": "object",
+      "properties": {
+        "model": {
+          "description": "Model id as the entry's provider names it (e.g. \"kimi-k2.6\"). Required:\nthe entry fixes the model as well as the provider.",
+          "type": "string"
+        },
+        "provider": {
+          "description": "Builtin provider id (`moonshot`, `openai`, …). Unset inherits the\nparent's provider, so the entry only pins the model — or, with\n`api_key` / `base_url`, a dedicated endpoint of that provider.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ApiProvider"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "api_key": {
+          "description": "API key for the entry's provider. Unset uses that provider's own key;\nanother provider's key is never inherited.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "base_url": {
+          "description": "Base URL for the entry's provider. Unset uses the provider's default.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "model"
+      ]
+    },
+    "ApiProvider": {
+      "type": "string",
+      "enum": [
+        "deepseek",
+        "nvidia_nim",
+        "openai",
+        "atlascloud",
+        "wanjie_ark",
+        "volcengine",
+        "openrouter",
+        "xiaomi_mimo",
+        "novita",
+        "fireworks",
+        "siliconflow",
+        "moonshot",
+        "sglang",
+        "vllm",
+        "ollama",
+        "anthropic"
+      ]
     },
     "AcpSubagentConfig": {
       "description": "`[subagents.acp]` — how to spawn and bound the ACP child agent.",
@@ -2740,7 +2813,7 @@
           "default": null
         },
         "max_agents": {
-          "description": "Per-run cap on sub-agents a workflow may spawn (concurrent +\ntotal). Unset → the engine default (`DEFAULT_MAX_SUBAGENTS` = 10);\nvalues of 0 or above `MAX_SUBAGENTS` (20) are rejected at load.",
+          "description": "Per-run cap on sub-agents a workflow may spawn (concurrent +\ntotal). Unset → the engine default (`DEFAULT_MAX_SUBAGENTS` = 10);\nvalues of 0 or above `MAX_SUBAGENTS` (32) are rejected at load.",
           "type": [
             "integer",
             "null"
@@ -2866,27 +2939,6 @@
       },
       "required": [
         "model"
-      ]
-    },
-    "ApiProvider": {
-      "type": "string",
-      "enum": [
-        "deepseek",
-        "nvidia_nim",
-        "openai",
-        "atlascloud",
-        "wanjie_ark",
-        "volcengine",
-        "openrouter",
-        "xiaomi_mimo",
-        "novita",
-        "fireworks",
-        "siliconflow",
-        "moonshot",
-        "sglang",
-        "vllm",
-        "ollama",
-        "anthropic"
       ]
     },
     "CoordinatorConfig": {

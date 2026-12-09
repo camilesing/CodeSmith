@@ -132,6 +132,12 @@ mod 侧也可在运行期用 `disable_command(name)` 达到同样效果——两
 - **`/batch <instruction>`** 是内置技能：把大改动规划成 5–30 个独立单元，等待批准后
   为每个单元开一个后台子代理（`agent_open`，对会碰到同一批文件的单元用
   `git worktree add` 隔离），并逐单元汇报连同验证命令。
+- **从 `full` 起，扇出是默认做法。** `subagent_fanout` 功能开关（`simple` 关闭，
+  `full` 和 `experiment` 打开）让提示词提倡把工作拆分给子代理：系统提示带有
+  `## Sub-Agent Fan-Out` 段落，并且在 Agent 与 Yolo 模式下，一轮对话自己做了
+  六次只读调用却没有开启任何子代理时会收到一条运行时提醒。
+  `codesmith --disable subagent_fanout`（或 `[features] subagent_fanout = false`）
+  可关闭；见 [CONFIGURATION_cn.md](CONFIGURATION_cn.md#功能开关)。
 - **`/pr <number|url>`** 通过 `gh` 把 GitHub PR —— 标题、正文、分支与截断后的
   diff —— 取回成提示行里的可编辑草稿，于是在你已有的会话与工作区里审阅。
   `--checkout` 会先执行 `gh pr checkout`；`--repo owner/name` 读别的仓库。
@@ -215,7 +221,8 @@ mod 侧也可在运行期用 `disable_command(name)` 达到同样效果——两
 `/artifact-diagramming`（Anthropic 托管的 artifact，已在上表排除）、
 `/advisor [model|off]`（第二模型咨询是接在 Claude 回合循环里的；本地对应的第二模型面是
 `[subagents]` 的角色模型键（`default_model` / `worker_model` / `explorer_model` / `awaiter_model` /
-`review_model` / `custom_model` 与 `[subagents.models]`）加 `agent_open`）、`/claude-api`（Anthropic API 参考）、
+`review_model` / `custom_model` 与 `[subagents.models]`）、让子代理走独立 provider 的
+`[subagents.llm.<key>]`，加 `agent_open`）、`/claude-api`（Anthropic API 参考）、
 `/dataviz`（附带给颜色校验脚本的技能包，本构建没有这些脚本）、
 `/setup-bedrock` 与 `/setup-vertex`（Anthropic 自家 Bedrock/Vertex 路径的鉴权向导；
 CodeSmith 用 `/provider` 与 `codesmith login` 配置 provider）、

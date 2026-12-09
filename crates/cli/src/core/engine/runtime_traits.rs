@@ -45,7 +45,7 @@ use crate::lsp::LspManager;
 use crate::seam_manager::SeamManager;
 use crate::tools::subagent::{
     Mailbox, SharedSubAgentManager, SubAgentForkContext, SubAgentManager, SubAgentResult,
-    SubAgentRuntime, SubAgentType, resolve_subagent_assignment_route,
+    SubAgentRuntime, SubAgentType, apply_role_llm, resolve_subagent_assignment_route,
 };
 use crate::tools::team::run_leader_inbox_poller;
 use codesmith_agent_runtime::features::Feature;
@@ -207,6 +207,7 @@ impl HostServices for super::EngineHost {
             Arc::clone(&self.subagent_manager),
         )
         .with_role_models(req.config.subagent_model_overrides.clone())
+        .with_role_llms(self.subagent_llms.clone())
         .with_auto_route(req.config.auto_route.clone())
         .with_api_provider(self.api_provider)
         .with_auto_model(req.session.auto_model)
@@ -238,6 +239,8 @@ impl HostServices for super::EngineHost {
         runtime.model = route.model;
         runtime.reasoning_effort = route.reasoning_effort;
         runtime.reasoning_effort_auto = false;
+        apply_role_llm(&mut runtime, None, &SubAgentType::General, false)
+            .map_err(|err| anyhow::anyhow!(err.to_string()))?;
 
         let result = {
             let mut manager = self.subagent_manager.write().await;
@@ -402,6 +405,7 @@ impl HostServices for super::EngineHost {
                             Arc::clone(&self.subagent_manager),
                         )
                         .with_role_models(config.subagent_model_overrides.clone())
+                        .with_role_llms(self.subagent_llms.clone())
                         .with_auto_route(config.auto_route.clone())
                         .with_api_provider(self.api_provider)
                         .with_auto_model(session.auto_model)
@@ -503,6 +507,7 @@ impl HostServices for super::EngineHost {
                     // ticket_report, and the board tools register below.
                     .with_ticket_store(Some(Arc::clone(&self.ticket_store)))
                     .with_role_models(config.subagent_model_overrides.clone())
+                    .with_role_llms(self.subagent_llms.clone())
                     .with_auto_route(config.auto_route.clone())
                     .with_api_provider(self.api_provider)
                     .with_auto_model(session.auto_model)

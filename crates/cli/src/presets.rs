@@ -489,6 +489,57 @@ mod tests {
     }
 
     #[test]
+    fn builtin_tiers_fold_the_subagent_dials_as_documented() {
+        // `features list` prints the table before the fold, so reading the
+        // values back here is the only proof a session gets the tier's.
+        let _lock = codesmith_agent_runtime::test_support::lock_test_env();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let _home = codesmith_agent_runtime::test_support::EnvVarGuard::set(
+            "CODESMITH_HOME",
+            tmp.path().join("home"),
+        );
+        for (tier, fanout, cap) in [
+            ("simple", false, Some(0)),
+            ("full", true, Some(32)),
+            ("experiment", true, Some(32)),
+        ] {
+            let mut config = Config {
+                preset: Some(tier.to_string()),
+                ..Config::default()
+            };
+            apply_config_preset(&mut config, None)
+                .expect("fold")
+                .expect("a preset applied");
+            assert_eq!(
+                config
+                    .features()
+                    .enabled(codesmith_agent_runtime::features::Feature::SubagentFanout),
+                fanout,
+                "{tier}: subagent_fanout"
+            );
+            assert_eq!(config.max_subagents, cap, "{tier}: max_subagents");
+        }
+
+        // The documented off switch under the default tier: an explicit
+        // value wins over the baseline, as for every governed key.
+        let mut config = Config {
+            preset: Some("full".to_string()),
+            ..Config::default()
+        };
+        config
+            .set_feature("subagent_fanout", false)
+            .expect("subagent_fanout is a known key");
+        apply_config_preset(&mut config, None)
+            .expect("fold")
+            .expect("a preset applied");
+        assert!(
+            !config
+                .features()
+                .enabled(codesmith_agent_runtime::features::Feature::SubagentFanout)
+        );
+    }
+
+    #[test]
     fn export_definition_without_live_tool_lists_keeps_base_tools() {
         let mut base = PresetDefinitionToml {
             name: Some("all".to_string()),

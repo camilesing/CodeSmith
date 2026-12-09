@@ -416,6 +416,145 @@ fn resolve_utility_llm_builds_cross_provider_client() {
     assert_eq!(utility.client.provider_name(), "anthropic");
 }
 
+/// An `[subagents.llm.<key>]` entry on the parent's own provider, with no
+/// dedicated endpoint, reuses the main client — only the model differs.
+#[test]
+fn subagent_llm_reuses_the_main_client_on_the_parent_provider() {
+    let _guard = lock_test_env();
+    let cfg = Config {
+        api_key: Some("test-registry-key".to_string()),
+        subagents: Some(crate::config::SubagentsConfig {
+            llm: Some(HashMap::from([(
+                "default".to_string(),
+                crate::config::SubagentLlmConfig {
+                    model: "deepseek-v4-flash".to_string(),
+                    ..Default::default()
+                },
+            )])),
+            ..Default::default()
+        }),
+        ..Config::default()
+    };
+    let main = super::resolve_llm_client_with_secrets(&cfg, &crate::no_keyring_secrets())
+        .expect("main client builds");
+    let llms = super::resolve_subagent_llms(&cfg, Some(&main));
+    let Ok(llm) = &llms["default"] else {
+        panic!("a same-provider entry resolves")
+    };
+    assert_eq!(llm.model, "deepseek-v4-flash");
+    assert!(
+        std::sync::Arc::ptr_eq(&llm.client, &main),
+        "a same-provider entry shares the main client handle"
+    );
+}
+
+/// An entry for another provider builds a dedicated client through the
+/// provider registry — the moonshot factory answers, proven by
+/// `provider_name` without a network call.
+#[test]
+fn subagent_llm_builds_a_dedicated_client_for_another_provider() {
+    let _guard = lock_test_env();
+    let cfg = Config {
+        api_key: Some("test-registry-key".to_string()),
+        subagents: Some(crate::config::SubagentsConfig {
+            llm: Some(HashMap::from([(
+                "explore".to_string(),
+                crate::config::SubagentLlmConfig {
+                    model: "kimi-k2.6".to_string(),
+                    provider: Some(crate::config::ApiProvider::Moonshot),
+                    api_key: Some("k-moonshot".to_string()),
+                    base_url: None,
+                },
+            )])),
+            ..Default::default()
+        }),
+        ..Config::default()
+    };
+    let llms = super::resolve_subagent_llms(&cfg, None);
+    let Ok(llm) = &llms["explore"] else {
+        panic!("a dedicated client builds")
+    };
+    assert_eq!(llm.model, "kimi-k2.6");
+    assert_eq!(llm.provider, crate::config::ApiProvider::Moonshot);
+    assert_eq!(llm.client.provider_name(), "moonshot");
+}
+
+/// No quiet fallback: an entry that cannot be resolved keeps its reason, so
+/// the spawn that needs it refuses instead of running on the parent's model.
+#[test]
+fn subagent_llm_keeps_the_reason_when_it_cannot_be_resolved() {
+    let _guard = lock_test_env();
+    let cfg = Config {
+        subagents: Some(crate::config::SubagentsConfig {
+            llm: Some(HashMap::from([(
+                "default".to_string(),
+                crate::config::SubagentLlmConfig {
+                    model: "deepseek-v4-flash".to_string(),
+                    ..Default::default()
+                },
+            )])),
+            ..Default::default()
+        }),
+        ..Config::default()
+    };
+    let llms = super::resolve_subagent_llms(&cfg, None);
+    let Err(reason) = &llms["default"] else {
+        panic!("no main client means no reuse")
+    };
+    assert_eq!(reason, "no main LLM client is bound to reuse");
+}
+
+/// A custom-gateway parent is not the builtin provider `api_provider()` falls
+/// back to. An entry naming that builtin, with no endpoint of its own, builds
+/// its own client on that provider's key — it is never handed the gateway's.
+#[test]
+fn subagent_llm_never_reuses_a_custom_gateway_parent_for_a_builtin_entry() {
+    let _guard = lock_test_env();
+    let cfg = Config {
+        custom_provider: Some("gw".to_string()),
+        providers: Some(crate::config::ProvidersConfig {
+            deepseek: crate::config::ProviderConfig {
+                api_key: Some("k-deepseek".to_string()),
+                ..Default::default()
+            },
+            custom: vec![crate::config::CustomProviderConfig {
+                id: "gw".to_string(),
+                api_key: Some("k-gw".to_string()),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+        subagents: Some(crate::config::SubagentsConfig {
+            llm: Some(HashMap::from([(
+                "default".to_string(),
+                crate::config::SubagentLlmConfig {
+                    model: "deepseek-v4-flash".to_string(),
+                    provider: Some(crate::config::ApiProvider::Deepseek),
+                    ..Default::default()
+                },
+            )])),
+            ..Default::default()
+        }),
+        ..Config::default()
+    };
+    // Any client stands in for the gateway's: the entry must not be handed it.
+    let stand_in = Config {
+        api_key: Some("test-registry-key".to_string()),
+        ..Config::default()
+    };
+    let main = super::resolve_llm_client_with_secrets(&stand_in, &crate::no_keyring_secrets())
+        .expect("a stand-in main client builds");
+    let llms = super::resolve_subagent_llms(&cfg, Some(&main));
+    let Ok(llm) = &llms["default"] else {
+        panic!("the entry builds a client of its own")
+    };
+    assert!(
+        !std::sync::Arc::ptr_eq(&llm.client, &main),
+        "a builtin entry must not be handed the custom gateway's client"
+    );
+    assert_eq!(llm.client.provider_name(), "deepseek");
+}
+
 /// The utility provider's own key, read by the host: the deepseek / openai /
 /// openai-compat factories resolve no environment of their own, and the host
 /// used to hand them an empty string — every assist went out as `Bearer `.
@@ -973,10 +1112,13 @@ fn parallel_batch_requires_read_only_parallel_tools() {
 
 #[test]
 fn disjoint_write_targets_share_one_batch() {
-    let batches = plan_tool_execution_batches(vec![
-        make_writer_at(0, &["src/a.rs"]),
-        make_writer_at(1, &["src/b.rs"]),
-    ]);
+    let batches = plan_tool_execution_batches(
+        vec![
+            make_writer_at(0, &["src/a.rs"]),
+            make_writer_at(1, &["src/b.rs"]),
+        ],
+        MAX_PARALLEL_BATCH,
+    );
     assert_eq!(batches.len(), 1);
     match &batches[0] {
         ToolExecutionBatch::Parallel(plans) => {
@@ -996,11 +1138,14 @@ fn same_path_writes_split_into_ordered_batches() {
     // grouping is greedy over consecutive plans — it never reorders to pack a
     // batch, which is why the third call joins the *second* group rather than
     // pairing with the first.
-    let batches = plan_tool_execution_batches(vec![
-        make_writer_at(0, &["src/a.rs"]),
-        make_writer_at(1, &["src/a.rs"]),
-        make_writer_at(2, &["src/b.rs"]),
-    ]);
+    let batches = plan_tool_execution_batches(
+        vec![
+            make_writer_at(0, &["src/a.rs"]),
+            make_writer_at(1, &["src/a.rs"]),
+            make_writer_at(2, &["src/b.rs"]),
+        ],
+        MAX_PARALLEL_BATCH,
+    );
     assert_eq!(batches.len(), 2);
     match &batches[0] {
         ToolExecutionBatch::Parallel(plans) => {
@@ -1027,10 +1172,13 @@ fn a_writer_never_shares_a_batch_with_an_unbounded_reader() {
     // `grep_files` names no path: it can be looking at the file the writer is
     // rewriting, and a half-written file reads as an empty one. Neither order
     // is allowed to share a batch.
-    let batches = plan_tool_execution_batches(vec![
-        make_plan_at(0, true, true, false, false),
-        make_writer_at(1, &["src/a.rs"]),
-    ]);
+    let batches = plan_tool_execution_batches(
+        vec![
+            make_plan_at(0, true, true, false, false),
+            make_writer_at(1, &["src/a.rs"]),
+        ],
+        MAX_PARALLEL_BATCH,
+    );
     assert_eq!(batches.len(), 2);
     match &batches[0] {
         ToolExecutionBatch::Parallel(plans) => assert_eq!(plans.len(), 1),
@@ -1043,10 +1191,13 @@ fn a_writer_never_shares_a_batch_with_an_unbounded_reader() {
         ToolExecutionBatch::Serial(_) => panic!("writer should still run, just alone"),
     }
 
-    let batches = plan_tool_execution_batches(vec![
-        make_writer_at(0, &["src/a.rs"]),
-        make_plan_at(1, true, true, false, false),
-    ]);
+    let batches = plan_tool_execution_batches(
+        vec![
+            make_writer_at(0, &["src/a.rs"]),
+            make_plan_at(1, true, true, false, false),
+        ],
+        MAX_PARALLEL_BATCH,
+    );
     assert_eq!(batches.len(), 2);
 }
 
@@ -1054,10 +1205,13 @@ fn a_writer_never_shares_a_batch_with_an_unbounded_reader() {
 fn interactive_read_only_tool_is_never_concurrent() {
     // `request_user_input` is `ReadOnly` and interactive: it blocks on the
     // user, so it must not sit inside a batch of futures.
-    let batches = plan_tool_execution_batches(vec![
-        make_plan_at(0, true, true, false, false),
-        make_plan_at(1, true, true, false, true),
-    ]);
+    let batches = plan_tool_execution_batches(
+        vec![
+            make_plan_at(0, true, true, false, false),
+            make_plan_at(1, true, true, false, true),
+        ],
+        MAX_PARALLEL_BATCH,
+    );
     assert_eq!(batches.len(), 2);
     match &batches[1] {
         ToolExecutionBatch::Serial(plan) => assert_eq!(plan.index, 1),
@@ -1069,7 +1223,10 @@ fn interactive_read_only_tool_is_never_concurrent() {
 fn destructive_call_is_never_concurrent() {
     let mut destructive = make_writer_at(1, &["src/b.rs"]);
     destructive.destructive = true;
-    let batches = plan_tool_execution_batches(vec![make_writer_at(0, &["src/a.rs"]), destructive]);
+    let batches = plan_tool_execution_batches(
+        vec![make_writer_at(0, &["src/a.rs"]), destructive],
+        MAX_PARALLEL_BATCH,
+    );
     assert_eq!(batches.len(), 2);
     match &batches[1] {
         ToolExecutionBatch::Serial(plan) => assert_eq!(plan.index, 1),
@@ -1080,7 +1237,7 @@ fn destructive_call_is_never_concurrent() {
 #[test]
 fn parallel_batch_is_capped_and_keeps_order() {
     let plans: Vec<ToolExecutionPlan> = (0..MAX_PARALLEL_BATCH + 2).map(make_spawner_at).collect();
-    let batches = plan_tool_execution_batches(plans);
+    let batches = plan_tool_execution_batches(plans, MAX_PARALLEL_BATCH);
     assert_eq!(batches.len(), 2);
     match &batches[0] {
         ToolExecutionBatch::Parallel(plans) => assert_eq!(plans.len(), MAX_PARALLEL_BATCH),
@@ -1098,18 +1255,46 @@ fn parallel_batch_is_capped_and_keeps_order() {
 }
 
 #[test]
+fn parallel_batch_width_follows_the_subagent_cap() {
+    // The floor holds for a session without sub-agents; a higher cap widens
+    // the batch so a foreground fan-out runs as many children as the pool
+    // admits.
+    assert_eq!(parallel_batch_width(None), MAX_PARALLEL_BATCH);
+    assert_eq!(parallel_batch_width(Some(0)), MAX_PARALLEL_BATCH);
+    assert_eq!(parallel_batch_width(Some(3)), MAX_PARALLEL_BATCH);
+    assert_eq!(parallel_batch_width(Some(32)), 32);
+}
+
+#[test]
+fn a_wide_cap_lets_one_batch_hold_the_whole_fan_out() {
+    let cap = MAX_PARALLEL_BATCH + 5;
+    let batches = plan_tool_execution_batches(
+        (0..cap).map(make_spawner_at).collect(),
+        parallel_batch_width(Some(cap)),
+    );
+    assert_eq!(batches.len(), 1);
+    match &batches[0] {
+        ToolExecutionBatch::Parallel(plans) => assert_eq!(plans.len(), cap),
+        ToolExecutionBatch::Serial(_) => panic!("the fan-out should share one batch"),
+    }
+}
+
+#[test]
 fn tool_execution_batches_use_serial_barriers() {
-    let batches = plan_tool_execution_batches(vec![
-        make_plan_at(0, true, true, false, false),
-        make_plan_at(1, true, true, false, false),
-        make_plan_at(2, false, false, true, false),
-        make_plan_at(3, true, true, false, false),
-        // Interactive: the barrier that is still a `Serial` batch now that
-        // read-only alone no longer makes a call serial.
-        make_plan_at(4, true, false, false, true),
-        make_plan_at(5, true, true, false, false),
-        make_plan_at(6, true, true, false, false),
-    ]);
+    let batches = plan_tool_execution_batches(
+        vec![
+            make_plan_at(0, true, true, false, false),
+            make_plan_at(1, true, true, false, false),
+            make_plan_at(2, false, false, true, false),
+            make_plan_at(3, true, true, false, false),
+            // Interactive: the barrier that is still a `Serial` batch now that
+            // read-only alone no longer makes a call serial.
+            make_plan_at(4, true, false, false, true),
+            make_plan_at(5, true, true, false, false),
+            make_plan_at(6, true, true, false, false),
+        ],
+        MAX_PARALLEL_BATCH,
+    );
 
     assert_eq!(batches.len(), 5);
 
@@ -1569,6 +1754,42 @@ fn subagent_spawn_family_declares_parallel_without_approval() {
                 .contains(&ToolCapability::RequiresApproval),
             "{name} must not carry RequiresApproval while its requirement is Auto"
         );
+        assert!(
+            !registry.is_destructive(name, &json!({})),
+            "{name} opens or closes a child — session management, not a workspace \
+             write; the trait default would make every spawn a Serial batch"
+        );
+    }
+
+    // Classified the way `execute_tool_batches` classifies — `destructive`
+    // and `supports_parallel` read back through the registry — two opens
+    // share one concurrent batch. Red while the trait default stands: each
+    // spawn was its own `Serial` batch, so "N sub-agents in one turn" meant
+    // N children one at a time.
+    let plan = |index: usize, name: &str| {
+        let metadata = registry.metadata(name).expect("registered");
+        ToolExecutionPlan {
+            name: name.to_string(),
+            destructive: registry.is_destructive(name, &json!({})),
+            supports_parallel: metadata.supports_parallel,
+            read_only: metadata.capabilities.contains(&ToolCapability::ReadOnly),
+            writes_files: metadata.capabilities.contains(&ToolCapability::WritesFiles),
+            ..plan_base(index, false, true, false, false)
+        }
+    };
+    let batches = plan_tool_execution_batches(
+        vec![plan(0, "agent_open"), plan(1, "agent_run")],
+        MAX_PARALLEL_BATCH,
+    );
+    match batches.as_slice() {
+        [ToolExecutionBatch::Parallel(plans)] => assert_eq!(
+            plans.iter().map(|plan| plan.index).collect::<Vec<_>>(),
+            vec![0, 1]
+        ),
+        other => panic!(
+            "the spawn family must share one concurrent batch, got {}",
+            other.len()
+        ),
     }
 }
 

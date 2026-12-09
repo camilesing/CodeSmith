@@ -58,7 +58,8 @@ harness 描述为围绕同一条事件流做的层次切分，各概念各司其
 合与唯一的帧构建器在
 `crates/agent-runtime/src/engine/runtime_event.rs`（`subagent_completion`、
 `shell_job_completion`、`result_verification`、`plan_mode`、
-`plan_mode_exit`、`deliverables_check`、`idle_wake`、`ticket_board`）。
+`plan_mode_exit`、`deliverables_check`、`idle_wake`、`ticket_board`、
+`capacity_replay`、`subagent_fanout`）。
 `<teammate-message>` 与 `<turn_meta>` 刻意保持独立信封（见该模块的已知限
 制）。
 

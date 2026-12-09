@@ -85,6 +85,7 @@ pub use codesmith_agent_runtime::engine::{
     is_context_length_error_message,
     maybe_activate_requested_deferred_tool,
     maybe_hydrate_requested_deferred_tool,
+    parallel_batch_width,
     plan_tool_execution_batches,
     preflight_requested_deferred_tool,
     should_force_update_plan_first,
@@ -94,7 +95,7 @@ pub use codesmith_agent_runtime::engine::{
 };
 
 use crate::app_state::AppMode;
-use crate::config::{ApiProvider, Config};
+use crate::config::{ApiProvider, Config, SubagentLlmConfig};
 use crate::llm_client::LlmClientHandle;
 use crate::prompts;
 use crate::seam_manager::{SeamConfig, SeamManager};
@@ -247,6 +248,14 @@ pub struct EngineHost {
     /// or when a dedicated client could not be built — assists then use the
     /// main model.
     pub utility_llm: Option<codesmith_agent_runtime::tools::large_output_router::UtilityLlm>,
+    /// Resolved `[subagents.llm.<key>]` entries — the LLM every child of a
+    /// role or type runs on when the user pinned one. A value is the handle
+    /// to run on, or the reason it could not be built: the spawn that needs
+    /// it refuses with that text, and nothing falls back to the parent's
+    /// model. Empty when unconfigured and for hosts built outside
+    /// `build_engine`.
+    pub subagent_llms:
+        std::collections::HashMap<String, Result<crate::tools::subagent::SubagentLlm, String>>,
     /// The main-turn LLM client (recorder/retry wrapped), kept so per-turn
     /// tool contexts can build an assist handle when `[utility_model]` is
     /// unset. `None` for embeds/tests with an injected or failed client.
@@ -310,6 +319,10 @@ impl std::fmt::Debug for EngineHost {
             .field("subagent_api", &true)
             .field("bg_registry_api", &true)
             .field("utility_llm", &self.utility_llm)
+            .field(
+                "subagent_llms",
+                &self.subagent_llms.keys().collect::<Vec<_>>(),
+            )
             .field("sandbox_backend", &self.sandbox_backend)
             .field("extension_runner", &self.extension_runner)
             .field("mod_reload", &self.mod_reload)
@@ -355,6 +368,7 @@ impl Default for EngineHost {
             }),
             subagent_manager,
             utility_llm: None,
+            subagent_llms: std::collections::HashMap::new(),
             main_llm: None,
             sandbox_backend: None,
             extension_runner: None,
@@ -768,6 +782,107 @@ pub(crate) fn resolve_utility_llm(
             None
         }
     }
+}
+
+/// Resolve every `[subagents.llm.<key>]` entry into the handle its children
+/// run on, keyed like the config ([`Config::subagent_llms`]).
+///
+/// Per entry, the same outcomes as [`resolve_utility_llm`]: the parent's own
+/// provider without a dedicated endpoint reuses the main client; anything
+/// else builds a dedicated client through the provider registry. Unlike the
+/// utility model there is no quiet fallback — an entry that cannot be built
+/// stays in the map as its error, and every spawn that needs it refuses with
+/// that text instead of running the child on the parent's model. A dedicated
+/// client never carries another provider's `http_headers`.
+pub(crate) fn resolve_subagent_llms(
+    api_config: &Config,
+    main_client: Option<&LlmClientHandle>,
+) -> std::collections::HashMap<String, Result<crate::tools::subagent::SubagentLlm, String>> {
+    let main_provider = api_config.api_provider();
+    api_config
+        .subagent_llms()
+        .into_iter()
+        .map(|(key, entry)| {
+            let resolved = resolve_subagent_llm(api_config, main_client, &entry, main_provider);
+            if let Err(reason) = &resolved {
+                tracing::error!(
+                    target: "codesmith_subagents",
+                    "[subagents.llm.{key}] cannot serve its children: {reason}"
+                );
+            }
+            (key, resolved)
+        })
+        .collect()
+}
+
+/// One entry's handle. `main_provider` is the parent's builtin provider —
+/// never a custom gateway id, which load already refused to inherit.
+fn resolve_subagent_llm(
+    api_config: &Config,
+    main_client: Option<&LlmClientHandle>,
+    entry: &SubagentLlmConfig,
+    main_provider: ApiProvider,
+) -> Result<crate::tools::subagent::SubagentLlm, String> {
+    let provider = entry.provider.unwrap_or(main_provider);
+    let dedicated = entry.api_key.is_some() || entry.base_url.is_some();
+    // A custom-gateway parent is not this builtin provider, however
+    // `api_provider()` reports it: nothing of the parent's — client, key,
+    // endpoint or headers — is the entry's to inherit.
+    let on_main_provider = provider == main_provider && api_config.custom_provider().is_none();
+    if on_main_provider && !dedicated {
+        let client = main_client
+            .cloned()
+            .ok_or_else(|| "no main LLM client is bound to reuse".to_string())?;
+        return Ok(crate::tools::subagent::SubagentLlm {
+            client,
+            model: entry.model.clone(),
+            provider,
+        });
+    }
+
+    let api_key = if let Some(key) = entry.api_key.clone() {
+        key
+    } else if on_main_provider {
+        // The main client's own resolution (config → env → credential store).
+        api_config
+            .provider_api_key_from_secrets(&codesmith_secrets::Secrets::auto_detect())
+            .unwrap_or_default()
+    } else {
+        utility_provider_own_key(api_config, provider).unwrap_or_default()
+    };
+    if api_key.trim().is_empty() && !crate::config::provider_is_self_hosted(provider) {
+        return Err(format!(
+            "provider '{}' has no api_key the host can hand over; set `api_key` in the entry",
+            provider.as_str()
+        ));
+    }
+    let cfg = ProviderConfig {
+        provider: ProviderId::from(provider.as_str()),
+        api_key,
+        base_url: entry.base_url.clone().unwrap_or_else(|| {
+            if on_main_provider {
+                api_config.provider_base_url()
+            } else {
+                String::new()
+            }
+        }),
+        default_model: entry.model.clone(),
+        retry: codesmith_agent::llm_client::RetryConfig::from(api_config.retry_policy()),
+        http_headers: if on_main_provider {
+            api_config.http_headers()
+        } else {
+            std::collections::HashMap::new()
+        },
+    };
+    let client = shared_providers()
+        .build(&cfg)
+        .map_err(|err| format!("provider '{}' client: {err:#}", provider.as_str()))?;
+    let client = wrap_with_recording(retry_wrap(client, cfg.retry))?;
+    Ok(crate::tools::subagent::SubagentLlm {
+        client,
+        model: entry.model.clone(),
+        provider,
+    })
 }
 
 /// Resolve the seam client + model (#159) honouring, in order:
@@ -1653,6 +1768,7 @@ pub fn build_engine(
         model_id: &config.model,
         show_thinking: config.show_thinking,
         is_simple: config.is_simple,
+        subagent_fanout: config.features.enabled(Feature::SubagentFanout),
         personality: config.personality,
         skills_block:
             codesmith_agent_runtime::skills::render_available_skills_context_with_registered(
@@ -1850,6 +1966,7 @@ pub fn build_engine(
     }));
     host.utility_llm = utility_llm;
     host.main_llm = llm_client.clone();
+    host.subagent_llms = resolve_subagent_llms(api_config, llm_client.as_ref());
     host.sandbox_backend = sandbox_backend;
 
     let api_provider = api_config.api_provider();

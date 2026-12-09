@@ -68,7 +68,7 @@ pub(crate) struct Cli {
     #[arg(long)]
     pub(crate) yolo: bool,
 
-    /// Maximum number of concurrent sub-agents (1-20)
+    /// Maximum number of concurrent sub-agents (1-32)
     #[arg(long)]
     pub(crate) max_subagents: Option<usize>,
 
