@@ -110,6 +110,7 @@ sandbox_mode = "read-only"      # read-only | workspace-write | danger-full-acce
 memory_level = "notebook"       # goldfish | notebook | elephant
 max_subagents = 2
 model = "deepseek-v4-pro"
+subagent_model = "deepseek-v4-flash"  # secondary LLM: sub-agents that execute (plan/review stay on `model`)
 provider = "deepseek"           # startup-only; needs a restart to change
 
 # Resource switch baselines (fill-if-unset, same vocabulary as config.toml)
@@ -142,11 +143,24 @@ system ([docs/MEMORY.md](MEMORY.md)): `goldfish` disables cross-session
 memory, `notebook` keeps only what you explicitly save (`# note`,
 `/remember`), `elephant` turns on Knowledge On Demand with budget and decay.
 
+**Two-model split** (`model` + `subagent_model`). `model` is the primary:
+the main turn plans and reviews. `subagent_model` is the secondary: every
+sub-agent that executes — implementers, workers, verifiers, explorers — runs
+on it (`[subagents] default_model`), while `plan` and `review` children stay
+on the primary (`awaiter_model` / `review_model`). Both are baselines: an
+explicit `[subagents]` key wins and reports `diy`. For a structural split —
+the primary cannot edit at all — add `app_mode = "coordinator"`. The
+secondary shares the parent's provider: a child on another vendor still
+takes `[subagents.llm.<key>]` (see [SUBAGENTS.md](SUBAGENTS.md)). The
+baselines are static ids, so a mid-session `/model` switch moves the main
+turn only, and the built-in tiers set neither dial.
+
 **Hot vs. restart.** App mode, thinking, approvals, tool allow/denylists,
 and model switch on the next turn. The resource switches
 (index, LSP, snapshots, sandbox runtime, context/capacity seams), the tool catalog dial
 (`tools_progressive_disclosure`), provider, feature flags,
-the sub-agent cap (the pool is built once at startup), and memory injection
+the sub-agent cap and model routing (the pool and its role map are built
+once at startup), and memory injection
 are read at engine startup — switching to a preset
 that sets them prints what will apply after restart.
 

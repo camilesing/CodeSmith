@@ -89,6 +89,22 @@ pub fn apply_to_config(config: &mut Config, definition: &PresetDefinitionToml) -
         &mut deviated,
     );
 
+    // The two-model split. `subagent_model` is the secondary LLM every
+    // executing child runs on; a preset that also names a primary keeps its
+    // deliberating children (plan, review) on it, so the primary plans and
+    // reviews while the secondary implements. Explicit `[subagents]` keys
+    // win like any other config, and a differing one is a deviation.
+    let primary = definition
+        .subagent_model
+        .as_deref()
+        .and(definition.model.as_deref());
+    if let Some(secondary) = definition.subagent_model.as_deref() {
+        let subagents = config.subagents.get_or_insert_with(Default::default);
+        fill_string(&mut subagents.default_model, Some(secondary), &mut deviated);
+        fill_string(&mut subagents.review_model, primary, &mut deviated);
+        fill_string(&mut subagents.awaiter_model, primary, &mut deviated);
+    }
+
     if let Some(features) = &definition.features
         && !features.is_empty()
     {
@@ -577,6 +593,69 @@ mod tests {
         assert!(config.auto.is_none());
         assert!(config.network.is_none());
         assert!(config.tools.is_none());
+        assert!(config.subagents.is_none());
+    }
+
+    #[test]
+    fn subagent_model_splits_the_children_between_primary_and_secondary() {
+        // The documented two-model preset, read through the file format.
+        let source = r#"
+name = "architect"
+description = "Primary plans and reviews; secondary implements"
+model = "deepseek-v4-pro"
+subagent_model = "deepseek-v4-flash"
+"#;
+        let split = PresetDefinitionToml::parse_toml(source, "architect").expect("preset parses");
+
+        // Nothing explicit: the secondary takes every executing child, and
+        // the primary keeps the two roles that deliberate.
+        let mut config = Config::default();
+        assert!(!apply_to_config(&mut config, &split));
+        let subagents = config.subagents.as_ref().expect("[subagents] baselined");
+        assert_eq!(
+            subagents.default_model.as_deref(),
+            Some("deepseek-v4-flash")
+        );
+        assert_eq!(subagents.review_model.as_deref(), Some("deepseek-v4-pro"));
+        assert_eq!(subagents.awaiter_model.as_deref(), Some("deepseek-v4-pro"));
+        // …and the spawn path reads that back as the role map it resolves
+        // with: a planner or a reviewer lands on the primary, the rest on
+        // the secondary.
+        let overrides = config.subagent_model_overrides();
+        for (key, model) in [
+            ("default", "deepseek-v4-flash"),
+            ("review", "deepseek-v4-pro"),
+            ("plan", "deepseek-v4-pro"),
+        ] {
+            assert_eq!(overrides.get(key).map(String::as_str), Some(model), "{key}");
+        }
+
+        // An explicit role model wins — and flags the deviation that
+        // reports the effective preset as `diy`. The keys the user left
+        // alone still take the baseline.
+        let mut config: Config =
+            toml::from_str("[subagents]\ndefault_model = \"deepseek-v4-pro\"\n")
+                .expect("test config");
+        assert!(apply_to_config(&mut config, &split));
+        let subagents = config.subagents.as_ref().expect("[subagents] kept");
+        assert_eq!(subagents.default_model.as_deref(), Some("deepseek-v4-pro"));
+        assert_eq!(subagents.review_model.as_deref(), Some("deepseek-v4-pro"));
+
+        // Without a primary to pin them to, the deliberating roles follow
+        // the secondary like every other child.
+        let secondary_only = PresetDefinitionToml {
+            subagent_model: Some("deepseek-v4-flash".to_string()),
+            ..PresetDefinitionToml::default()
+        };
+        let mut config = Config::default();
+        assert!(!apply_to_config(&mut config, &secondary_only));
+        let subagents = config.subagents.as_ref().expect("[subagents] baselined");
+        assert_eq!(
+            subagents.default_model.as_deref(),
+            Some("deepseek-v4-flash")
+        );
+        assert_eq!(subagents.review_model, None);
+        assert_eq!(subagents.awaiter_model, None);
     }
 
     #[test]

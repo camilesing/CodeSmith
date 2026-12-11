@@ -255,6 +255,11 @@ A child's model is resolved in this order, first match wins:
    free-form key under `[subagents.models]` (role or type names).
 5. Auto-routing under `--model auto`, else the parent's model.
 
+Step 4 has a preset baseline: a preset's `subagent_model` fills
+`default_model`, and a preset that also names `model` fills `review_model`
+and `awaiter_model` with it — the primary plans and reviews, the secondary
+implements ([PRESETS.md](PRESETS.md)). Explicit `[subagents]` keys still win.
+
 ### Running children on another provider
 
 By default every child uses the parent's provider, so a `model` has to be one

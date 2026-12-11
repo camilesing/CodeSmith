@@ -153,6 +153,15 @@ pub fn catalog() -> &'static [CatalogKey] {
         "max_subagents", KeyKind::Int, Session, true, false,
         "Max subagents", "子代理上限",
         "Maximum concurrent in-process subagents", "进程内子代理并发上限";
+        "subagents.default_model", KeyKind::String, Session, true, false,
+        "Sub-agent model", "子代理模型",
+        "Model for sub-agents without a role model (preset subagent_model)", "未指定角色模型的子代理所用的模型（预设 subagent_model）";
+        "subagents.review_model", KeyKind::String, Session, true, false,
+        "Reviewer model", "评审子代理模型",
+        "Model for review sub-agents; a two-model preset keeps it on the primary", "review 子代理所用的模型；双模型预设将其留在主模型";
+        "subagents.awaiter_model", KeyKind::String, Session, true, false,
+        "Planner model", "规划子代理模型",
+        "Model for plan sub-agents; a two-model preset keeps it on the primary", "plan 子代理所用的模型；双模型预设将其留在主模型";
         "auth_mode", KeyKind::String, Session, false, false,
         "Auth mode", "认证模式",
         "Credential auth mode", "凭据认证模式";
@@ -643,6 +652,15 @@ fn definition_baseline(definition: &PresetDefinitionToml, path: &str) -> Option<
         "approval_policy" => str_of(definition.approval_policy.as_deref()),
         "sandbox_mode" => str_of(definition.sandbox_mode.as_deref()),
         "max_subagents" => definition.max_subagents.map(|n| Json::Number(n.into())),
+        "subagents.default_model" => str_of(definition.subagent_model.as_deref()),
+        // The deliberating roles follow the preset's primary, and only a
+        // preset that names a secondary moves them at all (mirrors the fold).
+        "subagents.review_model" | "subagents.awaiter_model" => str_of(
+            definition
+                .subagent_model
+                .as_deref()
+                .and(definition.model.as_deref()),
+        ),
         "tools.progressive_disclosure" => bool_of(definition.tools_progressive_disclosure),
         "index.enabled" => bool_of(definition.index_enabled),
         "lsp.enabled" => bool_of(definition.lsp_enabled),
@@ -711,6 +729,18 @@ fn effective_value(config: &Config, path: &str) -> Option<Json> {
         "max_subagents" => config
             .max_subagents
             .map(|n| Json::Number(serde_json::Number::from(n as u64))),
+        "subagents.default_model" => s(config
+            .subagents
+            .as_ref()
+            .and_then(|subagents| subagents.default_model.as_deref())),
+        "subagents.review_model" => s(config
+            .subagents
+            .as_ref()
+            .and_then(|subagents| subagents.review_model.as_deref())),
+        "subagents.awaiter_model" => s(config
+            .subagents
+            .as_ref()
+            .and_then(|subagents| subagents.awaiter_model.as_deref())),
         "auth_mode" => s(config.auth_mode.as_deref()),
         "output_mode" => None, // NON_RUNTIME_KEYS: file-layer value
         "log_level" => None,   // NON_RUNTIME_KEYS: file-layer value
@@ -1392,6 +1422,8 @@ mod tests {
                     approval_policy: str_of("approval_policy"),
                     sandbox_mode: str_of("sandbox_mode"),
                     max_subagents: Some(if way { 7 } else { 5 }),
+                    model: str_of("model"),
+                    subagent_model: str_of("subagents.default_model"),
                     tools_progressive_disclosure: bool_of("tools.progressive_disclosure"),
                     features: Some(
                         FEATURE_KEYS
@@ -1435,6 +1467,41 @@ mod tests {
             .map(|entry| entry.path)
             .collect();
         assert_eq!(governed, folded_paths);
+    }
+
+    #[test]
+    fn two_model_preset_presents_its_subagent_baselines() {
+        // A preset naming both models: each catalog row presents the fold's
+        // value, and the tier's baseline is what a file value is compared
+        // against.
+        let split = PresetDefinitionToml {
+            model: Some("deepseek-v4-pro".to_string()),
+            subagent_model: Some("deepseek-v4-flash".to_string()),
+            ..PresetDefinitionToml::default()
+        };
+        let mut folded = Config::default();
+        apply_to_config(&mut folded, &split);
+        let paths = [
+            ("subagents.default_model", "deepseek-v4-flash"),
+            ("subagents.review_model", "deepseek-v4-pro"),
+            ("subagents.awaiter_model", "deepseek-v4-pro"),
+        ];
+        for (path, model) in paths {
+            let expected = Some(Json::String(model.to_string()));
+            assert_eq!(effective_value(&folded, path), expected, "{path}");
+            assert_eq!(definition_baseline(&split, path), expected, "{path}");
+        }
+        // The built-in tiers name neither model: nothing to deviate from.
+        for tier in builtin_catalog().iter() {
+            for (path, _) in paths {
+                assert_eq!(
+                    definition_baseline(&tier.definition, path),
+                    None,
+                    "{}: {path}",
+                    tier.name
+                );
+            }
+        }
     }
 
     #[test]

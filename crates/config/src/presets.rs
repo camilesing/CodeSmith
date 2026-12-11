@@ -249,6 +249,19 @@ pub struct PresetDefinitionToml {
     /// Model override (id as accepted by the active provider).
     #[serde(default)]
     pub model: Option<String>,
+    /// The secondary LLM: the model every sub-agent that *executes* runs on
+    /// (implementers, workers, verifiers, explorers) — it baselines
+    /// `[subagents] default_model`. A preset that also names `model` keeps
+    /// its deliberating children on that primary: `plan` and `review`
+    /// children are baselined to `model` (`awaiter_model` / `review_model`),
+    /// so the primary plans and reviews while this model writes the code.
+    ///
+    /// Known limitations: it runs on the parent's provider — a child on
+    /// another vendor still takes `[subagents.llm.<key>]` in config.toml —
+    /// and the baselines are static ids, so a mid-session `/model` switch
+    /// moves the main turn only.
+    #[serde(default)]
+    pub subagent_model: Option<String>,
     /// Provider override. Applies at startup; switching providers mid-
     /// session requires a restart because the LLM client is resolved once.
     #[serde(default)]
@@ -380,6 +393,14 @@ impl PresetDefinitionToml {
             && MemoryLevel::from_setting(level).is_none()
         {
             bail!("invalid memory_level '{level}' (expected goldfish | notebook | elephant)");
+        }
+        // The config layer drops a blank role model without a word, which
+        // would leave every child on the parent's model — the opposite of
+        // what this dial says.
+        if let Some(model) = &self.subagent_model
+            && model.trim().is_empty()
+        {
+            bail!("subagent_model cannot be blank — name a model id or omit the key");
         }
         if let Some(tools) = &self.tools {
             for list in [&tools.include, &tools.exclude].into_iter().flatten() {
@@ -1063,6 +1084,7 @@ sandbox_mode = "read-only"
 memory_level = "notebook"
 max_subagents = 2
 model = "deepseek-v4-pro"
+subagent_model = "deepseek-v4-flash"
 index_enabled = false
 lsp_enabled = false
 
@@ -1077,6 +1099,7 @@ web_search = false
         let preset = PresetDefinitionToml::parse_toml(source, "fallback").unwrap();
         assert_eq!(preset.name.as_deref(), Some("review"));
         assert_eq!(preset.max_subagents, Some(2));
+        assert_eq!(preset.subagent_model.as_deref(), Some("deepseek-v4-flash"));
         assert_eq!(preset.index_enabled, Some(false));
         assert_eq!(preset.lsp_enabled, Some(false));
         let tools = preset.tools.unwrap();
@@ -1086,6 +1109,19 @@ web_search = false
         );
         assert_eq!(tools.exclude.unwrap(), vec!["exec_shell"]);
         assert_eq!(preset.features.unwrap().get("subagents"), Some(&false));
+    }
+
+    #[test]
+    fn blank_subagent_model_is_rejected_at_load() {
+        // The config layer drops a blank role model silently; a preset that
+        // names the dial with no id must say so instead of leaving every
+        // child on the parent's model.
+        let err = PresetDefinitionToml::parse_toml("subagent_model = \"  \"\n", "split")
+            .expect_err("blank subagent_model");
+        assert!(
+            err.to_string().contains("subagent_model cannot be blank"),
+            "{err}"
+        );
     }
 
     #[test]

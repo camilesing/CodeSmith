@@ -931,8 +931,9 @@ DeepSeek V4 前缀缓存使得 token 标签很重要。这些数量是分开维�
   它）。未设置时默认
   `full`。预设值是基线——显式键永远优先；偏离会使生效档位显示为
   `diy`。CLI 的 `--preset`（或 `CODESMITH_PRESET`）优先于该键。一个
-  预设捆绑了应用模式、推理档位、记忆级别、工具包含/排除列表、特性
-  覆盖以及资源开关基线——参见 [PRESETS_cn.md](PRESETS_cn.md)。旧版
+  预设捆绑了应用模式、推理档位、记忆级别、主/副模型分工（`model` /
+  `subagent_model`）、工具包含/排除列表、特性覆盖以及资源开关基线——参见
+  [PRESETS_cn.md](PRESETS_cn.md)。旧版
   `mode` 键仍作为弃用别名被接受（`minimal`/`balanced`/`maximal` 分别
   映射到 `simple`/`full`/`all`）。
 - `sandbox_mode`（字符串，可选）：`read-only`、`workspace-write`、`danger-full-access`、`external-sandbox`。
@@ -1012,7 +1013,10 @@ DeepSeek V4 前缀缓存使得 token 标签很重要。这些数量是分开维�
   设为 `false`（或不设置）让 doctor 完全确定性。
 - `subagents.*`（可选）：为 `agent_open` 及相关持久子代理会话设置按
   角色/类型的模型默认值。显式工具 `model` 值优先，其次是角色/类型
-  覆盖，再次是父运行时模型。支持的便捷键有 `default_model`、
+  覆盖，再次是父运行时模型。预设的 `subagent_model` 为 `default_model`
+  提供基线；预设同时写了 `model` 时，也用它填充 `review_model` /
+  `awaiter_model`（见 [PRESETS_cn.md](PRESETS_cn.md)）。支持的便捷键有
+  `default_model`、
   `worker_model`、`explorer_model`、`awaiter_model`、`review_model`、
   `custom_model`、`max_concurrent`、`api_timeout_secs`、
   `inherit_full_registry` 和 `external_provider`；自由的角色/类型键放在

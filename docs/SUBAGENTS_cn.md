@@ -220,6 +220,11 @@ todo 或计划状态时，使用分叉会话。
    `[subagents.models]` 下的自由键（角色名或类型名）。
 5. `--model auto` 下的自动路由，否则为父代理的模型。
 
+第 4 步有预设基线：预设的 `subagent_model` 填充 `default_model`；预设同时
+写了 `model` 时，用它填充 `review_model` 和 `awaiter_model`——主 LLM 规划
+和审查，副 LLM 执行（见 [PRESETS_cn.md](PRESETS_cn.md)）。显式的
+`[subagents]` 键仍然优先。
+
 ### 让子代理运行在另一个 provider 上
 
 默认每个子代理都使用父代理的 provider，因此 `model` 必须是该 provider 提供的模型。

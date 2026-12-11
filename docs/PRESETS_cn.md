@@ -100,6 +100,7 @@ sandbox_mode = "read-only"      # read-only | workspace-write | danger-full-acce
 memory_level = "notebook"       # goldfish | notebook | elephant
 max_subagents = 2
 model = "deepseek-v4-pro"
+subagent_model = "deepseek-v4-flash"  # 副 LLM：执行类子代理（plan/review 留在 `model`）
 provider = "deepseek"           # 仅启动时生效；切换需重启
 
 # 资源开关基线（填充式，与 config.toml 同名词表）
@@ -132,10 +133,21 @@ web_search = false
 只保留你显式保存的内容（`# note`、`/remember`），`elephant` 开启带预算与
 衰减的 Knowledge On Demand。
 
+**双模型分工**（`model` + `subagent_model`）。`model` 是主 LLM：主循环负责
+规划和审查。`subagent_model` 是副 LLM：所有执行类子代理——implementer、
+worker、verifier、explorer——都跑在它上面（`[subagents] default_model`），
+而 `plan` 和 `review` 子代理留在主 LLM 上（`awaiter_model` /
+`review_model`）。两者都是基线：显式的 `[subagents]` 键优先，并报告 `diy`。
+要结构化的分工——主 LLM 完全不能动手改代码——再加
+`app_mode = "coordinator"`。副 LLM 与父代理共用 provider：跨厂商的子代理
+仍需 `[subagents.llm.<key>]`（见 [SUBAGENTS_cn.md](SUBAGENTS_cn.md)）。
+基线是静态 id，会话中 `/model` 切换只影响主循环；内置档位两个旋钮都不设置。
+
 **热切换 vs 需重启。** 应用模式、思考、审批、工具白/黑名单和模型
 下一轮即生效。资源开关（索引、LSP、快照、沙箱运行时、context/capacity 接缝）、
 工具目录拨盘（`tools_progressive_disclosure`）、Provider、
-feature 开关、子代理上限（池在启动时构建一次）和记忆注入在引擎启动时读取——
+feature 开关、子代理上限与模型路由（池及其角色映射在启动时构建一次）
+和记忆注入在引擎启动时读取——
 切换到包含这些字段的预设时，会明确
 提示哪些将在重启后生效。
 

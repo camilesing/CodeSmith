@@ -1039,7 +1039,8 @@ and the capacity controller remains disabled unless configured.
   unset. Preset values are baselines — explicit keys always win; deviations
   report the effective preset as `diy`. The `--preset` CLI flag (or
   `CODESMITH_PRESET`) wins over this key. A preset bundles an app mode,
-  reasoning effort, memory level, tool include/exclude lists, feature
+  reasoning effort, memory level, a primary/secondary model split
+  (`model` / `subagent_model`), tool include/exclude lists, feature
   overrides, and resource-switch baselines — see [PRESETS.md](PRESETS.md).
   The legacy `mode` key is still accepted as a deprecated alias (and
   `minimal`/`balanced`/`maximal` map to `simple`/`full`/`all`).
@@ -1140,7 +1141,10 @@ and the capacity controller remains disabled unless configured.
   fully deterministic.
 - `subagents.*` (optional): per-role/type model defaults for `agent_open` and
   related persistent sub-agent sessions. Explicit tool `model` values win, then role/type
-  overrides, then the parent runtime model. Supported convenience keys are
+  overrides, then the parent runtime model. A preset's `subagent_model`
+  baselines `default_model` — and, when the preset also names `model`,
+  `review_model` / `awaiter_model` with it (see
+  [PRESETS.md](PRESETS.md)). Supported convenience keys are
   `default_model`, `worker_model`, `explorer_model`, `awaiter_model`,
   `review_model`, `custom_model`, `max_concurrent`, `api_timeout_secs`,
   `inherit_full_registry`, and `external_provider`; free-form role/type keys
