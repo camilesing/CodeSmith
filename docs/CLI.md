@@ -316,7 +316,8 @@ found, startup fails loud with the build instructions (`cargo tauri build` in
 `all` selects the same switches as `full` (see
 [PRESETS.md](PRESETS.md)); it is not a deprecated spelling — it stays the
 desktop entry, while `full` itself (and `middle`, its former name) keeps
-the terminal REPL.
+the terminal REPL. It has no tier card of its own: `/preset list` and the
+desktop Presets page present a config naming it as `full`.
 
 The `[desktop]` config table tunes this: `enabled = false` keeps the terminal
 REPL even at preset `all`; `app_path` points at the app bundle/binary to

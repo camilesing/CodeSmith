@@ -23,7 +23,9 @@ preset = "experiment"  # everything on, including preview flags and invasive sea
   effective preset is reported as `diy` (shown in `doctor`, the startup
   log, and `/preset list`). `diy` cannot be selected — it is derived.
 - `all` selects the same switches as `full`, and is the selection that
-  opens the desktop UI in place of the terminal REPL. `middle` is `full`'s
+  opens the desktop UI in place of the terminal REPL; it is not listed
+  among the tiers (`/preset list` and the desktop Presets page present a
+  config naming it as `full`). `middle` is `full`'s
   former name (renamed 2026-12-07): a config still naming it starts on
   `full`.
 - Selection precedence: `--preset` (or `CODESMITH_PRESET`) > the `preset`

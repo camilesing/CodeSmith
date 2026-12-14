@@ -52,7 +52,10 @@ rename the key to stop the notice. A preset file still named `middle.toml`
 keeps resolving to that file, not to the tier.
 
 **`all` selects exactly `full`'s switches** and is not a tier of its own
-(it has no matrix column). It stays selectable because existing configs
+(it has no matrix column and no listing line: `/preset list` and the
+desktop Presets page show `simple`, `full`, `experiment` in tier order,
+then custom presets, and present a config naming `all` under `full`). It
+stays selectable because existing configs
 name it and because it is the name that opens the desktop UI in place of
 the terminal REPL (`--preset all`; see "Desktop UI" in
 [docs/CLI.md](CLI.md)). Until 2026-12-07 `all` was a heavier tier on top

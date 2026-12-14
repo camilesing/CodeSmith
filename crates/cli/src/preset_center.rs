@@ -991,6 +991,20 @@ fn snapshot_with(
     // A selection naming the tier by a former name (`middle`) follows the
     // tier: said here, never dropped.
     warnings.extend(former_name_notice(&selection, &loaded.name));
+    // An alias (`all`) has no card of its own: a selection of it presents
+    // as its tier the same way, and says so — the file keeps the name,
+    // which is the desktop entry.
+    let presented = preset_catalog
+        .alias_tier(&loaded.name)
+        .unwrap_or(loaded.name.as_str())
+        .to_string();
+    if presented != loaded.name {
+        warnings.push(format!(
+            "preset name '{}' selects '{}' (the same switches); it has no tier of its own — \
+             it is the name that opens the desktop UI in place of the terminal REPL",
+            loaded.name, presented
+        ));
+    }
 
     // Present the launch-equivalent view: `codesmith serve` does not fold
     // the preset layer at startup (the REPL path does), so fold the
@@ -1001,7 +1015,7 @@ fn snapshot_with(
     let mut view = startup.clone();
     view.preset_deviated |= crate::presets::apply_to_config(&mut view, &loaded.definition);
     if view.preset.is_none() {
-        view.preset = Some(loaded.name.clone());
+        view.preset = Some(presented.clone());
     }
 
     let tiers: Vec<TierView> = preset_catalog
@@ -1030,12 +1044,17 @@ fn snapshot_with(
     let startup_tier = canonicalize_preset_name(&startup_selection)
         .map(|(name, _)| name)
         .unwrap_or_else(|_| "full".to_string());
-    // A former tier name follows its tier (`middle` → `full`), so it is
-    // compared by what it resolves to: `middle` in the file is not pending
-    // against a process already on `full`. Anything else compares as written.
+    // A former tier name follows its tier (`middle` → `full`), and an alias
+    // resolves to its tier too (`all` → `full`), so both are compared by
+    // what they resolve to: neither in the file is pending against a
+    // process already on the tier's switches. Anything else compares as
+    // written.
     let resolved = |name: &str| match preset_catalog.get_ci(name) {
-        Some(loaded) if loaded.name != name => loaded.name.clone(),
-        _ => name.to_string(),
+        Some(loaded) => preset_catalog
+            .alias_tier(&loaded.name)
+            .unwrap_or(loaded.name.as_str())
+            .to_string(),
+        None => name.to_string(),
     };
     let mut restart_pending = resolved(&selection) != resolved(&startup_tier);
     for entry in catalog() {
@@ -1140,13 +1159,13 @@ fn snapshot_with(
     let effective = if view.preset_deviated || !deviated.is_empty() {
         "diy".to_string()
     } else {
-        loaded.name.clone()
+        presented.clone()
     };
 
     Ok(PresetSnapshot {
         tiers,
         selection: SelectionView {
-            selected: loaded.name.clone(),
+            selected: presented.clone(),
             selected_source: if file_selection.is_some() {
                 "config".to_string()
             } else {
@@ -1560,15 +1579,49 @@ mod tests {
     }
 
     #[test]
+    fn alias_all_presents_full_and_is_not_restart_pending() {
+        // `preset = "all"` is the desktop entry on `full`'s switches. The
+        // alias has no card of its own: the page presents `full`, says why,
+        // and a process already on `full` has nothing to pick up.
+        let (_dir, path) = temp_config("preset = \"all\"\n");
+        let snap =
+            snapshot_with(&Config::default(), &path, &builtin_catalog(), None).expect("snapshot");
+        assert_eq!(snap.selection.selected, "full");
+        assert_eq!(snap.selection.selected_source, "config");
+        assert_eq!(snap.selection.effective, "full");
+        assert!(!snap.restart_pending);
+        assert!(
+            snap.warnings
+                .iter()
+                .any(|warning| warning.contains("'all' selects 'full'")),
+            "{:?}",
+            snap.warnings
+        );
+        // No card and no baseline column of its own: every column is a
+        // listed tier.
+        let listed: Vec<&str> = snap.tiers.iter().map(|tier| tier.name.as_str()).collect();
+        assert_eq!(listed, ["simple", "full", "experiment"]);
+        for key in &snap.keys {
+            for baseline in &key.baselines {
+                assert!(
+                    listed.contains(&baseline.tier.as_str()),
+                    "{}",
+                    baseline.tier
+                );
+            }
+        }
+    }
+
+    #[test]
     fn tier_switch_from_running_selection_is_restart_pending() {
         // The presented view folds the file-selected tier, but the running
         // serve process keeps its startup selection until the next launch —
         // a differing tier is restart-pending like any deviating dial,
         // re-selecting the startup tier is not.
-        let (_dir, path) = temp_config("preset = \"all\"\n");
+        let (_dir, path) = temp_config("preset = \"simple\"\n");
         let snap =
             snapshot_with(&Config::default(), &path, &builtin_catalog(), None).expect("snapshot");
-        assert!(snap.restart_pending, "all selected while running full");
+        assert!(snap.restart_pending, "simple selected while running full");
         std::fs::write(&path, "preset = \"full\"\n").expect("rewrite fixture");
         let snap =
             snapshot_with(&Config::default(), &path, &builtin_catalog(), None).expect("snapshot");
@@ -1781,7 +1834,9 @@ mod tests {
             Some("simple".to_string()),
         )
         .expect("snapshot");
-        assert_eq!(snap.selection.selected, "all");
+        // The file wins over the persisted selection; the alias presents as
+        // its tier (see `alias_all_presents_full_and_is_not_restart_pending`).
+        assert_eq!(snap.selection.selected, "full");
         assert_eq!(snap.selection.selected_source, "config");
     }
 
@@ -1975,6 +2030,14 @@ mod tests {
 
     #[test]
     fn apply_select_preset_writes_key_and_consumes_alias() {
+        // The home is pinned: `apply` loads the user layer, and a developer
+        // file named `all.toml` would turn the alias back into a preset.
+        let _lock = codesmith_agent_runtime::test_support::lock_test_env();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let _home = codesmith_agent_runtime::test_support::EnvVarGuard::set(
+            "CODESMITH_HOME",
+            tmp.path().join("home"),
+        );
         let (_dir, path) = temp_config("mode = \"simple\"\n");
         let startup = folded_startup();
         let snap = apply(
@@ -1989,7 +2052,9 @@ mod tests {
         let text = std::fs::read_to_string(&path).expect("read back");
         assert!(text.contains("preset = \"all\""));
         assert!(!text.contains("mode ="));
-        assert_eq!(snap.selection.selected, "all");
+        // The alias stays selectable by name (the desktop entry) but has no
+        // card: the fresh snapshot presents it as its tier.
+        assert_eq!(snap.selection.selected, "full");
     }
 
     #[test]

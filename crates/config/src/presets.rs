@@ -17,7 +17,9 @@
 //! and was named `middle` until the same day's rename: that name still
 //! resolves, to the tier under its new name ([`FORMER_TIER_NAMES`]), and
 //! `all` remains selectable as a built-in alias of `full`
-//! ([`TIER_ALIASES`]). When the user's
+//! ([`TIER_ALIASES`]) — resolution-only: a listing
+//! ([`PresetCatalog::iter`]) shows the three tiers in order and never the
+//! alias. When the user's
 //! explicit config deviates from the selected tier on any governed key,
 //! the *effective* preset is reported as `diy` (a derived state; it
 //! cannot be selected). `plan` is not a preset: it is an app mode, reached
@@ -67,9 +69,12 @@ pub const TIER_NAMES: &[&str] = &["simple", "full", "experiment"];
 /// resolving, and because the CLI keys its desktop-UI launch on the
 /// resolved name `all` (`crates/cli/src/desktop.rs`).
 /// An alias is not a tier of its own: it has no column in
-/// [`builtin_tier_matrix`] and shares its tier's one definition, so the two
-/// can never drift. A user or project preset file named after an alias
-/// overrides it like any built-in.
+/// [`builtin_tier_matrix`], shares its tier's one definition (so the two
+/// can never drift), and is resolution-only — [`PresetCatalog::iter`]
+/// never lists it, and a selection of it is presented under its tier
+/// ([`PresetCatalog::alias_tier`]). A user or project preset file named
+/// after an alias overrides it like any built-in, and is then a preset of
+/// its own again — listed like the rest.
 pub const TIER_ALIASES: &[(&str, &str)] = &[("all", "full")];
 
 /// Former names of a tier, still accepted wherever a preset name is:
@@ -105,7 +110,7 @@ pub fn canonicalize_preset_name(raw: &str) -> Result<(String, Option<String>)> {
         bail!(
             "'diy' is a derived state, not a preset: it is shown when your \
              explicit config deviates from the selected tier. Pick simple | \
-             full | all | experiment (or a custom preset name)."
+             full | experiment (or a custom preset name)."
         );
     }
     if let Some((from, to)) = DEPRECATED_PRESET_ALIASES
@@ -552,6 +557,8 @@ impl PresetCatalog {
 
     /// Register every [`TIER_ALIASES`] entry as its tier's definition under
     /// the alias name — a copy of one definition, never a second file.
+    /// Resolution-only: `get`/`get_ci` find it, [`iter`](Self::iter) skips
+    /// it.
     fn insert_tier_aliases(&mut self) {
         for &(alias, tier) in TIER_ALIASES {
             // A tier that failed to parse is already recorded in `warnings`.
@@ -710,9 +717,10 @@ impl PresetCatalog {
             })
     }
 
+    /// The listed presets, in [`iter`](Self::iter) order.
     #[must_use]
     pub fn names(&self) -> Vec<&str> {
-        self.presets.keys().map(String::as_str).collect()
+        self.iter().map(|preset| preset.name.as_str()).collect()
     }
 
     #[must_use]
@@ -720,8 +728,33 @@ impl PresetCatalog {
         self.presets.is_empty()
     }
 
+    /// The listed presets: the tiers in [`TIER_NAMES`] order (`simple`,
+    /// `full`, `experiment` — a user or project file overriding a tier by
+    /// name takes its slot), then every other preset by name. A built-in
+    /// alias is resolution-only and never listed; the `/` listing, the
+    /// desktop Presets page and the per-key baseline columns all read this
+    /// one order.
     pub fn iter(&self) -> impl Iterator<Item = &LoadedPreset> {
-        self.presets.values()
+        let mut listed: Vec<&LoadedPreset> = TIER_NAMES
+            .iter()
+            .filter_map(|name| self.presets.get(*name))
+            .collect();
+        listed.extend(self.presets.values().filter(|preset| {
+            !TIER_NAMES.contains(&preset.name.as_str()) && self.alias_tier(&preset.name).is_none()
+        }));
+        listed.into_iter()
+    }
+
+    /// The tier a built-in alias name selects (`all` → `full`), or `None`
+    /// for any other name — including a user or project preset file that
+    /// overrode the alias, which is a preset of its own again.
+    #[must_use]
+    pub fn alias_tier(&self, name: &str) -> Option<&'static str> {
+        let (_, tier) = TIER_ALIASES.iter().find(|(alias, _)| *alias == name)?;
+        match self.presets.get(name) {
+            Some(preset) if matches!(preset.source, PresetSource::BuiltIn) => Some(tier),
+            _ => None,
+        }
     }
 }
 
@@ -890,9 +923,40 @@ mod tests {
         assert_eq!(all.definition.memory_level, full.definition.memory_level);
         assert_eq!(all.definition.tools, full.definition.tools);
         assert_eq!(all.definition.app_mode, full.definition.app_mode);
-        // An alias is not a tier of its own: no column of its own.
+        // An alias is not a tier of its own: no column of its own, and no
+        // line in a listing.
         assert!(!TIER_NAMES.contains(&"all"));
+        assert!(!catalog.names().contains(&"all"));
         assert_eq!(builtin_tier_matrix()[0].1.len(), TIER_NAMES.len());
+    }
+
+    #[test]
+    fn listing_puts_the_tiers_first_in_tier_order_and_hides_the_alias() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("focus.toml"), "max_subagents = 2\n").unwrap();
+        let catalog = PresetCatalog::load_from(Some(tmp.path()), None);
+        let listed: Vec<&str> = catalog.iter().map(|preset| preset.name.as_str()).collect();
+        assert_eq!(listed, ["simple", "full", "experiment", "focus"]);
+        assert_eq!(catalog.names(), listed);
+        // Hidden, still resolvable: the desktop entry keeps its name.
+        assert_eq!(catalog.get_ci("all").unwrap().name, "all");
+        assert_eq!(catalog.alias_tier("all"), Some("full"));
+        assert_eq!(catalog.alias_tier("full"), None);
+        assert_eq!(catalog.alias_tier("focus"), None);
+        assert_eq!(catalog.alias_tier("middle"), None);
+    }
+
+    #[test]
+    fn a_user_file_named_after_the_alias_overrides_it_and_is_listed() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("all.toml"), "max_subagents = 3\n").unwrap();
+        let catalog = PresetCatalog::load_from(Some(tmp.path()), None);
+        let mine = catalog.get_ci("all").unwrap();
+        assert_eq!(mine.source, PresetSource::User);
+        assert_eq!(mine.definition.max_subagents, Some(3));
+        // A preset of its own again: listed, and no longer an alias.
+        assert!(catalog.names().contains(&"all"));
+        assert_eq!(catalog.alias_tier("all"), None);
     }
 
     #[test]

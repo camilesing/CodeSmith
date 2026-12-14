@@ -250,7 +250,8 @@ REPL。找不到应用时启动 fail-loud，错误信息带构建指引（在 `d
 
 `all` 选中的开关与 `full` 完全相同（见
 [PRESETS_cn.md](PRESETS_cn.md)）；它不是弃用写法——它继续作为桌面入口，
-而 `full` 本身（及其旧名 `middle`）保持终端 REPL。
+而 `full` 本身（及其旧名 `middle`）保持终端 REPL。它没有自己的档位卡片：
+`/preset list` 与桌面 Presets 页把写着它的配置呈现为 `full`。
 
 `[desktop]` 配置节可调：`enabled = false` 即使 preset 为 `all` 也保持
 终端 REPL；`app_path` 指向要拉起的应用（也可用 `CODESMITH_DESKTOP_APP`

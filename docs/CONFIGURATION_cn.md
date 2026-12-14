@@ -23,7 +23,8 @@ preset = "experiment"  # 全部开启，含预览特性与侵入式机制
   `diy`（可在 `doctor`、启动日志与 `/preset list` 中看到）。`diy`
   不可被选择——它是派生状态。
 - `all` 选中的开关与 `full` 相同，并且是把终端 REPL 换成桌面 UI 的那个
-  选择。`middle` 是 `full` 的旧名（2026-12-07 改名）：仍写着它的配置会以
+  选择；它不在档位列表里（`/preset list` 与桌面 Presets 页把写着它的配置
+  呈现为 `full`）。`middle` 是 `full` 的旧名（2026-12-07 改名）：仍写着它的配置会以
   `full` 启动。
 - 选择优先级：`--preset`（或 `CODESMITH_PRESET`）> config.toml 的
   `preset` 键 > settings.toml 中持久化的上次 `/preset` 选择 > `full`。

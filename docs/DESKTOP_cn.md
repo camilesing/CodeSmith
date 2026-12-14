@@ -348,8 +348,9 @@ fail-loud 并附构建指引；`[desktop] enabled = false` 显式退出。被拉
   快捷键与字体/主题覆盖即是全部范围，新增插件/账户页需要先明确决定同时
   补上对应后端。
 - Presets 设置区（`desktop/ui/src/preset-center-plugin.ts`，第四个一方
-  插件行）即配置中心：`simple`/`full`/`experiment`（以及开关相同的
-  `all`）与用户/项目自定义档的档位卡片、带逐键恢复的 diy 偏离横幅、带来源徽标
+  插件行）即配置中心：按档位顺序排列的 `simple`/`full`/`experiment` 与
+  用户/项目自定义档的档位卡片（写着 `all` 的配置高亮 `full`——别名没有
+  卡片）、带逐键恢复的 diy 偏离横幅、带来源徽标
   （基线 / 显式 / 默认）的分组拨盘、功能开关矩阵，以及其余 config.toml
   树的只读视图（含未知键，密钥脱敏）。`agentPresets/describe|apply`
   转发到运行时的 `GET/POST /v1/presets[/apply]`
