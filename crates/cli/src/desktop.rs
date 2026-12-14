@@ -293,14 +293,16 @@ async fn start_vite(ui_dir: &Path) -> Result<tokio::process::Child> {
         .spawn()
         .with_context(|| format!("spawn vite in {}", ui_dir.display()))?;
     println!("codesmith ui: vite starting on :{DEV_UI_PORT}");
-    for _ in 0..60 {
+    // 50ms steps: vite answers in ~200ms, and a coarser poll made every
+    // launch wait a whole extra tick for it. Same 30s budget.
+    for _ in 0..600 {
         if port_serving(DEV_UI_PORT).await {
             return Ok(child);
         }
         if let Some(status) = child.try_wait()? {
             bail!("vite exited before serving ({status})");
         }
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
     let _ = child.start_kill();
     bail!("vite did not serve on :{DEV_UI_PORT} within 30s");
