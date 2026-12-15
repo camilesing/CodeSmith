@@ -65,6 +65,35 @@ g.__CODESMITH_CLIENT_VERSION__ = __CODESMITH_CLIENT_VERSION__
   }
 }
 
+// Native window chrome follows the app theme: the vendored theme presenter
+// writes the resolved scheme to `html[data-ds-theme-source]` (`light`, `dark`,
+// or `system`). That drives the CSS palette, but the macOS title bar follows the
+// window's NSAppearance and stays at the OS scheme until the shell overrides
+// it — a dark UI under a light OS showed a white title bar. Forward every
+// change; `system` clears the override so the bar follows macOS again.
+// `__TAURI__` is the Tauri global API (`app.withGlobalTauri`); the browser
+// preview runs without the shell and skips the sync.
+{
+  type TauriGlobal = {
+    __TAURI__?: { core?: { invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> } }
+  }
+  const invoke = (globalThis as TauriGlobal).__TAURI__?.core?.invoke
+  const sourceAttribute = 'data-ds-theme-source'
+  let sent: string | null = null
+  const syncNativeTheme = (): void => {
+    if (invoke === undefined) return
+    const source = document.documentElement.getAttribute(sourceAttribute)
+    if (source === sent) return
+    sent = source
+    const theme = source === 'dark' || source === 'light' ? source : null
+    void invoke('set_window_theme', { theme }).catch((error: unknown) => {
+      console.warn('codesmith desktop: native window theme sync failed', error)
+    })
+  }
+  new MutationObserver(syncNativeTheme).observe(document.documentElement, { attributeFilter: [sourceAttribute] })
+  syncNativeTheme()
+}
+
 // First-party plugin rows ride the module queue: the graph lists them, the
 // factory is our statically imported namespace (never fetched over a URL).
 // The first-party header actions (ticket board, subagent catalog) borrow the

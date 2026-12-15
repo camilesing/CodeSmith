@@ -62,12 +62,38 @@ fn bridge_port(value: Option<&str>) -> Result<u16, String> {
     }
 }
 
+/// Map the webview's published theme source (`html[data-ds-theme-source]`) to
+/// the native window theme: `light`/`dark` force the appearance, `system`/none
+/// clear the override so the window follows macOS again. Any other value is a
+/// protocol error, never a silent fallback.
+fn window_theme(theme: Option<&str>) -> Result<Option<tauri::Theme>, String> {
+    match theme {
+        Some("dark") => Ok(Some(tauri::Theme::Dark)),
+        Some("light") => Ok(Some(tauri::Theme::Light)),
+        Some("system") | None => Ok(None),
+        Some(other) => Err(format!("unknown window theme {other:?}")),
+    }
+}
+
+/// Sync the native window appearance (the macOS title bar) with the resolved
+/// UI theme. The vendored theme presenter already projects the palette into
+/// CSS, but the title bar follows the app's NSAppearance, which keeps following
+/// the OS until this override lands — a dark UI under a light OS otherwise
+/// showed a white title bar beside the dark page.
+#[tauri::command]
+fn set_window_theme(window: tauri::WebviewWindow, theme: Option<String>) -> Result<(), String> {
+    window
+        .set_theme(window_theme(theme.as_deref())?)
+        .map_err(|err| err.to_string())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         // The native directory picker (`directoryPicker/pick`) uses the
         // dialog plugin's folder chooser; the bridge holds the AppHandle.
         .plugin(tauri_plugin_dialog::init())
+        .invoke_handler(tauri::generate_handler![set_window_theme])
         .setup(|app| {
             #[cfg(target_os = "macos")]
             set_dock_icon();
@@ -188,5 +214,14 @@ mod tests {
         for bad in ["1421x", "1421 ", "", "0", "70000"] {
             assert!(bridge_port(Some(bad)).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn the_window_theme_maps_ui_sources_and_rejects_unknown() {
+        assert_eq!(window_theme(Some("dark")), Ok(Some(tauri::Theme::Dark)));
+        assert_eq!(window_theme(Some("light")), Ok(Some(tauri::Theme::Light)));
+        assert_eq!(window_theme(Some("system")), Ok(None));
+        assert_eq!(window_theme(None), Ok(None));
+        assert!(window_theme(Some("midnight")).is_err());
     }
 }
