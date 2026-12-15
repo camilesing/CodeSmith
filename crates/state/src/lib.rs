@@ -409,6 +409,41 @@ impl StateStore {
             tx.commit()
                 .context("failed to commit schema init transaction")?;
         }
+        // v2: the desktop's hot-list index (see `WorkspaceIndex`). Derived
+        // and re-queryable — the session/runtime files stay authoritative.
+        if user_version < 2 {
+            let conn = self.conn()?;
+            conn.execute_batch(
+                r#"
+                CREATE TABLE IF NOT EXISTS workspace_index (
+                    workspace TEXT PRIMARY KEY,
+                    session_count INTEGER NOT NULL DEFAULT 0,
+                    last_session_updated_at INTEGER NOT NULL DEFAULT 0,
+                    indexed_at INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS workspace_recent_session (
+                    workspace TEXT NOT NULL,
+                    position INTEGER NOT NULL,
+                    session_id TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    preview TEXT NOT NULL,
+                    model TEXT NOT NULL,
+                    mode TEXT NOT NULL,
+                    archived INTEGER NOT NULL DEFAULT 0,
+                    updated_at INTEGER NOT NULL,
+                    latest_turn_id TEXT,
+                    latest_turn_status TEXT,
+                    PRIMARY KEY (workspace, position),
+                    FOREIGN KEY(workspace) REFERENCES workspace_index(workspace) ON DELETE CASCADE
+                );
+                CREATE INDEX IF NOT EXISTS idx_workspace_recent_session_id
+                    ON workspace_recent_session(session_id);
+                "#,
+            )
+            .context("failed to initialize workspace index schema")?;
+            conn.pragma_update(None, "user_version", 2)
+                .context("failed to set schema user_version to 2")?;
+        }
         Ok(())
     }
 
@@ -1197,7 +1232,206 @@ impl StateStore {
             .with_context(|| format!("failed to delete job {id}"))?;
         Ok(())
     }
+
+    /// Replace the hot-list index with `workspaces` (one whole reconcile,
+    /// in one transaction). Workspaces absent from the input are dropped,
+    /// so the index mirrors the files after every call. Known limitation:
+    /// the write is whole-index, not per-workspace — the input is the full
+    /// list the caller already built, and a partial update would need a
+    /// second merge path for no observable gain.
+    pub fn replace_workspace_index(
+        &self,
+        workspaces: &[IndexedWorkspace],
+        indexed_at: i64,
+    ) -> Result<()> {
+        let mut conn = self.conn()?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .context("failed to begin workspace index transaction")?;
+        tx.execute("DELETE FROM workspace_recent_session", [])
+            .context("failed to clear workspace_recent_session")?;
+        tx.execute("DELETE FROM workspace_index", [])
+            .context("failed to clear workspace_index")?;
+        for ws in workspaces {
+            tx.execute(
+                "INSERT INTO workspace_index (workspace, session_count, last_session_updated_at, indexed_at)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![ws.workspace, ws.session_count as i64, ws.last_session_updated_at, indexed_at],
+            )
+            .with_context(|| format!("failed to index workspace {}", ws.workspace))?;
+            for (position, session) in ws.recent_sessions.iter().enumerate() {
+                tx.execute(
+                    "INSERT INTO workspace_recent_session
+                        (workspace, position, session_id, title, preview, model, mode, archived, updated_at, latest_turn_id, latest_turn_status)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                    params![
+                        ws.workspace,
+                        position as i64,
+                        session.id,
+                        session.title,
+                        session.preview,
+                        session.model,
+                        session.mode,
+                        bool_to_i64(session.archived),
+                        session.updated_at,
+                        session.latest_turn_id,
+                        session.latest_turn_status,
+                    ],
+                )
+                .with_context(|| format!("failed to index session {} of {}", session.id, ws.workspace))?;
+            }
+        }
+        tx.commit().context("failed to commit workspace index")?;
+        Ok(())
+    }
+
+    /// The whole hot-list index, workspaces by most-recently-touched session
+    /// first, each with its recent sessions in stored order. `None` when the
+    /// index has never been written (the caller builds it the hard way).
+    pub fn workspace_index(&self) -> Result<Option<Vec<IndexedWorkspace>>> {
+        let conn = self.conn()?;
+        // MAX() always yields one row; an empty table yields NULL, which
+        // the Option<i64> column type reads as None (a never-written index).
+        let indexed: Option<i64> = conn
+            .query_row("SELECT MAX(indexed_at) FROM workspace_index", [], |row| {
+                row.get::<_, Option<i64>>(0)
+            })
+            .context("failed to read workspace index stamp")?;
+        if indexed.is_none() {
+            return Ok(None);
+        }
+        let mut ws_stmt = conn
+            .prepare(
+                "SELECT workspace, session_count, last_session_updated_at, indexed_at
+                 FROM workspace_index ORDER BY last_session_updated_at DESC",
+            )
+            .context("failed to prepare workspace_index read")?;
+        let workspaces = ws_stmt
+            .query_map([], |row| {
+                Ok(IndexedWorkspace {
+                    workspace: row.get(0)?,
+                    session_count: row.get::<_, i64>(1)? as usize,
+                    last_session_updated_at: row.get(2)?,
+                    indexed_at: row.get(3)?,
+                    recent_sessions: Vec::new(),
+                })
+            })
+            .context("failed to query workspace_index")?
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .context("failed to read workspace_index rows")?;
+        let mut sess_stmt = conn
+            .prepare(
+                "SELECT workspace, session_id, title, preview, model, mode, archived, updated_at, latest_turn_id, latest_turn_status
+                 FROM workspace_recent_session ORDER BY workspace, position",
+            )
+            .context("failed to prepare workspace_recent_session read")?;
+        let sessions = sess_stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    IndexedSession {
+                        id: row.get(1)?,
+                        title: row.get(2)?,
+                        preview: row.get(3)?,
+                        model: row.get(4)?,
+                        mode: row.get(5)?,
+                        archived: i64_to_bool(row.get(6)?),
+                        updated_at: row.get(7)?,
+                        latest_turn_id: row.get(8)?,
+                        latest_turn_status: row.get(9)?,
+                    },
+                ))
+            })
+            .context("failed to query workspace_recent_session")?
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .context("failed to read workspace_recent_session rows")?;
+        let mut by_ws: std::collections::HashMap<String, Vec<IndexedSession>> =
+            std::collections::HashMap::new();
+        for (ws, session) in sessions {
+            by_ws.entry(ws).or_default().push(session);
+        }
+        Ok(Some(
+            workspaces
+                .into_iter()
+                .map(|mut ws| {
+                    ws.recent_sessions = by_ws.remove(&ws.workspace).unwrap_or_default();
+                    ws
+                })
+                .collect(),
+        ))
+    }
+
+    /// Whether the index can still answer the hot list. Fresh means:
+    /// every indexed session still exists on disk with an mtime no newer
+    /// than the last reconcile, and no session file is newer than it either
+    /// (a new or edited session could enter a workspace's recent five).
+    /// Sessions on disk that the index does not carry are fine — the index
+    /// keeps only each workspace's recent rows, by design.
+    pub fn workspace_index_is_fresh(&self, sessions: &[(String, i64)]) -> Result<bool> {
+        let conn = self.conn()?;
+        let indexed_at: Option<i64> = conn
+            .query_row("SELECT MAX(indexed_at) FROM workspace_index", [], |row| {
+                row.get::<_, Option<i64>>(0)
+            })
+            .context("failed to read workspace index stamp")?;
+        let Some(indexed_at) = indexed_at else {
+            return Ok(false);
+        };
+        // Any file written after the last reconcile may change a recent
+        // five — one whole-list check, before the per-row lookups.
+        if sessions.iter().any(|(_, mtime)| *mtime > indexed_at) {
+            return Ok(false);
+        }
+        // Every indexed row must still exist (a deleted session would
+        // otherwise keep showing in the collapsed list).
+        let mut indexed_stmt = conn
+            .prepare("SELECT session_id FROM workspace_recent_session")
+            .context("failed to prepare indexed-session list")?;
+        let indexed_ids = indexed_stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .context("failed to query indexed sessions")?
+            .collect::<std::result::Result<std::collections::HashSet<_>, _>>()
+            .context("failed to read indexed sessions")?;
+        let on_disk: std::collections::HashSet<&str> =
+            sessions.iter().map(|(id, _)| id.as_str()).collect();
+        Ok(indexed_ids.iter().all(|id| on_disk.contains(id.as_str())))
+    }
 }
+
+/// One workspace row in the desktop hot-list index.
+#[derive(Debug, Clone)]
+pub struct IndexedWorkspace {
+    pub workspace: String,
+    pub session_count: usize,
+    /// Unix microseconds of the most recently updated session in this workspace.
+    pub last_session_updated_at: i64,
+    pub indexed_at: i64,
+    /// The most recent `RECENT_SESSIONS_PER_WORKSPACE` sessions, newest first.
+    pub recent_sessions: Vec<IndexedSession>,
+}
+
+/// One recent-session row: what a collapsed sidebar row needs, nothing more.
+/// The transcript, turns and items stay in the session files — a row that is
+/// expanded reads them the way it always did.
+#[derive(Debug, Clone)]
+pub struct IndexedSession {
+    pub id: String,
+    pub title: String,
+    pub preview: String,
+    pub model: String,
+    pub mode: String,
+    pub archived: bool,
+    /// Unix microseconds: the session's `updated_at` at chrono's native
+    /// precision, so the round trip is lossless (seconds reordered rows that
+    /// shared a second; milliseconds still disagreed with the file scan's
+    /// JSON in the sub-millisecond digits — both found by the e2e diff).
+    pub updated_at: i64,
+    pub latest_turn_id: Option<String>,
+    pub latest_turn_status: Option<String>,
+}
+
+/// How many recent sessions each workspace keeps in the hot-list index.
+pub const RECENT_SESSIONS_PER_WORKSPACE: usize = 5;
 
 fn default_state_db_path() -> PathBuf {
     // Same home-override convention as `codesmith_config::codesmith_home`.
@@ -1351,6 +1585,161 @@ fn row_to_thread(row: &rusqlite::Row<'_>) -> rusqlite::Result<ThreadMetadata> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn indexed_session(id: &str, updated_at: i64) -> IndexedSession {
+        IndexedSession {
+            id: id.to_string(),
+            title: format!("title {id}"),
+            preview: format!("preview {id}"),
+            model: "test-model".to_string(),
+            mode: "agent".to_string(),
+            archived: false,
+            updated_at,
+            latest_turn_id: Some(format!("turn_{id}")),
+            latest_turn_status: Some("completed".to_string()),
+        }
+    }
+
+    /// The desktop hot-list index: a whole-index replace round-trips, an
+    /// empty index reads as "never written" so the caller rebuilds, and the
+    /// freshness check flips on a newer session file, a new session, and a
+    /// session deleted from disk.
+    #[test]
+    fn workspace_index_round_trips_and_reports_staleness() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = StateStore::open(Some(dir.path().join("state.db"))).expect("open");
+
+        assert!(
+            store.workspace_index().expect("read empty").is_none(),
+            "a never-written index must read as None, not as an empty list"
+        );
+        assert!(!store.workspace_index_is_fresh(&[]).expect("fresh empty"));
+
+        let indexed_at = 1_000;
+        let workspaces = vec![IndexedWorkspace {
+            workspace: "/ws/a".to_string(),
+            session_count: 2,
+            last_session_updated_at: 900,
+            indexed_at,
+            recent_sessions: vec![indexed_session("s1", 900), indexed_session("s2", 800)],
+        }];
+        store
+            .replace_workspace_index(&workspaces, indexed_at)
+            .expect("write");
+
+        let read = store.workspace_index().expect("read").expect("some");
+        assert_eq!(read.len(), 1);
+        assert_eq!(read[0].workspace, "/ws/a");
+        assert_eq!(read[0].session_count, 2);
+        assert_eq!(read[0].recent_sessions.len(), 2);
+        assert_eq!(read[0].recent_sessions[0].id, "s1");
+        assert_eq!(
+            read[0].recent_sessions[1].latest_turn_status.as_deref(),
+            Some("completed")
+        );
+
+        let stamps = vec![("s1".to_string(), 900), ("s2".to_string(), 800)];
+        assert!(
+            store.workspace_index_is_fresh(&stamps).expect("fresh"),
+            "unchanged files stay fresh"
+        );
+        assert!(
+            !store
+                .workspace_index_is_fresh(&[("s1".to_string(), 1_001)])
+                .expect("stale"),
+            "a session file newer than the index forces a rebuild"
+        );
+        assert!(
+            store
+                .workspace_index_is_fresh(&[
+                    stamps[0].clone(),
+                    stamps[1].clone(),
+                    ("s3".to_string(), 500)
+                ])
+                .expect("fresh"),
+            "an older session the index never carried cannot enter a recent five — still fresh"
+        );
+        assert!(
+            !store
+                .workspace_index_is_fresh(&[
+                    stamps[0].clone(),
+                    stamps[1].clone(),
+                    ("s3".to_string(), 1_050)
+                ])
+                .expect("stale"),
+            "a NEW session (newer than the index) may enter a recent five — rebuild"
+        );
+        assert!(
+            !store
+                .workspace_index_is_fresh(&[stamps[0].clone()])
+                .expect("stale"),
+            "an indexed session gone from disk is stale"
+        );
+
+        // A second replace drops the workspace that is no longer in the input.
+        store
+            .replace_workspace_index(
+                &[IndexedWorkspace {
+                    workspace: "/ws/b".to_string(),
+                    session_count: 1,
+                    last_session_updated_at: 700,
+                    indexed_at: 2_000,
+                    recent_sessions: vec![indexed_session("s9", 700)],
+                }],
+                2_000,
+            )
+            .expect("rewrite");
+        let read = store.workspace_index().expect("read").expect("some");
+        assert_eq!(read.len(), 1);
+        assert_eq!(read[0].workspace, "/ws/b");
+    }
+
+    /// The index must hand back the exact `updated_at` it was given, at
+    /// wire precision: the desktop sorts rows by it, and a truncated round
+    /// trip reordered rows that shared a second and disagreed with the file
+    /// scan's JSON (both found by the e2e diff).
+    #[test]
+    fn workspace_index_preserves_sub_second_precision_and_order() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = StateStore::open(Some(dir.path().join("state.db"))).expect("open");
+        // Three sessions inside one millisecond: only the microsecond
+        // digits order them — the case a milliseconds column got wrong.
+        let base = 1_700_000_000_000_000;
+        let rows = vec![
+            indexed_session("late", base + 901),
+            indexed_session("early", base + 1),
+            indexed_session("mid", base + 500),
+        ];
+        store
+            .replace_workspace_index(
+                &[IndexedWorkspace {
+                    workspace: "/ws".to_string(),
+                    session_count: 3,
+                    last_session_updated_at: base + 901,
+                    indexed_at: 1_700_000_001,
+                    recent_sessions: rows.clone(),
+                }],
+                1_700_000_001,
+            )
+            .expect("write");
+        let read = store.workspace_index().expect("read").expect("some");
+        let sessions = &read[0].recent_sessions;
+        // Stored order (position) is what the reader returns; the caller
+        // sorts by updated_at. Both must carry the exact millisecond stamps.
+        assert_eq!(
+            sessions.iter().map(|s| s.updated_at).collect::<Vec<_>>(),
+            rows.iter().map(|s| s.updated_at).collect::<Vec<_>>(),
+            "every microsecond stamp must round-trip exactly"
+        );
+        assert_eq!(read[0].last_session_updated_at, base + 901);
+        let mut sorted: Vec<_> = sessions.iter().collect();
+        sorted.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
+        assert_eq!(
+            sorted.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+            vec!["late", "mid", "early"],
+            "microsecond digits alone must order rows that share a millisecond"
+        );
+    }
 
     #[test]
     fn unknown_status_strings_fall_back_to_their_default() {

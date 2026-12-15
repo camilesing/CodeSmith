@@ -63,6 +63,13 @@ pub struct RuntimeApiState {
     /// Shared session store (opened once; the per-endpoint
     /// `FileSessionStore::new` reopened the directory on every request).
     sessions: std::sync::Arc<codesmith_session::store::FileSessionStore>,
+    /// The desktop hot-list index (`~/.codesmith/state.db`): workspaces and
+    /// each one's recent sessions, so `/v1/threads/summary` answers from
+    /// SQLite instead of rescanning every session and runtime file. Derived
+    /// data — the files stay authoritative, and the index is rebuilt whenever
+    /// a session file is newer than the last reconcile. `None` when the db
+    /// cannot be opened: the endpoint then runs the file scan it ran before.
+    state_index: Option<std::sync::Arc<codesmith_state::StateStore>>,
     mcp_config_path: PathBuf,
     automations: SharedAutomationManager,
     runtime_token: Option<String>,
@@ -258,6 +265,10 @@ struct ThreadSummary {
     updated_at: chrono::DateTime<Utc>,
     latest_turn_id: Option<String>,
     latest_turn_status: Option<String>,
+    /// Not on the wire (the summary never carried it); the workspace index
+    /// groups rows by it during reconcile.
+    #[serde(skip)]
+    workspace: PathBuf,
 }
 
 #[derive(Debug, Serialize)]
@@ -484,6 +495,15 @@ pub async fn run_http_server(
         runtime_threads,
         cors_origins: options.cors_origins.clone(),
         sessions,
+        // An accelerator, not a dependency: a store that cannot be opened
+        // degrades to the file scan (same posture as `index::build_index_service`).
+        state_index: match codesmith_state::StateStore::open(None) {
+            Ok(store) => Some(std::sync::Arc::new(store)),
+            Err(err) => {
+                tracing::warn!(%err, "state index unavailable; session lists scan files this run");
+                None
+            }
+        },
         mcp_config_path: config.mcp_config_path(),
         automations,
         runtime_token: runtime_token.clone(),
@@ -1226,6 +1246,176 @@ async fn list_threads_summary(
     let limit = query.limit.unwrap_or(50).clamp(1, 500);
     let search = query.search.as_deref().map(str::to_ascii_lowercase);
     let filter = resolve_thread_filter(query.include_archived, query.archived_only);
+
+    // Fast path: the SQLite hot-list index. A search, or a stale/missing
+    // index, falls through to the file scan below (a search previews every
+    // row's transcript, which the index does not carry). Only the collapsed
+    // rows live here — anything expanded still reads the files.
+    if search.is_none()
+        && let Some(store) = state.state_index.as_ref()
+    {
+        let (sessions, mtime_ok) = session_file_stamps(&state).await;
+        let store = store.clone();
+        let stamps = sessions.clone();
+        let fresh_store = store.clone();
+        let fresh = tokio::task::spawn_blocking(move || {
+            if !mtime_ok {
+                return Ok(false);
+            }
+            fresh_store.workspace_index_is_fresh(&stamps)
+        })
+        .await
+        .map_err(|err| ApiError::internal(format!("state index task: {err}")))?
+        .unwrap_or(false);
+        if fresh {
+            let indexed = tokio::task::spawn_blocking(move || store.workspace_index())
+                .await
+                .map_err(|err| ApiError::internal(format!("state index task: {err}")))?
+                .unwrap_or(None);
+            if let Some(indexed) = indexed {
+                let mut rows: Vec<ThreadSummary> = indexed
+                    .into_iter()
+                    .flat_map(|ws| ws.recent_sessions)
+                    .map(|session| ThreadSummary {
+                        updated_at: chrono::DateTime::from_timestamp_micros(session.updated_at)
+                            .unwrap_or_else(chrono::Utc::now),
+                        id: session.id,
+                        title: session.title,
+                        preview: session.preview,
+                        model: session.model,
+                        mode: session.mode,
+                        archived: session.archived,
+                        latest_turn_id: session.latest_turn_id,
+                        latest_turn_status: session.latest_turn_status,
+                        workspace: PathBuf::new(),
+                    })
+                    .collect();
+                rows.sort_by_key(|row| std::cmp::Reverse(row.updated_at));
+                rows.retain(|row| thread_allowed(filter, row.archived));
+                rows.truncate(limit);
+                return Ok(Json(rows));
+            }
+        }
+    }
+
+    let built = build_thread_summaries_from_files(
+        &state,
+        ThreadSummaryBuild {
+            search: search.clone(),
+            filter,
+        },
+    )
+    .await?;
+    // Reconcile the index from the rows just built (no second scan). The
+    // index keeps every workspace's recent sessions, so the write uses the
+    // untruncated list; the response is the client's page.
+    if search.is_none()
+        && let Some(store) = state.state_index.as_ref()
+        && let Err(err) = reconcile_workspace_index(store, &built)
+    {
+        tracing::warn!(%err, "workspace index reconcile skipped");
+    }
+    let mut rows = built;
+    rows.truncate(limit);
+    Ok(Json(rows))
+}
+
+/// Every session file's `(id, mtime)`, plus whether every stamp could be
+/// read (a directory that cannot be listed is not fresh — the file scan
+/// runs and reports the real error).
+async fn session_file_stamps(state: &RuntimeApiState) -> (Vec<(String, i64)>, bool) {
+    let store = state.sessions.clone();
+    tokio::task::spawn_blocking(move || {
+        let dir = store.sessions_dir().to_path_buf();
+        let mut stamps = Vec::new();
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return (stamps, false);
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().is_none_or(|ext| ext != "json") {
+                continue;
+            }
+            let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+                continue;
+            };
+            let Ok(meta) = entry.metadata() else {
+                return (stamps, false);
+            };
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_secs() as i64);
+            stamps.push((stem.to_string(), mtime));
+        }
+        (stamps, true)
+    })
+    .await
+    .unwrap_or((Vec::new(), false))
+}
+
+/// Rewrite the index from freshly built summaries. Sessions are grouped by
+/// their workspace (a runtime row without one falls under the file path
+/// the session metadata names); each group keeps the most recent
+/// `RECENT_SESSIONS_PER_WORKSPACE` rows, and the whole set is replaced.
+fn reconcile_workspace_index(
+    store: &codesmith_state::StateStore,
+    rows: &[ThreadSummary],
+) -> anyhow::Result<()> {
+    use std::collections::HashMap;
+    let mut by_ws: HashMap<PathBuf, Vec<&ThreadSummary>> = HashMap::new();
+    for row in rows {
+        by_ws.entry(row.workspace.clone()).or_default().push(row);
+    }
+    let indexed_at = chrono::Utc::now().timestamp();
+    let workspaces: Vec<codesmith_state::IndexedWorkspace> = by_ws
+        .into_iter()
+        .map(|(workspace, mut sessions)| {
+            sessions.sort_by_key(|row| std::cmp::Reverse(row.updated_at));
+            let last = sessions
+                .first()
+                .map_or(0, |row| row.updated_at.timestamp_micros());
+            codesmith_state::IndexedWorkspace {
+                workspace: workspace.display().to_string(),
+                session_count: sessions.len(),
+                last_session_updated_at: last,
+                indexed_at,
+                recent_sessions: sessions
+                    .into_iter()
+                    .take(codesmith_state::RECENT_SESSIONS_PER_WORKSPACE)
+                    .map(|row| codesmith_state::IndexedSession {
+                        updated_at: row.updated_at.timestamp_micros(),
+                        id: row.id.clone(),
+                        title: row.title.clone(),
+                        preview: row.preview.clone(),
+                        model: row.model.clone(),
+                        mode: row.mode.clone(),
+                        archived: row.archived,
+                        latest_turn_id: row.latest_turn_id.clone(),
+                        latest_turn_status: row.latest_turn_status.clone(),
+                    })
+                    .collect(),
+            }
+        })
+        .collect();
+    store.replace_workspace_index(&workspaces, indexed_at)
+}
+
+struct ThreadSummaryBuild {
+    search: Option<String>,
+    filter: ThreadListFilter,
+}
+
+/// The pre-index path, unchanged: read every runtime thread and session
+/// file, overlay, and project (untruncated — the caller pages, and the
+/// reconcile needs every row to count each workspace). Also the reconcile
+/// source when the index is stale.
+async fn build_thread_summaries_from_files(
+    state: &RuntimeApiState,
+    build: ThreadSummaryBuild,
+) -> Result<Vec<ThreadSummary>, ApiError> {
+    let ThreadSummaryBuild { search, filter, .. } = build;
     let threads = state
         .runtime_threads
         .list_threads(ThreadListFilter::IncludeArchived, None)
@@ -1348,6 +1538,7 @@ async fn list_threads_summary(
             updated_at: thread.updated_at,
             latest_turn_id,
             latest_turn_status: latest_status,
+            workspace: thread.workspace.clone(),
         });
     }
 
@@ -1389,15 +1580,12 @@ async fn list_threads_summary(
             updated_at: meta.updated_at,
             latest_turn_id: (meta.message_count > 0).then(|| format!("turn_sess_{}", meta.id)),
             latest_turn_status: (meta.message_count > 0).then(|| "completed".to_string()),
+            workspace: meta.workspace.clone(),
         });
     }
 
     summaries.sort_by_key(|summary| std::cmp::Reverse(summary.updated_at));
-    if summaries.len() > limit {
-        summaries.truncate(limit);
-    }
-
-    Ok(Json(summaries))
+    Ok(summaries)
 }
 
 fn session_preview(session: &SavedSession) -> Option<String> {
