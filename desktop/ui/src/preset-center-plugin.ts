@@ -59,6 +59,8 @@ interface KeyState {
   descEn: string
   descZh: string
   value: unknown
+  /** What the runtime resolves while `value` is null; null when the runtime has no opinion. */
+  default: unknown
   set: boolean
   source: 'explicit-file' | 'explicit-other' | 'baseline' | 'default'
   baselines: Baseline[]
@@ -128,6 +130,7 @@ const EN: Record<string, string> = {
   secretSet: 'A value is set',
   secretUnset: 'No value set',
   secretClear: 'Clear',
+  unset: 'Not set',
   listHint: 'one entry per line',
   mapHint: 'one key = value per line',
   mapInvalid: 'Invalid line — use key = value',
@@ -170,6 +173,7 @@ const ZH: Record<string, string> = {
   secretSet: '已设置值',
   secretUnset: '未设置',
   secretClear: '清除',
+  unset: '未设置',
   listHint: '每行一项',
   mapHint: '每行一个 key = value',
   mapInvalid: '格式无效——每行一个 key = value',
@@ -218,6 +222,8 @@ const CSS = `
 .cds-pc-switch::after { content: ''; position: absolute; top: 2px; left: 2px; width: 15px; height: 15px; border-radius: 50%; background: #fff; transition: transform 120ms; }
 .cds-pc-switch[data-on='true']::after { transform: translateX(15px); }
 .cds-pc-input, .cds-pc-text { padding: 3px 8px; border: 1px solid var(--dsw-alias-line-2, rgba(128,128,128,.4)); border-radius: var(--dsw-radius-sm); background: transparent; color: var(--dsw-alias-label-primary); font-size: 12px; min-width: 0; flex: 1; }
+.cds-pc-input::placeholder, .cds-pc-text::placeholder { color: var(--dsw-alias-label-tertiary); opacity: 1; }
+.cds-pc-unset { color: var(--dsw-alias-label-tertiary); font-size: 11px; font-style: italic; }
 .cds-pc-text { font-family: var(--dsw-alias-font-mono, monospace); font-size: 11px; line-height: 16px; resize: vertical; }
 .cds-pc-btn { padding: 3px 9px; border: 1px solid var(--dsw-alias-line-2, rgba(128,128,128,.4)); border-radius: var(--dsw-radius-sm); background: transparent; color: var(--dsw-alias-label-secondary); cursor: pointer; font-size: 11px; }
 .cds-pc-btn:hover, .cds-pc-btn:focus-visible { color: var(--dsw-alias-label-primary); border-color: var(--dsw-alias-label-secondary); }
@@ -265,6 +271,13 @@ function textToList(text: string): string[] {
     .split('\n')
     .map(line => line.trim())
     .filter(line => line !== '')
+}
+
+/** A scalar / list / map value as the one text a placeholder can hold. */
+function defaultToText(value: unknown): string {
+  if (Array.isArray(value)) return listToText(value)
+  if (value !== null && typeof value === 'object') return mapToText(value)
+  return value === null || value === undefined ? '' : String(value)
 }
 
 /** Deep clone with one path replaced — the optimistic-update primitive. */
@@ -354,24 +367,37 @@ export function create(load: Load): { inject: string[]; apply: (ctx: PluginConte
       }
 
       function EnumControl(props: { entry: KeyState; onChange: (value: string) => void }) {
-        const current = typeof props.entry.value === 'string' ? props.entry.value : ''
+        // Unset: the runtime's default is what an empty control means —
+        // highlight it (the row badge still says "default"); with no
+        // default either, say so instead of showing a silent control.
+        const current =
+          typeof props.entry.value === 'string'
+            ? props.entry.value
+            : typeof props.entry.default === 'string'
+              ? props.entry.default
+              : ''
         return React.createElement(
           'span',
-          { className: 'cds-pc-seg', role: 'radiogroup' },
-          (props.entry.options ?? []).map(option =>
-            React.createElement(
-              'button',
-              {
-                key: option,
-                type: 'button',
-                role: 'radio',
-                'aria-checked': option === current,
-                'data-on': String(option === current),
-                onClick: () => props.onChange(option),
-              },
-              option,
+          { className: 'cds-pc-control' },
+          React.createElement(
+            'span',
+            { className: 'cds-pc-seg', role: 'radiogroup' },
+            (props.entry.options ?? []).map(option =>
+              React.createElement(
+                'button',
+                {
+                  key: option,
+                  type: 'button',
+                  role: 'radio',
+                  'aria-checked': option === current,
+                  'data-on': String(option === current),
+                  onClick: () => props.onChange(option),
+                },
+                option,
+              ),
             ),
           ),
+          current === '' ? React.createElement('span', { className: 'cds-pc-unset' }, t('unset')) : null,
         )
       }
 
@@ -401,7 +427,7 @@ export function create(load: Load): { inject: string[]; apply: (ctx: PluginConte
         })
       }
 
-      function LinesControl(props: { value: unknown; hint: string; commit: (value: unknown) => void; parse: (text: string) => unknown; invalid: string }) {
+      function LinesControl(props: { value: unknown; placeholder?: string; hint: string; commit: (value: unknown) => void; parse: (text: string) => unknown; invalid: string }) {
         const [draft, setDraft] = useState(null as string | null)
         const initial =
           props.value !== null && typeof props.value === 'object'
@@ -418,6 +444,7 @@ export function create(load: Load): { inject: string[]; apply: (ctx: PluginConte
             className: 'cds-pc-text',
             rows: 3,
             value,
+            placeholder: value === '' ? props.placeholder : undefined,
             spellCheck: false,
             onChange: (event: { target: { value: string } }) => {
               setInvalid(false)
@@ -449,6 +476,14 @@ export function create(load: Load): { inject: string[]; apply: (ctx: PluginConte
         // list the diy banner's chips enumerate (file value vs the selected
         // tier's baseline), so a row is shaded exactly when its chip shows.
         const deviated = props.deviated
+        // An unset control shows what it means at runtime — the server's
+        // `default` as the placeholder / highlighted option — or "unset"
+        // where the runtime has no opinion. Set values speak for themselves.
+        const placeholder = (() => {
+          if (entry.value !== null && entry.value !== undefined) return undefined
+          const text = defaultToText(entry.default)
+          return text === '' ? t('unset') : text
+        })()
 
         const control = (() => {
           if (entry.readOnly || entry.kind === 'table') {
@@ -457,13 +492,15 @@ export function create(load: Load): { inject: string[]; apply: (ctx: PluginConte
               { className: 'cds-pc-readonly' },
               entry.path === 'providers' || entry.path === 'rhai_loop'
                 ? t('readOnlyNote', { where: entry.path === 'providers' ? t('providersWhere') : 'docs/MODS.md' })
-                : t('sourceDefault'),
+                : entry.value === null || entry.value === undefined
+                  ? placeholder ?? t('unset')
+                  : defaultToText(entry.value),
             )
           }
           switch (entry.kind) {
             case 'bool':
               return React.createElement(Switch, {
-                on: entry.value === true,
+                on: entry.value === true || (entry.value == null && entry.default === true),
                 label,
                 onChange: (next: boolean) => props.onSet(entry.path, next),
               })
@@ -477,6 +514,7 @@ export function create(load: Load): { inject: string[]; apply: (ctx: PluginConte
               return React.createElement(TextControl, {
                 key: `int-${entry.set}`,
                 entry: { ...entry, kind: 'string', value: initial },
+                placeholder,
                 commit: (value: string) => {
                   const parsed = Number.parseInt(value, 10)
                   if (Number.isFinite(parsed)) props.onSet(entry.path, parsed)
@@ -489,6 +527,7 @@ export function create(load: Load): { inject: string[]; apply: (ctx: PluginConte
                 React.createElement(TextControl, {
                   key: `text-${entry.set}`,
                   entry,
+                  placeholder,
                   commit: (value: string) => {
                     if (value === '') props.onUnset(entry.path)
                     else props.onSet(entry.path, value)
@@ -505,6 +544,7 @@ export function create(load: Load): { inject: string[]; apply: (ctx: PluginConte
             case 'string-list':
               return React.createElement(LinesControl, {
                 value: entry.value,
+                placeholder,
                 hint: t('listHint'),
                 invalid: t('listHint'),
                 parse: (text: string) => textToList(text),
@@ -516,6 +556,7 @@ export function create(load: Load): { inject: string[]; apply: (ctx: PluginConte
             case 'string-map':
               return React.createElement(LinesControl, {
                 value: entry.value,
+                placeholder,
                 hint: t('mapHint'),
                 invalid: t('mapInvalid'),
                 parse: (text: string) => textToMap(text),

@@ -370,7 +370,11 @@ fail-loud 并附构建指引；`[desktop] enabled = false` 显式退出。被拉
   卡片）、带逐键恢复的 diy 偏离横幅、带来源徽标
   （基线 / 显式 / 默认）的分组拨盘（模型按角色分组——主模型规划与审查、
   副模型执行；遗留的根级 `model` 键留在只读树里）、功能开关矩阵，以及其余 config.toml
-  树的只读视图（含未知键，密钥脱敏）。`agentPresets/describe|apply`
+  树的只读视图（含未知键，密钥脱敏）。未设置的拨盘会显示它在运行时
+  的实际含义：快照为每个键附带从引擎自身构造器（`LspConfig::default()`、
+  `SandboxRuntimeConfig::default()` 等）读出的 `default`，渲染为枚举的
+  高亮选项、开关位置或输入框占位文本；运行时也没有默认值的控件显示"未设置"。
+  `agentPresets/describe|apply`
   转发到运行时的 `GET/POST /v1/presets[/apply]`
   （`crates/cli/src/preset_center.rs`）；修改是经整文档 `Config` 往返校验
   的 `toml_edit` 外科手术式写入，文件不会落到无效状态，注释保留。逐操作

@@ -48,7 +48,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 use toml_edit::DocumentMut;
 
-use crate::config::Config;
+use codesmith_agent_runtime::compaction::strategy::BUILTIN_COMPACTION_STRATEGY;
+use codesmith_agent_runtime::engine::executor_composition::BUILTIN_TURN_EXECUTOR_ID;
+
+use crate::config::{Config, EditConfig, NetworkPolicyToml, SkillsConfig, SnapshotsConfig};
+use crate::sandbox::runtime::{SandboxNetworkConfig, SandboxRuntimeConfig};
 
 // ---------------------------------------------------------------------------
 // Catalog
@@ -432,6 +436,10 @@ pub struct KeyStateView {
     /// the file carries the key, else the fold (masked for secrets: null +
     /// `set`).
     pub value: Json,
+    /// What the runtime resolves when the key is unset ([`runtime_default`])
+    /// — null where the runtime has no opinion. Presented so an unset dial
+    /// can show what it means in practice instead of a blank.
+    pub default: Json,
     /// Whether a secret/path currently holds a value.
     pub set: bool,
     pub source: KeySource,
@@ -897,6 +905,48 @@ fn effective_value(config: &Config, path: &str) -> Option<Json> {
     }
 }
 
+/// What the runtime resolves when a catalog key is unset — the value an
+/// empty control *means*. Read off the same constructors the engine reads
+/// (`SandboxRuntimeConfig::default()`, `LspConfig::default()`, …), never a
+/// second copy of a literal; `Null` where the runtime has no opinion (the
+/// key is genuinely unset: an api key, a base URL, a hook socket path).
+/// Preset-governed keys are filled by the tier before this matters, so
+/// they are not listed.
+///
+/// Known limitations: posture keys (`approval_policy`, `sandbox_mode`) and
+/// `reasoning_effort` resolve per session / per provider, so they carry no
+/// default here; the sandbox filesystem's `exclude_*` switches are the
+/// backend's call (`Option<bool>` all the way down) and stay null.
+fn runtime_default(path: &str) -> Json {
+    let s = |v: String| Json::String(v);
+    let n = |v: u64| Json::Number(v.into());
+    match path {
+        "turn_executor" => s(BUILTIN_TURN_EXECUTOR_ID.to_string()),
+        "telemetry" => Json::Bool(Config::default().telemetry_enabled()),
+        "desktop.enabled" => {
+            // `resolve_desktop_launch` skips only on `Some(false)`.
+            Json::Bool(true)
+        }
+        "compaction.strategy" => s(BUILTIN_COMPACTION_STRATEGY.to_string()),
+        "snapshots.max_age_days" => n(SnapshotsConfig::default().max_age_days),
+        "edit.parse_gate" => Json::Bool(EditConfig::default().parse_gate_enabled()),
+        "skills.registry_url" => s(SkillsConfig::default().registry_url()),
+        "skills.max_install_size_bytes" => n(SkillsConfig::default().max_install_size_bytes()),
+        "lsp.enabled" => Json::Bool(crate::lsp::LspConfig::default().enabled),
+        "lsp.include_warnings" => Json::Bool(crate::lsp::LspConfig::default().include_warnings),
+        "lsp.poll_after_edit_ms" => n(crate::lsp::LspConfig::default().poll_after_edit_ms),
+        "network.default" => s(NetworkPolicyToml::default().default),
+        "sandbox.fail_if_unavailable" => {
+            Json::Bool(SandboxRuntimeConfig::default().fail_if_unavailable)
+        }
+        "sandbox.prefer_bwrap" => Json::Bool(SandboxRuntimeConfig::default().prefer_bwrap),
+        "sandbox.network.allow_managed_domains_only" => {
+            Json::Bool(SandboxNetworkConfig::default().allow_managed_domains_only)
+        }
+        _ => Json::Null,
+    }
+}
+
 fn selection_source(config: &Config, persisted: bool) -> &'static str {
     if config.preset.is_some() || config.mode.is_some() {
         "config"
@@ -1143,6 +1193,7 @@ fn snapshot_with(
             desc_en: entry.desc_en.to_string(),
             desc_zh: entry.desc_zh.to_string(),
             value,
+            default: runtime_default(entry.path),
             set,
             source,
             baselines,
@@ -1545,6 +1596,103 @@ mod tests {
         );
         // A key the tier leaves unset resolves to None (default), not panic.
         assert_eq!(effective_value(&startup, "api_key"), None);
+    }
+
+    /// The `default` column is only as good as its sources: each arm must
+    /// equal what the engine's own constructor resolves, so a default that
+    /// moves in the engine moves here or fails this test.
+    #[test]
+    fn runtime_defaults_are_read_off_the_engines_own_constructors() {
+        let lsp = crate::lsp::LspConfig::default();
+        let sandbox = SandboxRuntimeConfig::default();
+        let skills = SkillsConfig::default();
+        for (path, expected) in [
+            (
+                "turn_executor",
+                Json::String(BUILTIN_TURN_EXECUTOR_ID.to_string()),
+            ),
+            (
+                "compaction.strategy",
+                Json::String(BUILTIN_COMPACTION_STRATEGY.to_string()),
+            ),
+            (
+                "telemetry",
+                Json::Bool(Config::default().telemetry_enabled()),
+            ),
+            (
+                "snapshots.max_age_days",
+                Json::Number(SnapshotsConfig::default().max_age_days.into()),
+            ),
+            (
+                "edit.parse_gate",
+                Json::Bool(EditConfig::default().parse_gate_enabled()),
+            ),
+            ("skills.registry_url", Json::String(skills.registry_url())),
+            (
+                "skills.max_install_size_bytes",
+                Json::Number(skills.max_install_size_bytes().into()),
+            ),
+            ("lsp.enabled", Json::Bool(lsp.enabled)),
+            ("lsp.include_warnings", Json::Bool(lsp.include_warnings)),
+            (
+                "lsp.poll_after_edit_ms",
+                Json::Number(lsp.poll_after_edit_ms.into()),
+            ),
+            (
+                "network.default",
+                Json::String(NetworkPolicyToml::default().default),
+            ),
+            (
+                "sandbox.fail_if_unavailable",
+                Json::Bool(sandbox.fail_if_unavailable),
+            ),
+            ("sandbox.prefer_bwrap", Json::Bool(sandbox.prefer_bwrap)),
+            (
+                "sandbox.network.allow_managed_domains_only",
+                Json::Bool(SandboxNetworkConfig::default().allow_managed_domains_only),
+            ),
+        ] {
+            assert_eq!(runtime_default(path), expected, "{path}");
+        }
+        // Keys the runtime has no opinion on stay null — the page says
+        // "unset", never a made-up value.
+        for path in [
+            "base_url",
+            "api_key",
+            "sandbox_url",
+            "approval_policy",
+            "sandbox_mode",
+        ] {
+            assert_eq!(runtime_default(path), Json::Null, "{path}");
+        }
+    }
+
+    /// An unset dial presents the runtime default beside a null `value`:
+    /// the control stays empty (unset), the page can show what that means.
+    /// A set key's `value` is untouched by its default.
+    #[test]
+    fn an_unset_key_presents_its_runtime_default_without_becoming_a_value() {
+        let (_dir, path) = temp_config("");
+        let startup = Config::default();
+        let snap = snapshot_with(&startup, &path, &builtin_catalog(), None).expect("snapshot");
+        let poll = key_state(&snap, "lsp.poll_after_edit_ms");
+        assert_eq!(poll.value, Json::Null);
+        assert!(!poll.set);
+        assert_eq!(poll.source, KeySource::Default);
+        assert_eq!(poll.default, Json::Number(5000u64.into()));
+        // Set through the file: the file value is the value; the default
+        // rides along untouched, never spliced into the control.
+        let (_dir, path) = temp_config("[lsp]\npoll_after_edit_ms = 250\n");
+        let snap = snapshot_with(&startup, &path, &builtin_catalog(), None).expect("snapshot");
+        let poll = key_state(&snap, "lsp.poll_after_edit_ms");
+        assert_eq!(poll.value, Json::Number(250u64.into()));
+        assert_eq!(poll.default, Json::Number(5000u64.into()));
+        // A key with no runtime default presents null on both columns.
+        let base = key_state(&snap, "base_url");
+        assert_eq!(
+            (base.value.clone(), base.default.clone()),
+            (Json::Null, Json::Null)
+        );
     }
 
     #[test]

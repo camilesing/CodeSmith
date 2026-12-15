@@ -465,7 +465,12 @@ Known limitations of the current implementation:
   reviews, secondary executes — while the legacy root `model` key stays in
   the read-only tree), the feature-flag matrix, and a read-only
   view of the remaining config.toml tree (unknown keys included, secrets
-  masked). `agentPresets/describe|apply` forward to the runtime's
+  masked). An unset dial shows what it means at runtime: the snapshot
+  carries each key's `default` read off the engine's own constructors
+  (`LspConfig::default()`, `SandboxRuntimeConfig::default()`, …), rendered
+  as the highlighted enum option, the switch position or the input
+  placeholder; where the runtime has no opinion the control says "not set".
+  `agentPresets/describe|apply` forward to the runtime's
   `GET/POST /v1/presets[/apply]` (`crates/cli/src/preset_center.rs`); edits
   are surgical `toml_edit` writes validated by a whole-document `Config`
   round-trip, so the file never lands invalid and comments survive.

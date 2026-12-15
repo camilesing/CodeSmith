@@ -15,6 +15,7 @@
 node_modules/
 .vscode/
 .idea/
+.openidea/
 *.swp
 *.swo
 *~
