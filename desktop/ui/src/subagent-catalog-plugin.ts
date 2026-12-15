@@ -107,12 +107,17 @@ const CSS = `
 .cds-subagent-trigger {
   display: inline-flex; align-items: center; gap: 4px; min-height: 28px;
   padding: 3px 6px; border: 0; border-radius: var(--dsw-radius-sm);
-  background: transparent; color: var(--dsw-alias-label-tertiary);
+  /* Full label-primary ink (tertiary read as washed out); hover/focus below
+     match it and only the fill distinguishes the pressed state. */
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
   cursor: pointer; font-size: 12px; line-height: 18px;
 }
-.cds-subagent-trigger:focus-visible { color: var(--dsw-alias-label-secondary); background: var(--dsw-alias-interactive-bg-hover); }
+/* Hover/focus ink matches the resting state; the fill is what marks the
+   hovered/pressed tab. */
+.cds-subagent-trigger:focus-visible { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-interactive-bg-hover); }
 @media (hover: hover) {
-  .cds-subagent-trigger:hover { color: var(--dsw-alias-label-secondary); background: var(--dsw-alias-interactive-bg-hover); }
+  .cds-subagent-trigger:hover { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-interactive-bg-hover); }
 }
 .cds-subagent-count { white-space: nowrap; }
 .cds-subagent-panel {
