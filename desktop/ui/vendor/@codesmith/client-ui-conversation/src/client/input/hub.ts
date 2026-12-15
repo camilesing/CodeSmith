@@ -126,6 +126,14 @@ export class InputHub implements SessionInputResolver {
       popup: () => this.popup(actx),
       inbox: session.projections.faceOf('inbox') as ObservableSnapshot<InboxState | undefined>,
       defaultSink: (text, attachmentIds, mode, signal, accept) => this.sink(session, text, attachmentIds, mode, signal, accept),
+      // The same projection the analytics snapshot reads; addressed subagent
+      // sessions expose no model seat, so their submissions never gate.
+      modelRequiredNotice: () => {
+        if (this.sessions().subagentAddress(session.sessionId) !== undefined) return undefined
+        const model = session.projections.faceOf('modelSelection').getSnapshot() as ModelSelectionProjection | undefined
+        const selection = model?.next ?? model?.lastUsed
+        return selection == null ? this.t('model.required') : undefined
+      },
       quoteRemoveLabel: () => this.t('quote.remove'),
       quoteInsertionAllowed: () => {
         const state = session.getSnapshot()

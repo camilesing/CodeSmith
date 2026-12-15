@@ -74,6 +74,13 @@ export interface SessionInputDeps {
   quoteInsertionAllowed?: () => boolean
   /** Current localized quote removal copy. */
   quoteRemoveLabel?: () => string
+  /**
+   * Localized refusal copy for a plain submission while the session has no
+   * model selected; undefined when submission may proceed (selection set
+   * or a seat-less subagent session). Optional: absent keeps the upstream
+   * behavior — the send rides the provider default.
+   */
+  modelRequiredNotice?: (() => string | undefined) | undefined
   /** Command-plane attachment plumbing (the hub owns the conversation face and the copy). */
   commandAttachments: {
     /** Resolve ordered draft ids to wire payloads without sending them; rejects when an id no longer resolves. */
@@ -406,6 +413,15 @@ export class SessionInputShell implements SessionInput {
     if (before.phase === 'claimed' && this.attachmentIds.length > 0 && before.claim?.attachments !== true) {
       this.notify('error', this.deps.commandAttachments.unsupportedNotice(before.claim?.token ?? before.draft))
       return
+    }
+    // A plain submission without a selected model would silently ride the
+    // provider default; refuse it with one notice and keep the draft.
+    if (before.phase === 'plain' && (before.draft.trim() !== '' || this.attachmentIds.length > 0)) {
+      const modelRequired = this.deps.modelRequiredNotice?.()
+      if (modelRequired !== undefined) {
+        this.notify('error', modelRequired)
+        return
+      }
     }
     this.dispatchRun({
       type: 'enter',

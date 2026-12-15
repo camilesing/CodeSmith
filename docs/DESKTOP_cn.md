@@ -278,8 +278,11 @@ fail-loud 并附构建指引；`[desktop] enabled = false` 显式退出。被拉
   `@codesmith/permission-presets`、`@codesmith/command-feedback`），因此
   客户端的本地化拼写（`/目标`、`/计划`、`/权限`、`/反馈`）能解析到它们。
   `/model` 走 vendored 客户端自己的贡献（经 session/selectModel 的弹窗，
-  已桥接）。REPL 的其余斜杠命令是 REPL 本地的，不进目录，对应 "/" 开头
-  的行照常作为普通 prompt 提交。
+  已桥接）。会话未选择模型时，composer 拒绝普通消息发送——只报一条提示、
+  草稿保留——座位上的「请选择模型」状态不再静默走 provider 默认模型；
+  斜杠命令不受影响（选模型正要靠它），被寻址的 subagent 会话没有模型
+  座位、也不受此门禁限制。REPL 的其余斜杠命令是 REPL 本地的，不进目录，
+  对应 "/" 开头的行照常作为普通 prompt 提交。
 - Models 设置页（`client-ui-settings-models`，桥接在 `host::llm` /
   `host::credentials`）：服务一个名为 `llm-pi-ai` 的设置 namespace——
   页面的通用 OpenAI 兼容编辑器正是按这个 namespace 名选布局（其他名字只

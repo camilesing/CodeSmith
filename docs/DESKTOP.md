@@ -339,7 +339,11 @@ Known limitations of the current implementation:
   `@codesmith/permission-presets`, `@codesmith/command-feedback`), so the
   client's localized spellings (`/目标`, `/计划`, `/权限`, `/反馈`) resolve
   to them. `/model` rides the vendored client's own contribution (a popup
-  over `session/selectModel`, already bridged). The REPL's other slash
+  over `session/selectModel`, already bridged). With no model selected, the
+  composer refuses plain submissions — one notice, draft kept — so the
+  seat's 请选择模型 state cannot silently ride the provider default; slash
+  commands stay exempt (that is how a model gets picked), and addressed
+  subagent sessions expose no seat and never gate. The REPL's other slash
   commands are REPL-local and stay out of the catalog, so their
   "/"-prefixed lines fall through and submit as ordinary prompts.
 - The Models settings page (`client-ui-settings-models`, bridged in

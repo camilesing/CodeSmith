@@ -296,7 +296,136 @@ VENDOR_PATCHES: list[dict[str, str]] = [
         ),
         "replace": "",
     },
+    # CodeSmith: the composer refuses plain submissions while the session has
+    # no model selected — upstream lets the send ride the provider's default,
+    # but CodeSmith providers are BYOK and the seat already reads 请选择模型.
+    # The shell consults a hub-supplied notice callback: the hub reads the
+    # same modelSelection projection its analytics snapshot reads and exempts
+    # addressed subagent sessions (they expose no seat). A refusal keeps the
+    # draft and shows one composer notice; slash commands stay free — that is
+    # how a model gets picked.
+    {
+        "package": "@deepseek-ai/dsh-client-ui-conversation",
+        "files": ["src/client/input/facade.ts"],
+        "find": "  /** Current localized quote removal copy. */\n  quoteRemoveLabel?: () => string\n",
+        "replace": (
+            "  /** Current localized quote removal copy. */\n"
+            "  quoteRemoveLabel?: () => string\n"
+            "  /**\n"
+            "   * Localized refusal copy for a plain submission while the session has no\n"
+            "   * model selected; undefined when submission may proceed (selection set\n"
+            "   * or a seat-less subagent session). Optional: absent keeps the upstream\n"
+            "   * behavior — the send rides the provider default.\n"
+            "   */\n"
+            "  modelRequiredNotice?: (() => string | undefined) | undefined\n"
+        ),
+    },
+    {
+        "package": "@deepseek-ai/dsh-client-ui-conversation",
+        "files": ["src/client/input/facade.ts"],
+        "find": (
+            "    if (before.phase === 'claimed' && this.attachmentIds.length > 0 && before.claim?.attachments !== true) {\n"
+            "      this.notify('error', this.deps.commandAttachments.unsupportedNotice(before.claim?.token ?? before.draft))\n"
+            "      return\n"
+            "    }\n"
+        ),
+        "replace": (
+            "    if (before.phase === 'claimed' && this.attachmentIds.length > 0 && before.claim?.attachments !== true) {\n"
+            "      this.notify('error', this.deps.commandAttachments.unsupportedNotice(before.claim?.token ?? before.draft))\n"
+            "      return\n"
+            "    }\n"
+            "    // A plain submission without a selected model would silently ride the\n"
+            "    // provider default; refuse it with one notice and keep the draft.\n"
+            "    if (before.phase === 'plain' && (before.draft.trim() !== '' || this.attachmentIds.length > 0)) {\n"
+            "      const modelRequired = this.deps.modelRequiredNotice?.()\n"
+            "      if (modelRequired !== undefined) {\n"
+            "        this.notify('error', modelRequired)\n"
+            "        return\n"
+            "      }\n"
+            "    }\n"
+        ),
+    },
+    {
+        "package": "@deepseek-ai/dsh-client-ui-conversation",
+        "files": ["src/client/input/hub.ts"],
+        "find": "      defaultSink: (text, attachmentIds, mode, signal, accept) => this.sink(session, text, attachmentIds, mode, signal, accept),\n",
+        "replace": (
+            "      defaultSink: (text, attachmentIds, mode, signal, accept) => this.sink(session, text, attachmentIds, mode, signal, accept),\n"
+            "      // The same projection the analytics snapshot reads; addressed subagent\n"
+            "      // sessions expose no model seat, so their submissions never gate.\n"
+            "      modelRequiredNotice: () => {\n"
+            "        if (this.sessions().subagentAddress(session.sessionId) !== undefined) return undefined\n"
+            "        const model = session.projections.faceOf('modelSelection').getSnapshot() as ModelSelectionProjection | undefined\n"
+            "        const selection = model?.next ?? model?.lastUsed\n"
+            "        return selection == null ? this.t('model.required') : undefined\n"
+            "      },\n"
+        ),
+    },
+    {
+        "package": "@deepseek-ai/dsh-client-ui-conversation",
+        "files": ["lib/client.js"],
+        "find": "\t\t\t\tif (before.phase === \"claimed\" && this.attachmentIds.length > 0 && before.claim?.attachments !== true) {\n\t\t\t\t\tthis.notify(\"error\", this.deps.commandAttachments.unsupportedNotice(before.claim?.token ?? before.draft));\n\t\t\t\t\treturn;\n\t\t\t\t}\n",
+        "replace": (
+            "\t\t\t\tif (before.phase === \"claimed\" && this.attachmentIds.length > 0 && before.claim?.attachments !== true) {\n"
+            "\t\t\t\t\tthis.notify(\"error\", this.deps.commandAttachments.unsupportedNotice(before.claim?.token ?? before.draft));\n"
+            "\t\t\t\t\treturn;\n"
+            "\t\t\t\t}\n"
+            "\t\t\t\tif (before.phase === \"plain\" && (before.draft.trim() !== \"\" || this.attachmentIds.length > 0)) {\n"
+            "\t\t\t\t\tconst modelRequired = this.deps.modelRequiredNotice?.();\n"
+            "\t\t\t\t\tif (modelRequired !== void 0) {\n"
+            "\t\t\t\t\t\tthis.notify(\"error\", modelRequired);\n"
+            "\t\t\t\t\t\treturn;\n"
+            "\t\t\t\t\t}\n"
+            "\t\t\t\t}\n"
+        ),
+    },
+    {
+        "package": "@deepseek-ai/dsh-client-ui-conversation",
+        "files": ["lib/client.js"],
+        "find": "\t\t\t\t\tcommandAttachments: {\n",
+        "replace": (
+            "\t\t\t\t\tmodelRequiredNotice: () => {\n"
+            "\t\t\t\t\t\tif (this.sessions().subagentAddress(session.sessionId) !== void 0) return void 0;\n"
+            "\t\t\t\t\t\tconst model = session.projections.faceOf(\"modelSelection\").getSnapshot();\n"
+            "\t\t\t\t\t\tconst selection = model?.next ?? model?.lastUsed;\n"
+            "\t\t\t\t\t\treturn selection == null ? this.t(\"model.required\") : void 0;\n"
+            "\t\t\t\t\t},\n"
+            "\t\t\t\t\tcommandAttachments: {\n"
+        ),
+    },
 ]
+
+# The composer's model-required copy, per locale: the dictionary source uses
+# single quotes, the built bundle double quotes, so each find is per file and
+# anchors on the steering-failure line that locale already owns.
+_MODEL_REQUIRED_COPY = [
+    ("插话发送失败，请重试。", "请先选择模型"),
+    ("Steering failed. Try again.", "Select a model first"),
+    ("指示の変更に失敗しました。再試行してください。", "先にモデルを選択してください"),
+    ("La dirección falló. Intentar otra vez.", "Selecciona primero un modelo"),
+    ("La direction a échoué. Essayer à nouveau.", "Sélectionnez un modèle pour continuer"),
+    ("Lenkung versagt. Versuchen Sie es erneut.", "Wähle zuerst ein Modell aus"),
+    ("Рулевое управление не удалось. Попробуйте еще раз.", "Сначала выберите модель"),
+    ("A direção falhou. Tente novamente.", "Selecione primeiro um modelo"),
+]
+VENDOR_PATCHES.extend(
+    {
+        "package": "@deepseek-ai/dsh-client-ui-conversation",
+        "files": ["src/client/locales.ts"],
+        "find": f"  'queue.steerFailed': '{steer}',\n",
+        "replace": f"  'queue.steerFailed': '{steer}',\n  'model.required': '{copy}',\n",
+    }
+    for steer, copy in _MODEL_REQUIRED_COPY
+)
+VENDOR_PATCHES.extend(
+    {
+        "package": "@deepseek-ai/dsh-client-ui-conversation",
+        "files": ["lib/client.js"],
+        "find": f'\t\t\t"queue.steerFailed": "{steer}",\n',
+        "replace": f'\t\t\t"queue.steerFailed": "{steer}",\n\t\t\t"model.required": "{copy}",\n',
+    }
+    for steer, copy in _MODEL_REQUIRED_COPY
+)
 
 # The upstream feedback dialog tells the human the submission includes the
 # session log. CodeSmith stores feedback in a local sidecar and uploads

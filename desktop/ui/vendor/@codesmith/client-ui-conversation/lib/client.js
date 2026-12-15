@@ -15628,6 +15628,13 @@ window.__ModuleLoader__.load({
 					this.notify("error", this.deps.commandAttachments.unsupportedNotice(before.claim?.token ?? before.draft));
 					return;
 				}
+				if (before.phase === "plain" && (before.draft.trim() !== "" || this.attachmentIds.length > 0)) {
+					const modelRequired = this.deps.modelRequiredNotice?.();
+					if (modelRequired !== void 0) {
+						this.notify("error", modelRequired);
+						return;
+					}
+				}
 				this.dispatchRun({
 					type: "enter",
 					mode,
@@ -16182,6 +16189,12 @@ window.__ModuleLoader__.load({
 					},
 					steerQueue: () => {
 						this.steerQueue(session, shell);
+					},
+					modelRequiredNotice: () => {
+						if (this.sessions().subagentAddress(session.sessionId) !== void 0) return void 0;
+						const model = session.projections.faceOf("modelSelection").getSnapshot();
+						const selection = model?.next ?? model?.lastUsed;
+						return selection == null ? this.t("model.required") : void 0;
 					},
 					commandAttachments: {
 						serialize: async (ids) => {
@@ -16785,6 +16798,7 @@ window.__ModuleLoader__.load({
 			"queue.editFailed": "编辑失败：这条消息可能已经开始发送。",
 			"queue.removeFailed": "删除失败：这条消息可能已经开始发送。",
 			"queue.steerFailed": "插话发送失败，请重试。",
+			"model.required": "请先选择模型",
 			"terminal.signal": "信号 {signal}",
 			"terminal.exitCode": "退出码 {code}",
 			"terminal.noExitCode": "未正常退出",
@@ -17172,6 +17186,7 @@ window.__ModuleLoader__.load({
 			"queue.editFailed": "Edit failed: this message may have already started sending.",
 			"queue.removeFailed": "Removal failed: this message may have already started sending.",
 			"queue.steerFailed": "Steering failed. Try again.",
+			"model.required": "Select a model first",
 			"terminal.signal": "signal {signal}",
 			"terminal.exitCode": "exit code {code}",
 			"terminal.noExitCode": "no exit code",
@@ -17559,6 +17574,7 @@ window.__ModuleLoader__.load({
 			"queue.editFailed": "編集に失敗しました。このメッセージはすでに送信が開始されている可能性があります。",
 			"queue.removeFailed": "削除に失敗しました。このメッセージはすでに送信が開始されている可能性があります。",
 			"queue.steerFailed": "指示の変更に失敗しました。再試行してください。",
+			"model.required": "先にモデルを選択してください",
 			"terminal.signal": "シグナル {signal}",
 			"terminal.exitCode": "終了コード {code}",
 			"terminal.noExitCode": "終了コードなし",
@@ -17941,6 +17957,7 @@ window.__ModuleLoader__.load({
 			"queue.editFailed": "Error de edición: es posible que este mensaje ya haya comenzado a enviarse.",
 			"queue.removeFailed": "Error al eliminar: es posible que este mensaje ya haya comenzado a enviarse.",
 			"queue.steerFailed": "La dirección falló. Intentar otra vez.",
+			"model.required": "Selecciona primero un modelo",
 			"terminal.signal": "señal {signal}",
 			"terminal.exitCode": "código de salida {code}",
 			"terminal.noExitCode": "sin código de salida",
@@ -18328,6 +18345,7 @@ window.__ModuleLoader__.load({
 			"queue.editFailed": "Échec de la modification\xA0: l'envoi de ce message a peut-être déjà commencé.",
 			"queue.removeFailed": "Échec de la suppression\xA0: l'envoi de ce message a peut-être déjà commencé.",
 			"queue.steerFailed": "La direction a échoué. Essayer à nouveau.",
+			"model.required": "Sélectionnez un modèle pour continuer",
 			"terminal.signal": "signal {signal}",
 			"terminal.exitCode": "code de sortie {code}",
 			"terminal.noExitCode": "pas de code de sortie",
@@ -18715,6 +18733,7 @@ window.__ModuleLoader__.load({
 			"queue.editFailed": "Bearbeitung fehlgeschlagen: Der Versand dieser Nachricht wurde möglicherweise bereits gestartet.",
 			"queue.removeFailed": "Fehler beim Entfernen: Der Versand dieser Nachricht wurde möglicherweise bereits gestartet.",
 			"queue.steerFailed": "Lenkung versagt. Versuchen Sie es erneut.",
+			"model.required": "Wähle zuerst ein Modell aus",
 			"terminal.signal": "Signal {signal}",
 			"terminal.exitCode": "Exit-Code {code}",
 			"terminal.noExitCode": "kein Exit-Code",
@@ -19102,6 +19121,7 @@ window.__ModuleLoader__.load({
 			"queue.editFailed": "Не удалось изменить: возможно, это сообщение уже начало отправляться.",
 			"queue.removeFailed": "Удаление не удалось: возможно, это сообщение уже начало отправляться.",
 			"queue.steerFailed": "Рулевое управление не удалось. Попробуйте еще раз.",
+			"model.required": "Сначала выберите модель",
 			"terminal.signal": "сигнал {signal}",
 			"terminal.exitCode": "код выхода {code}",
 			"terminal.noExitCode": "нет кода выхода",
@@ -19489,6 +19509,7 @@ window.__ModuleLoader__.load({
 			"queue.editFailed": "Falha na edição: esta mensagem pode já ter começado a ser enviada.",
 			"queue.removeFailed": "Falha na remoção: esta mensagem pode já ter começado a ser enviada.",
 			"queue.steerFailed": "A direção falhou. Tente novamente.",
+			"model.required": "Selecione primeiro um modelo",
 			"terminal.signal": "sinal {signal}",
 			"terminal.exitCode": "código de saída {code}",
 			"terminal.noExitCode": "sem código de saída",
