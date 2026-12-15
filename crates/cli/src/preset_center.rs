@@ -11,6 +11,12 @@
 //! `explicit-other` (env / CLI flag / project overlay — visible, not
 //! editable-away); the rest are `default`.
 //!
+//! A key's `value` is what the control holds — the next launch's: the file
+//! value when the file carries the key, else the fold. The running fold's
+//! copy is compared against it for `restartPending`, never presented in its
+//! place: doing so made every edit snap back to the startup value on the
+//! fresh snapshot, so no other choice could be selected before a restart.
+//!
 //! Writes are surgical `toml_edit` operations validated by deserializing
 //! the whole document into [`crate::config::Config`] before persisting, so
 //! the file can never be written invalid, and comments/unknown keys always
@@ -418,7 +424,8 @@ pub struct KeyStateView {
     pub label_zh: String,
     pub desc_en: String,
     pub desc_zh: String,
-    /// Effective value in the running process (masked for secrets: null +
+    /// The value the control holds — the next launch's: the file value when
+    /// the file carries the key, else the fold (masked for secrets: null +
     /// `set`).
     pub value: Json,
     /// Whether a secret/path currently holds a value.
@@ -1066,13 +1073,17 @@ fn snapshot_with(
         let baseline = definition_baseline(&loaded.definition, entry.path);
         // File-layer keys (model / output_mode / log_level) are not carried
         // by the folded Config — the file value *is* the effective one.
-        let effective = if NON_RUNTIME_KEYS.contains(&entry.path) {
+        let running = if NON_RUNTIME_KEYS.contains(&entry.path) {
             file_value.clone()
         } else {
             effective_value(&view, entry.path)
         };
-        let set = effective.is_some();
-        let mut value = effective.unwrap_or(Json::Null);
+        // The page edits the file for the next launch, so a file value is
+        // what the control holds; the running fold's copy only feeds the
+        // restart comparison below.
+        let presented = file_value.clone().or_else(|| running.clone());
+        let set = presented.is_some();
+        let mut value = presented.unwrap_or(Json::Null);
         let source = if file_raw_present {
             KeySource::ExplicitFile
         } else if entry.preset_governed
@@ -1092,7 +1103,10 @@ fn snapshot_with(
         // The `preset` key compares by what each name resolves to: `middle`
         // in the file is the running `full` — nothing to pick up on restart.
         let same_preset = entry.path == "preset"
-            && match (file_value.as_ref(), value.as_str()) {
+            && match (
+                file_value.as_ref(),
+                running.as_ref().and_then(|v| v.as_str()),
+            ) {
                 (Some(Json::String(file)), Some(running)) => resolved(file) == resolved(running),
                 _ => false,
             };
@@ -1102,7 +1116,7 @@ fn snapshot_with(
         // read-only passthroughs: their presence in the file is not a
         // pending change.
         if file_raw_present
-            && file_value.as_ref() != Some(&value)
+            && file_value.as_ref() != running.as_ref()
             && !same_preset
             && !matches!(entry.kind, KeyKind::Secret | KeyKind::Table)
         {
@@ -1963,14 +1977,48 @@ mod tests {
         assert!(text.contains("# keep"));
         assert!(text.contains("[memory]"));
         assert!(text.contains("enabled = false"));
-        // The *running* fold still has the old value — that is exactly what
-        // restartPending reports; the file tree carries the new one.
-        assert_eq!(key_state(&snap, "memory.enabled").value, Json::Bool(true));
+        // The control holds the file value (the next launch's); the *running*
+        // fold still has the old one — exactly what restartPending reports.
+        let memory = key_state(&snap, "memory.enabled");
+        assert_eq!(memory.value, Json::Bool(false));
+        assert_eq!(memory.source, KeySource::ExplicitFile);
         assert_eq!(
             snap.file_tree.pointer("/memory/enabled"),
             Some(&Json::Bool(false))
         );
         assert!(snap.restart_pending);
+    }
+
+    #[test]
+    fn apply_set_presents_the_file_value_so_the_control_holds_the_choice() {
+        // A startup fold on `high` (what the serve process launched with):
+        // choosing `low` writes the file, and the fresh snapshot must present
+        // `low`. Presenting the running `high` made the segmented control snap
+        // back on every click — no tier but the startup one could be selected.
+        let (_dir, path) = temp_config("reasoning_effort = \"high\"\n");
+        let mut startup = Config::default();
+        startup.reasoning_effort = Some("high".to_string());
+        let snap = apply(
+            &[PresetOp::Set {
+                path: "reasoning_effort".to_string(),
+                value: Json::String("low".to_string()),
+            }],
+            &startup,
+            Path::new("/nonexistent-workspace"),
+            &path,
+        )
+        .expect("apply");
+        let key = key_state(&snap, "reasoning_effort");
+        assert_eq!(key.value, Json::String("low".to_string()));
+        assert_eq!(key.source, KeySource::ExplicitFile);
+        assert!(key.resettable);
+        // The running process still folds `high` until restart: said here.
+        assert!(snap.restart_pending);
+        assert!(
+            std::fs::read_to_string(&path)
+                .expect("read back")
+                .contains("reasoning_effort = \"low\"")
+        );
     }
 
     #[test]
