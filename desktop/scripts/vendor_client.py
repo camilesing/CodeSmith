@@ -615,6 +615,727 @@ VENDOR_PATCHES.extend(
     ]
 )
 
+# CodeSmith desktop — the workspace browser's Workspace group order. Upstream
+# orders the Workspace sections by the Host registry alone (drag writes it);
+# the view-options menu only orders Sessions. The view store gains
+# `workspaceOrderBy` ('manual' = registry order, the default every existing
+# snapshot reads; 'recent' = each group by its latest Session, newest first,
+# ties keeping the registry order and Ungrouped still trailing), the menu
+# gains a "Project order" section over it, and the Workspace row drag — the
+# manual-order gesture — is off under 'recent'. Entries are per file: the TS
+# source and the built bundle differ in shape, and bundle tokens are written
+# in the upstream vocabulary so the rewriter lands on the vendored text.
+VENDOR_PATCHES.extend(
+    [
+        {
+            "package": "@deepseek-ai/dsh-client-ui-workspace",
+            "files": ["src/client/tree.ts"],
+            "find": "export type SessionOrderBy = 'manual' | 'updated'\n",
+            "replace": "export type SessionOrderBy = 'manual' | 'updated'\n"
+            "/** Workspace group order: the Host registry order (drag) or each group's latest Session, newest first. */\n"
+            "export type WorkspaceOrderBy = 'manual' | 'recent'\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-workspace",
+            "files": ["src/client/tree.ts"],
+            "find": "  /** Browser-local order for Sessions without a backing Workspace account. */\n"
+            "  ungroupedOrder?: readonly string[]\n"
+            "}\n",
+            "replace": "  /** Browser-local order for Sessions without a backing Workspace account. */\n"
+            "  ungroupedOrder?: readonly string[]\n"
+            "  /** Workspace group order; absent reads as the Host registry order. */\n"
+            "  workspaceOrderBy?: WorkspaceOrderBy\n"
+            "}\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-workspace",
+            "files": ["src/client/tree.ts"],
+            "find": " * recency before that order is initialized.\n"
+            " */\n"
+            "function groupByWorkspace(\n"
+            "  list: SessionListState,\n"
+            "  workspaces: readonly WorkspaceView[],\n"
+            "  archived: ReadonlySet<SessionId>,\n"
+            "  archivedFilter: ArchivedFilter,\n"
+            "  ungroupedOrder: readonly string[] | undefined,\n"
+            "): Group[] {\n",
+            "replace": " * recency before that order is initialized. With `workspaceOrderBy` 'recent'\n"
+            " * the Workspace groups list by each one's latest Session instead, the\n"
+            " * Ungrouped bucket still trailing.\n"
+            " */\n"
+            "function groupByWorkspace(\n"
+            "  list: SessionListState,\n"
+            "  workspaces: readonly WorkspaceView[],\n"
+            "  archived: ReadonlySet<SessionId>,\n"
+            "  archivedFilter: ArchivedFilter,\n"
+            "  ungroupedOrder: readonly string[] | undefined,\n"
+            "  workspaceOrderBy: WorkspaceOrderBy | undefined,\n"
+            "): Group[] {\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-workspace",
+            "files": ["src/client/tree.ts"],
+            "find": "      orderedUngrouped(stray, ungroupedOrder, list.byId),\n"
+            "    ))\n"
+            "  }\n"
+            "  return groups\n"
+            "}\n",
+            "replace": "      orderedUngrouped(stray, ungroupedOrder, list.byId),\n"
+            "    ))\n"
+            "  }\n"
+            "  if (workspaceOrderBy === 'recent') {\n"
+            "    // Newest Workspace first; every member Session counts, archived or\n"
+            "    // filtered out. Ties keep the registry order (the sort is stable) and\n"
+            "    // the Ungrouped bucket keeps trailing.\n"
+            "    const lastUsed = new Map(workspaces.map((workspace) => [\n"
+            "      workspace.workspaceId,\n"
+            "      workspace.sessionIds.reduce((latest, id) => Math.max(latest, list.byId[id]?.updatedAt ?? 0), 0),\n"
+            "    ]))\n"
+            "    const recency = (group: Group): number => group.workspaceId === undefined ? -Infinity : lastUsed.get(group.workspaceId) ?? 0\n"
+            "    groups.sort((a, b) => recency(b) - recency(a))\n"
+            "  }\n"
+            "  return groups\n"
+            "}\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-workspace",
+            "files": ["src/client/tree.ts"],
+            "find": " * @param view - local expansion arrays.\n"
+            " * @returns group sections in render order.\n",
+            "replace": " * @param view - local expansion arrays and the Workspace group order.\n"
+            " * @returns group sections in render order.\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-workspace",
+            "files": ["src/client/tree.ts"],
+            "find": "groupByWorkspace(list, workspaces, archived, rowState.archivedFilter, view.ungroupedOrder)) {\n",
+            "replace": "groupByWorkspace(list, workspaces, archived, rowState.archivedFilter, view.ungroupedOrder, view.workspaceOrderBy)) {\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-workspace",
+            "files": ["src/client/stores.ts"],
+            "find": "import { reconcileManualOrder, type ArchivedFilter, type SessionRowState } from './tree.ts'\n",
+            "replace": "import { reconcileManualOrder, type ArchivedFilter, type SessionRowState, type WorkspaceOrderBy } from './tree.ts'\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-workspace",
+            "files": ["src/client/stores.ts"],
+            "find": "  /** Archived-row visibility; omitted in pre-filter v5 snapshots and read as 'default'. */\n"
+            "  archivedFilter?: ArchivedFilter\n"
+            "}\n",
+            "replace": "  /** Archived-row visibility; omitted in pre-filter v5 snapshots and read as 'default'. */\n"
+            "  archivedFilter?: ArchivedFilter\n"
+            "  /** Workspace group order: the Host registry order (drag) or each group's latest Session; omitted in older snapshots and read as 'manual'. */\n"
+            "  workspaceOrderBy?: WorkspaceOrderBy\n"
+            "}\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-workspace",
+            "files": ["src/client/stores.ts"],
+            "find": "  ) => void\n"
+            "  setGroupExpanded: (draft: WorkspaceViewState, key: string, expanded: boolean) => void\n",
+            "replace": "  ) => void\n"
+            "  setWorkspaceOrderBy: (draft: WorkspaceViewState, mode: WorkspaceOrderBy) => void\n"
+            "  setGroupExpanded: (draft: WorkspaceViewState, key: string, expanded: boolean) => void\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-workspace",
+            "files": ["src/client/stores.ts"],
+            "find": "      sessionOrderByAccount: {},\n"
+            "      archivedFilter: 'default',\n"
+            "    }),\n",
+            "replace": "      sessionOrderByAccount: {},\n"
+            "      archivedFilter: 'default',\n"
+            "      workspaceOrderBy: 'manual',\n"
+            "    }),\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-workspace",
+            "files": ["src/client/stores.ts"],
+            "find": "        d.orderBy = mode\n"
+            "      },\n"
+            "      setGroupExpanded: (d, key: string, expanded: boolean) => { d.groupExpansion[key] = expanded },\n",
+            "replace": "        d.orderBy = mode\n"
+            "      },\n"
+            "      setWorkspaceOrderBy: (d, mode: WorkspaceOrderBy) => { d.workspaceOrderBy = mode },\n"
+            "      setGroupExpanded: (d, key: string, expanded: boolean) => { d.groupExpansion[key] = expanded },\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-workspace",
+            "files": ["src/client/rows/WorkspaceBrowser.tsx"],
+            "find": "import type { ArchivedFilter, GroupNode, SessionNode, SessionOrderBy, SessionRowState } from '../tree.ts'\n",
+            "replace": "import type { ArchivedFilter, GroupNode, SessionNode, SessionOrderBy, SessionRowState, WorkspaceOrderBy } from '../tree.ts'\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-workspace",
+            "files": ["src/client/rows/WorkspaceBrowser.tsx"],
+            "find": "function ViewOptionsMenu({ groupBy, orderBy, archivedFilter, onGroupPick, onOrderPick, onArchivedFilterPick, t }: {\n"
+            "  groupBy: SessionGroupBy\n"
+            "  orderBy: SessionOrderBy\n"
+            "  archivedFilter: ArchivedFilter\n"
+            "  onGroupPick: (mode: SessionGroupBy) => void\n"
+            "  onOrderPick: (mode: SessionOrderBy) => void\n"
+            "  onArchivedFilterPick: (filter: ArchivedFilter) => void\n",
+            "replace": "function ViewOptionsMenu({ groupBy, orderBy, workspaceOrderBy, archivedFilter, onGroupPick, onOrderPick, onWorkspaceOrderPick, onArchivedFilterPick, t }: {\n"
+            "  groupBy: SessionGroupBy\n"
+            "  orderBy: SessionOrderBy\n"
+            "  workspaceOrderBy: WorkspaceOrderBy\n"
+            "  archivedFilter: ArchivedFilter\n"
+            "  onGroupPick: (mode: SessionGroupBy) => void\n"
+            "  onOrderPick: (mode: SessionOrderBy) => void\n"
+            "  onWorkspaceOrderPick: (mode: WorkspaceOrderBy) => void\n"
+            "  onArchivedFilterPick: (filter: ArchivedFilter) => void\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-workspace",
+            "files": ["src/client/rows/WorkspaceBrowser.tsx"],
+            "find": "        { id: 'updated', label: t('orderBy.updated'), icon: <IconClockOutlineRegular /> },\n"
+            "        { type: 'separator' as const, id: 'archived-filter-separator' },\n",
+            "replace": "        { id: 'updated', label: t('orderBy.updated'), icon: <IconClockOutlineRegular /> },\n"
+            "        { type: 'separator' as const, id: 'workspace-order-separator' },\n"
+            "        { type: 'label' as const, id: 'workspace-order', text: t('workspaceOrderBy.label') },\n"
+            "        { id: 'workspace-manual', label: t('workspaceOrderBy.manual'), icon: <IconChevronsUpDownOutlineRegular /> },\n"
+            "        { id: 'workspace-recent', label: t('workspaceOrderBy.recent'), icon: <IconClockOutlineRegular /> },\n"
+            "        { type: 'separator' as const, id: 'archived-filter-separator' },\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-workspace",
+            "files": ["src/client/rows/WorkspaceBrowser.tsx"],
+            "find": "        groupBy,\n"
+            "        orderBy,\n"
+            "        { default: 'hide-archived', show: 'show-archived', only: 'only-archived' }[archivedFilter],\n",
+            "replace": "        groupBy,\n"
+            "        orderBy,\n"
+            "        workspaceOrderBy === 'recent' ? 'workspace-recent' : 'workspace-manual',\n"
+            "        { default: 'hide-archived', show: 'show-archived', only: 'only-archived' }[archivedFilter],\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-workspace",
+            "files": ["src/client/rows/WorkspaceBrowser.tsx"],
+            "find": "        else if (id === 'manual' || id === 'updated') onOrderPick(id)\n",
+            "replace": "        else if (id === 'manual' || id === 'updated') onOrderPick(id)\n"
+            "        else if (id === 'workspace-manual' || id === 'workspace-recent') onWorkspaceOrderPick(id === 'workspace-recent' ? 'recent' : 'manual')\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-workspace",
+            "files": ["src/client/rows/WorkspaceBrowser.tsx"],
+            "find": "  /** Nest Workspaces under their nearest registered ancestors. */\n"
+            "  nestWorkspaces: boolean\n",
+            "replace": "  /** Nest Workspaces under their nearest registered ancestors. */\n"
+            "  nestWorkspaces: boolean\n"
+            "  /** Workspace group order; 'recent' lists each group by its latest Session and turns Workspace row drag (the manual-order gesture) off. */\n"
+            "  workspaceOrderBy: WorkspaceOrderBy\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-workspace",
+            "files": ["src/client/rows/WorkspaceBrowser.tsx"],
+            "find": "  nestWorkspaces, groupExpansion, setGroupExpanded,\n",
+            "replace": "  nestWorkspaces, workspaceOrderBy, groupExpansion, setGroupExpanded,\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-workspace",
+            "files": ["src/client/rows/WorkspaceBrowser.tsx"],
+            "find": "      expandedGroups,\n"
+            "      ungroupedOrder: ungroupedSessionIds,\n"
+            "    }),\n"
+            "    [list, workspaces, rowState, statuses, expandedGroups, ungroupedSessionIds],\n",
+            "replace": "      expandedGroups,\n"
+            "      ungroupedOrder: ungroupedSessionIds,\n"
+            "      workspaceOrderBy,\n"
+            "    }),\n"
+            "    [list, workspaces, rowState, statuses, expandedGroups, ungroupedSessionIds, workspaceOrderBy],\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-workspace",
+            "files": ["src/client/rows/WorkspaceBrowser.tsx"],
+            "find": "    const workspaceDragProps = workspaceId === undefined ? undefined : {\n",
+            "replace": "    // Workspace row drag is the Manual-order gesture; under 'recent' the\n"
+            "    // registry order is not what the list shows.\n"
+            "    const workspaceDragProps = workspaceId === undefined || workspaceOrderBy === 'recent' ? undefined : {\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-workspace",
+            "files": ["src/client/rows/WorkspaceBrowser.tsx"],
+            "find": "  const orderBy = useStore(s => s.orderBy)\n"
+            "  // Persisted view blobs written before the archived filter existed rehydrate\n",
+            "replace": "  const orderBy = useStore(s => s.orderBy)\n"
+            "  // Older view blobs predate the Workspace group order; they read as the registry order.\n"
+            "  const workspaceOrderBy = useStore(s => s.workspaceOrderBy ?? 'manual')\n"
+            "  // Persisted view blobs written before the archived filter existed rehydrate\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-workspace",
+            "files": ["src/client/rows/WorkspaceBrowser.tsx"],
+            "find": "              groupBy={groupBy}\n"
+            "              orderBy={orderBy}\n"
+            "              archivedFilter={archivedFilter}\n"
+            "              onGroupPick={actions.setGroupBy}\n"
+            "              onOrderPick={(mode) => { actions.setOrderBy(mode, activeSessionOrders) }}\n",
+            "replace": "              groupBy={groupBy}\n"
+            "              orderBy={orderBy}\n"
+            "              workspaceOrderBy={workspaceOrderBy}\n"
+            "              archivedFilter={archivedFilter}\n"
+            "              onGroupPick={actions.setGroupBy}\n"
+            "              onOrderPick={(mode) => { actions.setOrderBy(mode, activeSessionOrders) }}\n"
+            "              onWorkspaceOrderPick={actions.setWorkspaceOrderBy}\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-workspace",
+            "files": ["src/client/rows/WorkspaceBrowser.tsx"],
+            "find": "animationResetKey={`${groupBy}/${orderBy}/${archivedFilter}`}\n",
+            "replace": "animationResetKey={`${groupBy}/${orderBy}/${workspaceOrderBy}/${archivedFilter}`}\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-workspace",
+            "files": ["src/client/rows/WorkspaceBrowser.tsx"],
+            "find": "                nestWorkspaces={groupBy === 'workspace-tree'}\n",
+            "replace": "                nestWorkspaces={groupBy === 'workspace-tree'}\n"
+            "                workspaceOrderBy={workspaceOrderBy}\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-workspace",
+            "files": ["src/client/locales.ts"],
+            "find": "  'orderBy.updated': '最近更新',\n",
+            "replace": "  'orderBy.updated': '最近更新',\n"
+            "  'workspaceOrderBy.label': '项目排序',\n"
+            "  'workspaceOrderBy.manual': '手动排序',\n"
+            "  'workspaceOrderBy.recent': '按最近使用',\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-workspace",
+            "files": ["lib/client.js"],
+            "find": "\t\t\t\"orderBy.updated\": \"最近更新\",\n",
+            "replace": "\t\t\t\"orderBy.updated\": \"最近更新\",\n"
+            "\t\t\t\"workspaceOrderBy.label\": \"项目排序\",\n"
+            "\t\t\t\"workspaceOrderBy.manual\": \"手动排序\",\n"
+            "\t\t\t\"workspaceOrderBy.recent\": \"按最近使用\",\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-workspace",
+            "files": ["src/client/locales.ts"],
+            "find": "  'orderBy.updated': 'Last updated',\n",
+            "replace": "  'orderBy.updated': 'Last updated',\n"
+            "  'workspaceOrderBy.label': 'Project order',\n"
+            "  'workspaceOrderBy.manual': 'Manual',\n"
+            "  'workspaceOrderBy.recent': 'Recently used',\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-workspace",
+            "files": ["lib/client.js"],
+            "find": "\t\t\t\"orderBy.updated\": \"Last updated\",\n",
+            "replace": "\t\t\t\"orderBy.updated\": \"Last updated\",\n"
+            "\t\t\t\"workspaceOrderBy.label\": \"Project order\",\n"
+            "\t\t\t\"workspaceOrderBy.manual\": \"Manual\",\n"
+            "\t\t\t\"workspaceOrderBy.recent\": \"Recently used\",\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-workspace",
+            "files": ["src/client/locales.ts"],
+            "find": "  'orderBy.updated': '最終更新',\n",
+            "replace": "  'orderBy.updated': '最終更新',\n"
+            "  'workspaceOrderBy.label': 'プロジェクトの並び順',\n"
+            "  'workspaceOrderBy.manual': '手動',\n"
+            "  'workspaceOrderBy.recent': '最近の使用順',\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-workspace",
+            "files": ["lib/client.js"],
+            "find": "\t\t\t\"orderBy.updated\": \"最終更新\",\n",
+            "replace": "\t\t\t\"orderBy.updated\": \"最終更新\",\n"
+            "\t\t\t\"workspaceOrderBy.label\": \"プロジェクトの並び順\",\n"
+            "\t\t\t\"workspaceOrderBy.manual\": \"手動\",\n"
+            "\t\t\t\"workspaceOrderBy.recent\": \"最近の使用順\",\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-workspace",
+            "files": ["src/client/locales.ts"],
+            "find": "  'orderBy.updated': 'Última actualización',\n",
+            "replace": "  'orderBy.updated': 'Última actualización',\n"
+            "  'workspaceOrderBy.label': 'Orden de proyectos',\n"
+            "  'workspaceOrderBy.manual': 'Manual',\n"
+            "  'workspaceOrderBy.recent': 'Uso reciente',\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-workspace",
+            "files": ["lib/client.js"],
+            "find": "\t\t\t\"orderBy.updated\": \"Última actualización\",\n",
+            "replace": "\t\t\t\"orderBy.updated\": \"Última actualización\",\n"
+            "\t\t\t\"workspaceOrderBy.label\": \"Orden de proyectos\",\n"
+            "\t\t\t\"workspaceOrderBy.manual\": \"Manual\",\n"
+            "\t\t\t\"workspaceOrderBy.recent\": \"Uso reciente\",\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-workspace",
+            "files": ["src/client/locales.ts"],
+            "find": "  'orderBy.updated': 'Dernière mise à jour',\n",
+            "replace": "  'orderBy.updated': 'Dernière mise à jour',\n"
+            "  'workspaceOrderBy.label': 'Ordre des projets',\n"
+            "  'workspaceOrderBy.manual': 'Manuel',\n"
+            "  'workspaceOrderBy.recent': 'Utilisation récente',\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-workspace",
+            "files": ["lib/client.js"],
+            "find": "\t\t\t\"orderBy.updated\": \"Dernière mise à jour\",\n",
+            "replace": "\t\t\t\"orderBy.updated\": \"Dernière mise à jour\",\n"
+            "\t\t\t\"workspaceOrderBy.label\": \"Ordre des projets\",\n"
+            "\t\t\t\"workspaceOrderBy.manual\": \"Manuel\",\n"
+            "\t\t\t\"workspaceOrderBy.recent\": \"Utilisation récente\",\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-workspace",
+            "files": ["src/client/locales.ts"],
+            "find": "  'orderBy.updated': 'Zuletzt aktualisiert',\n",
+            "replace": "  'orderBy.updated': 'Zuletzt aktualisiert',\n"
+            "  'workspaceOrderBy.label': 'Projektordnung',\n"
+            "  'workspaceOrderBy.manual': 'Manuell',\n"
+            "  'workspaceOrderBy.recent': 'Zuletzt verwendet',\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-workspace",
+            "files": ["lib/client.js"],
+            "find": "\t\t\t\"orderBy.updated\": \"Zuletzt aktualisiert\",\n",
+            "replace": "\t\t\t\"orderBy.updated\": \"Zuletzt aktualisiert\",\n"
+            "\t\t\t\"workspaceOrderBy.label\": \"Projektordnung\",\n"
+            "\t\t\t\"workspaceOrderBy.manual\": \"Manuell\",\n"
+            "\t\t\t\"workspaceOrderBy.recent\": \"Zuletzt verwendet\",\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-workspace",
+            "files": ["src/client/locales.ts"],
+            "find": "  'orderBy.updated': 'Последнее обновление',\n",
+            "replace": "  'orderBy.updated': 'Последнее обновление',\n"
+            "  'workspaceOrderBy.label': 'Порядок проектов',\n"
+            "  'workspaceOrderBy.manual': 'Вручную',\n"
+            "  'workspaceOrderBy.recent': 'Недавние',\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-workspace",
+            "files": ["lib/client.js"],
+            "find": "\t\t\t\"orderBy.updated\": \"Последнее обновление\",\n",
+            "replace": "\t\t\t\"orderBy.updated\": \"Последнее обновление\",\n"
+            "\t\t\t\"workspaceOrderBy.label\": \"Порядок проектов\",\n"
+            "\t\t\t\"workspaceOrderBy.manual\": \"Вручную\",\n"
+            "\t\t\t\"workspaceOrderBy.recent\": \"Недавние\",\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-workspace",
+            "files": ["src/client/locales.ts"],
+            "find": "  'orderBy.updated': 'Última atualização',\n",
+            "replace": "  'orderBy.updated': 'Última atualização',\n"
+            "  'workspaceOrderBy.label': 'Ordem dos projetos',\n"
+            "  'workspaceOrderBy.manual': 'Manual',\n"
+            "  'workspaceOrderBy.recent': 'Uso recente',\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-workspace",
+            "files": ["lib/client.js"],
+            "find": "\t\t\t\"orderBy.updated\": \"Última atualização\",\n",
+            "replace": "\t\t\t\"orderBy.updated\": \"Última atualização\",\n"
+            "\t\t\t\"workspaceOrderBy.label\": \"Ordem dos projetos\",\n"
+            "\t\t\t\"workspaceOrderBy.manual\": \"Manual\",\n"
+            "\t\t\t\"workspaceOrderBy.recent\": \"Uso recente\",\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-workspace",
+            "files": ["lib/client.js"],
+            "find": "\t\tfunction groupByWorkspace(list, workspaces, archived, archivedFilter, ungroupedOrder) {\n",
+            "replace": "\t\tfunction groupByWorkspace(list, workspaces, archived, archivedFilter, ungroupedOrder, workspaceOrderBy) {\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-workspace",
+            "files": ["lib/client.js"],
+            "find": "\t\t\tif (stray.length > 0) groups.push(buildGroup(\"\", void 0, void 0, void 0, \"\", orderedUngrouped(stray, ungroupedOrder, list.byId)));\n"
+            "\t\t\treturn groups;\n"
+            "\t\t}\n",
+            "replace": "\t\t\tif (stray.length > 0) groups.push(buildGroup(\"\", void 0, void 0, void 0, \"\", orderedUngrouped(stray, ungroupedOrder, list.byId)));\n"
+            "\t\t\tif (workspaceOrderBy === \"recent\") {\n"
+            "\t\t\t\t// Newest Workspace first; every member Session counts, archived or\n"
+            "\t\t\t\t// filtered out. Ties keep the registry order (the sort is stable) and\n"
+            "\t\t\t\t// the Ungrouped bucket keeps trailing.\n"
+            "\t\t\t\tconst lastUsed = new Map(workspaces.map((workspace) => [workspace.workspaceId, workspace.sessionIds.reduce((latest, id) => Math.max(latest, list.byId[id]?.updatedAt ?? 0), 0)]));\n"
+            "\t\t\t\tconst recency = (group) => group.workspaceId === void 0 ? -Infinity : lastUsed.get(group.workspaceId) ?? 0;\n"
+            "\t\t\t\tgroups.sort((a, b) => recency(b) - recency(a));\n"
+            "\t\t\t}\n"
+            "\t\t\treturn groups;\n"
+            "\t\t}\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-workspace",
+            "files": ["lib/client.js"],
+            "find": "groupByWorkspace(list, workspaces, archived, rowState.archivedFilter, view.ungroupedOrder)) {\n",
+            "replace": "groupByWorkspace(list, workspaces, archived, rowState.archivedFilter, view.ungroupedOrder, view.workspaceOrderBy)) {\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-workspace",
+            "files": ["lib/client.js"],
+            "find": "\t\t\t\t\tsessionOrderByAccount: {},\n"
+            "\t\t\t\t\tarchivedFilter: \"default\"\n"
+            "\t\t\t\t}),\n",
+            "replace": "\t\t\t\t\tsessionOrderByAccount: {},\n"
+            "\t\t\t\t\tarchivedFilter: \"default\",\n"
+            "\t\t\t\t\tworkspaceOrderBy: \"manual\"\n"
+            "\t\t\t\t}),\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-workspace",
+            "files": ["lib/client.js"],
+            "find": "\t\t\t\t\t\td.orderBy = mode;\n"
+            "\t\t\t\t\t},\n"
+            "\t\t\t\t\tsetGroupExpanded: (d, key, expanded) => {\n",
+            "replace": "\t\t\t\t\t\td.orderBy = mode;\n"
+            "\t\t\t\t\t},\n"
+            "\t\t\t\t\tsetWorkspaceOrderBy: (d, mode) => {\n"
+            "\t\t\t\t\t\td.workspaceOrderBy = mode;\n"
+            "\t\t\t\t\t},\n"
+            "\t\t\t\t\tsetGroupExpanded: (d, key, expanded) => {\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-workspace",
+            "files": ["lib/client.js"],
+            "find": "\t\tfunction ViewOptionsMenu({ groupBy, orderBy, archivedFilter, onGroupPick, onOrderPick, onArchivedFilterPick, t }) {\n",
+            "replace": "\t\tfunction ViewOptionsMenu({ groupBy, orderBy, workspaceOrderBy, archivedFilter, onGroupPick, onOrderPick, onWorkspaceOrderPick, onArchivedFilterPick, t }) {\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-workspace",
+            "files": ["lib/client.js"],
+            "find": "\t\t\t\t\t{\n"
+            "\t\t\t\t\t\ttype: \"separator\",\n"
+            "\t\t\t\t\t\tid: \"archived-filter-separator\"\n"
+            "\t\t\t\t\t},\n",
+            "replace": "\t\t\t\t\t{\n"
+            "\t\t\t\t\t\ttype: \"separator\",\n"
+            "\t\t\t\t\t\tid: \"workspace-order-separator\"\n"
+            "\t\t\t\t\t},\n"
+            "\t\t\t\t\t{\n"
+            "\t\t\t\t\t\ttype: \"label\",\n"
+            "\t\t\t\t\t\tid: \"workspace-order\",\n"
+            "\t\t\t\t\t\ttext: t(\"workspaceOrderBy.label\")\n"
+            "\t\t\t\t\t},\n"
+            "\t\t\t\t\t{\n"
+            "\t\t\t\t\t\tid: \"workspace-manual\",\n"
+            "\t\t\t\t\t\tlabel: t(\"workspaceOrderBy.manual\"),\n"
+            "\t\t\t\t\t\ticon: (0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.IconChevronsUpDownOutlineRegular, {})\n"
+            "\t\t\t\t\t},\n"
+            "\t\t\t\t\t{\n"
+            "\t\t\t\t\t\tid: \"workspace-recent\",\n"
+            "\t\t\t\t\t\tlabel: t(\"workspaceOrderBy.recent\"),\n"
+            "\t\t\t\t\t\ticon: (0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.IconClockOutlineRegular, {})\n"
+            "\t\t\t\t\t},\n"
+            "\t\t\t\t\t{\n"
+            "\t\t\t\t\t\ttype: \"separator\",\n"
+            "\t\t\t\t\t\tid: \"archived-filter-separator\"\n"
+            "\t\t\t\t\t},\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-workspace",
+            "files": ["lib/client.js"],
+            "find": "\t\t\t\tselectedIds: [\n"
+            "\t\t\t\t\tgroupBy,\n"
+            "\t\t\t\t\torderBy,\n"
+            "\t\t\t\t\t{\n"
+            "\t\t\t\t\t\tdefault: \"hide-archived\",\n",
+            "replace": "\t\t\t\tselectedIds: [\n"
+            "\t\t\t\t\tgroupBy,\n"
+            "\t\t\t\t\torderBy,\n"
+            "\t\t\t\t\tworkspaceOrderBy === \"recent\" ? \"workspace-recent\" : \"workspace-manual\",\n"
+            "\t\t\t\t\t{\n"
+            "\t\t\t\t\t\tdefault: \"hide-archived\",\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-workspace",
+            "files": ["lib/client.js"],
+            "find": "\t\t\t\t\telse if (id === \"manual\" || id === \"updated\") onOrderPick(id);\n",
+            "replace": "\t\t\t\t\telse if (id === \"manual\" || id === \"updated\") onOrderPick(id);\n"
+            "\t\t\t\t\telse if (id === \"workspace-manual\" || id === \"workspace-recent\") onWorkspaceOrderPick(id === \"workspace-recent\" ? \"recent\" : \"manual\");\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-workspace",
+            "files": ["lib/client.js"],
+            "find": "insertWorkspaceBefore, nestWorkspaces, groupExpansion, setGroupExpanded, setSessionOrder, home, t, revealSessionId, onSessionRevealed, shortcuts }) {\n",
+            "replace": "insertWorkspaceBefore, nestWorkspaces, workspaceOrderBy, groupExpansion, setGroupExpanded, setSessionOrder, home, t, revealSessionId, onSessionRevealed, shortcuts }) {\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-workspace",
+            "files": ["lib/client.js"],
+            "find": "\t\t\t\tungroupedOrder: ungroupedSessionIds\n"
+            "\t\t\t}), [\n"
+            "\t\t\t\tlist,\n"
+            "\t\t\t\tworkspaces,\n"
+            "\t\t\t\trowState,\n"
+            "\t\t\t\tstatuses,\n"
+            "\t\t\t\texpandedGroups,\n"
+            "\t\t\t\tungroupedSessionIds\n"
+            "\t\t\t]);\n",
+            "replace": "\t\t\t\tungroupedOrder: ungroupedSessionIds,\n"
+            "\t\t\t\tworkspaceOrderBy\n"
+            "\t\t\t}), [\n"
+            "\t\t\t\tlist,\n"
+            "\t\t\t\tworkspaces,\n"
+            "\t\t\t\trowState,\n"
+            "\t\t\t\tstatuses,\n"
+            "\t\t\t\texpandedGroups,\n"
+            "\t\t\t\tungroupedSessionIds,\n"
+            "\t\t\t\tworkspaceOrderBy\n"
+            "\t\t\t]);\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-workspace",
+            "files": ["lib/client.js"],
+            "find": "\t\t\t\tconst workspaceDragProps = workspaceId === void 0 ? void 0 : {\n",
+            "replace": "\t\t\t\t// Workspace row drag is the Manual-order gesture; under \"recent\" the\n"
+            "\t\t\t\t// registry order is not what the list shows.\n"
+            "\t\t\t\tconst workspaceDragProps = workspaceId === void 0 || workspaceOrderBy === \"recent\" ? void 0 : {\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-workspace",
+            "files": ["lib/client.js"],
+            "find": "\t\t\tconst orderBy = useStore((s) => s.orderBy);\n",
+            "replace": "\t\t\tconst orderBy = useStore((s) => s.orderBy);\n"
+            "\t\t\t// Older view blobs predate the Workspace group order; they read as the registry order.\n"
+            "\t\t\tconst workspaceOrderBy = useStore((s) => s.workspaceOrderBy ?? \"manual\");\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-workspace",
+            "files": ["lib/client.js"],
+            "find": "\t\t\t\t\t\t\t\t\torderBy,\n"
+            "\t\t\t\t\t\t\t\t\tarchivedFilter,\n"
+            "\t\t\t\t\t\t\t\t\tonGroupPick: actions.setGroupBy,\n"
+            "\t\t\t\t\t\t\t\t\tonOrderPick: (mode) => {\n"
+            "\t\t\t\t\t\t\t\t\t\tactions.setOrderBy(mode, activeSessionOrders);\n"
+            "\t\t\t\t\t\t\t\t\t},\n",
+            "replace": "\t\t\t\t\t\t\t\t\torderBy,\n"
+            "\t\t\t\t\t\t\t\t\tworkspaceOrderBy,\n"
+            "\t\t\t\t\t\t\t\t\tarchivedFilter,\n"
+            "\t\t\t\t\t\t\t\t\tonGroupPick: actions.setGroupBy,\n"
+            "\t\t\t\t\t\t\t\t\tonOrderPick: (mode) => {\n"
+            "\t\t\t\t\t\t\t\t\t\tactions.setOrderBy(mode, activeSessionOrders);\n"
+            "\t\t\t\t\t\t\t\t\t},\n"
+            "\t\t\t\t\t\t\t\t\tonWorkspaceOrderPick: actions.setWorkspaceOrderBy,\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-workspace",
+            "files": ["lib/client.js"],
+            "find": "animationResetKey: `${groupBy}/${orderBy}/${archivedFilter}`,\n",
+            "replace": "animationResetKey: `${groupBy}/${orderBy}/${workspaceOrderBy}/${archivedFilter}`,\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-workspace",
+            "files": ["lib/client.js"],
+            "find": "\t\t\t\t\t\t\tnestWorkspaces: groupBy === \"workspace-tree\",\n",
+            "replace": "\t\t\t\t\t\t\tnestWorkspaces: groupBy === \"workspace-tree\",\n"
+            "\t\t\t\t\t\t\tworkspaceOrderBy,\n",
+        },
+    ]
+)
+
+# CodeSmith desktop opts out of Tauri's native drag-drop (it claimed every
+# HTML5 drag inside the webview, the sidebar's row reordering included), so a
+# dropped folder arrives as a path-less webview entry and the composer —
+# which cites folders by host path only where a preload answers for them —
+# refuses it through this string. Say what is true here: no folder by drag,
+# single files fine.
+VENDOR_PATCHES.extend(
+    [
+        {
+            "package": "@deepseek-ai/dsh-client-ui-conversation",
+            "files": ["src/client/locales.ts"],
+            "find": "  'attachment.directoryDesktopOnly': '只有桌面端支持添加文件夹，浏览器里请添加单个文件',\n",
+            "replace": "  'attachment.directoryDesktopOnly': '暂不支持拖入文件夹，请添加单个文件',\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-conversation",
+            "files": ["lib/client.js"],
+            "find": "\t\t\t\"attachment.directoryDesktopOnly\": \"只有桌面端支持添加文件夹，浏览器里请添加单个文件\",\n",
+            "replace": "\t\t\t\"attachment.directoryDesktopOnly\": \"暂不支持拖入文件夹，请添加单个文件\",\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-conversation",
+            "files": ["src/client/locales.ts"],
+            "find": "  'attachment.directoryDesktopOnly': 'Folders can only be added in the desktop app; add individual files in the browser',\n",
+            "replace": "  'attachment.directoryDesktopOnly': 'Folders cannot be added by drag; add individual files',\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-conversation",
+            "files": ["lib/client.js"],
+            "find": "\t\t\t\"attachment.directoryDesktopOnly\": \"Folders can only be added in the desktop app; add individual files in the browser\",\n",
+            "replace": "\t\t\t\"attachment.directoryDesktopOnly\": \"Folders cannot be added by drag; add individual files\",\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-conversation",
+            "files": ["src/client/locales.ts"],
+            "find": "  'attachment.directoryDesktopOnly': 'フォルダはデスクトップアプリでのみ追加できます。ブラウザでは個別のファイルを追加してください',\n",
+            "replace": "  'attachment.directoryDesktopOnly': 'フォルダは追加できません。個別のファイルを追加してください',\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-conversation",
+            "files": ["lib/client.js"],
+            "find": "\t\t\t\"attachment.directoryDesktopOnly\": \"フォルダはデスクトップアプリでのみ追加できます。ブラウザでは個別のファイルを追加してください\",\n",
+            "replace": "\t\t\t\"attachment.directoryDesktopOnly\": \"フォルダは追加できません。個別のファイルを追加してください\",\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-conversation",
+            "files": ["src/client/locales.ts"],
+            "find": "  'attachment.directoryDesktopOnly': 'Las carpetas sólo se pueden agregar en la aplicación de escritorio; agregar archivos individuales en el navegador',\n",
+            "replace": "  'attachment.directoryDesktopOnly': 'No se pueden agregar carpetas; agregue archivos individuales',\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-conversation",
+            "files": ["lib/client.js"],
+            "find": "\t\t\t\"attachment.directoryDesktopOnly\": \"Las carpetas sólo se pueden agregar en la aplicación de escritorio; agregar archivos individuales en el navegador\",\n",
+            "replace": "\t\t\t\"attachment.directoryDesktopOnly\": \"No se pueden agregar carpetas; agregue archivos individuales\",\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-conversation",
+            "files": ["src/client/locales.ts"],
+            "find": "  'attachment.directoryDesktopOnly': \"Les dossiers ne peuvent être ajoutés que dans l'application de bureau\xa0; ajouter des fichiers individuels dans le navigateur\",\n",
+            "replace": "  'attachment.directoryDesktopOnly': 'Les dossiers ne peuvent pas être ajoutés ; ajoutez des fichiers individuels',\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-conversation",
+            "files": ["lib/client.js"],
+            "find": "\t\t\t\"attachment.directoryDesktopOnly\": \"Les dossiers ne peuvent être ajoutés que dans l'application de bureau\\xA0; ajouter des fichiers individuels dans le navigateur\",\n",
+            "replace": "\t\t\t\"attachment.directoryDesktopOnly\": \"Les dossiers ne peuvent pas être ajoutés ; ajoutez des fichiers individuels\",\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-conversation",
+            "files": ["src/client/locales.ts"],
+            "find": "  'attachment.directoryDesktopOnly': 'Ordner können nur in der Desktop-App hinzugefügt werden; einzelne Dateien im Browser hinzufügen',\n",
+            "replace": "  'attachment.directoryDesktopOnly': 'Ordner können nicht hinzugefügt werden; einzelne Dateien hinzufügen',\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-conversation",
+            "files": ["lib/client.js"],
+            "find": "\t\t\t\"attachment.directoryDesktopOnly\": \"Ordner können nur in der Desktop-App hinzugefügt werden; einzelne Dateien im Browser hinzufügen\",\n",
+            "replace": "\t\t\t\"attachment.directoryDesktopOnly\": \"Ordner können nicht hinzugefügt werden; einzelne Dateien hinzufügen\",\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-conversation",
+            "files": ["src/client/locales.ts"],
+            "find": "  'attachment.directoryDesktopOnly': 'Папки можно добавлять только в настольном приложении; добавлять отдельные файлы в браузере',\n",
+            "replace": "  'attachment.directoryDesktopOnly': 'Папки добавить нельзя; добавляйте отдельные файлы',\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-conversation",
+            "files": ["lib/client.js"],
+            "find": "\t\t\t\"attachment.directoryDesktopOnly\": \"Папки можно добавлять только в настольном приложении; добавлять отдельные файлы в браузере\",\n",
+            "replace": "\t\t\t\"attachment.directoryDesktopOnly\": \"Папки добавить нельзя; добавляйте отдельные файлы\",\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-conversation",
+            "files": ["src/client/locales.ts"],
+            "find": "  'attachment.directoryDesktopOnly': 'As pastas só podem ser adicionadas no aplicativo de desktop; adicione arquivos individuais no navegador',\n",
+            "replace": "  'attachment.directoryDesktopOnly': 'Não é possível adicionar pastas; adicione arquivos individuais',\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-conversation",
+            "files": ["lib/client.js"],
+            "find": "\t\t\t\"attachment.directoryDesktopOnly\": \"As pastas só podem ser adicionadas no aplicativo de desktop; adicione arquivos individuais no navegador\",\n",
+            "replace": "\t\t\t\"attachment.directoryDesktopOnly\": \"Não é possível adicionar pastas; adicione arquivos individuais\",\n",
+        },
+    ]
+)
+
 
 def build_rewrites(checkout: Path) -> list[tuple[str, str]]:
     """The ordered (regex, replacement) table — most specific forms first."""

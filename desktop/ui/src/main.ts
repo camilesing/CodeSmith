@@ -6,11 +6,11 @@
 import { AppWebEntry } from '@codesmith/client-web'
 import * as brandModule from './brand-plugin'
 import { buildBootGraph } from './boot-graph.generated'
-import { installHostDropBridge } from './host-drop'
 import { create as createPresetCenter } from './preset-center-plugin'
 import { create as createSubagentCatalog } from './subagent-catalog-plugin'
 import { create as createTicketBoard } from './ticket-board-plugin'
 import { bridgeUrl, initTransport, installApiRouteRedirect } from './transport'
+import './shell.css'
 
 // The workspace version baked by vite.config.ts (declared for tsc; the
 // define replaces the identifier at build time).
@@ -41,12 +41,8 @@ g.__CODESMITH_CLIENT_VERSION__ = __CODESMITH_CLIENT_VERSION__
   hook.__CODESMITH_FILE_UPLOAD__ = {
     fetch: (input, init) => fetch(new URL(String(input), `${bridge}/`), init),
   }
-  // The drag-drop bridge (host-path citations and staged image bytes) is
-  // captured the same way: before boot, because the composer's slot injector
-  // reads `__CODESMITH_HOST_PATHS__` once at mount time. The page-relative
-  // /api HTTP routes (changes review, present metadata) carry to the bridge
-  // origin the same way.
-  installHostDropBridge(bridge)
+  // The page-relative /api HTTP routes (changes review, present metadata)
+  // carry to the bridge origin the same way.
   installApiRouteRedirect(bridge)
 }
 

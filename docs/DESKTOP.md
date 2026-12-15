@@ -167,8 +167,8 @@ Tests: `cargo test --manifest-path desktop/src-tauri/Cargo.toml` — the mapper
 page contract, the stream mux's frame contract and origin gate, the
 transport contract lane (`host::transport_tests`: the real router on an
 ephemeral port driven by an HTTP/WebSocket client — health, CORS, the body
-limit, the mux origin gate and close codes, the upload/readBytes/dropBytes
-routes, the `$events` approval round trip over the real mux, jobs, queue,
+limit, the mux origin gate and close codes, the upload/readBytes routes, the
+`$events` approval round trip over the real mux, jobs, queue,
 steer/interrupt, the session/follow snapshot plus live split (journal records
 on the follow stream, the running flag on `$events`), sub-agents, the
 open-in-app fence, fork/search, schedule), and the real-backend main-path lane
@@ -232,12 +232,13 @@ Known limitations of the current implementation:
 - The composer's attachment presentation is the vendored attachment plugin
   (`client-ui-attachment`): the draft attachment rail (thumbnails, file
   cards, retry, remove), the full-viewport drop overlay, and the message
-  image galleries, over the bridged upload pipeline. The overlay's own
-  signal — document drag events — never fires under wry's native
-  drag-drop, so the shell's DragDrop Enter/Leave drive synthetic
-  `dragenter`/`dragleave` on the page (`__codesmithHostDragHover`); the
-  drop itself still arrives through the host-path paste intake, which also
-  clears the hover (wry emits no Leave after a Drop). Upload progress is
+  image galleries, over the bridged upload pipeline. The window opts out of
+  Tauri's native drag-drop (`dragDropEnabled: false`): wry's handler claims
+  every drag session on macOS — HTML5 drags that start inside the webview
+  included — so under it the sidebar's row reordering never received
+  `dragover`/`drop`. With it off, the overlay, the composer's drops, and
+  the sidebar's Workspace/Session row drags all ride ordinary DOM drag
+  events. Upload progress is
   structurally absent: the vendored upload runtime's custom-transport hook
   (which carries uploads to the bridge origin) drops the progress callback
   by contract — and loopback uploads settle in tens of milliseconds, so
@@ -840,25 +841,21 @@ Known limitations of the current implementation:
   model reads on demand). Settled messages keep their thumbnails/chips (the
   runtime records each attachment on the user item; `session/attachment`
   serves the bytes back from the durable store, so history renders across
-  restarts). Finder/desktop drops into the composer ride the host-path
-  bridge: with the native drag-drop enabled the DOM never sees a file drop
-  (wry claims `performDragOperation`), so the window's DragDrop event
-  describes each path to the page (`__codesmithHostDrop`), which replays it
-  into the composer's own paste intake with `__CODESMITH_HOST_PATHS__`
-  answering — non-image files and directories become `@path` reference
-  chips, and an in-cap image (magic-sniffed png/jpeg/gif/webp) fetches its
-  one-shot staged bytes (`api/host/dropBytes`) into the ordinary upload
-  pipeline. Limits and gaps: 10MB per file, 8 per message, 16 MiB of files
+  restarts). Finder/desktop drops into the composer are ordinary HTML5
+  drops: a webview `File` carries no host path, so every dropped file
+  (image or not) enters the upload pipeline and a dropped folder is refused
+  with a notice — there is no `@path` citation, because the host-path
+  bridge needed the native drag-drop that broke row dragging. Limits and
+  gaps: 10MB per file, 8 per message, 16 MiB of files
   per message in total (an over-budget message is refused at send time with
   a business error naming the budget), audio/video refused (at attach time,
   with a business error); receipts are in-memory —
   a desktop restart drops staged-not-yet-sent uploads, which must be
   attached again; no upload progress
   bar; no EXIF orientation or image normalization (bytes travel untouched);
-  a dropped image past the caps, or whose bytes cannot travel, cites by
-  path instead of uploading; a drop needs an open, idle composer and shows
-  no drag-hover highlight; the paperclip picker and a real paste stay
-  path-less and upload as before.
+  a dropped image past the caps is handled like any other oversized
+  attachment; a drop needs an open, idle composer; the paperclip picker
+  and a real paste stay path-less and upload as before.
 - Schedules: automations accept exactly two RRULE shapes (`FREQ=HOURLY` with
   INTERVAL/BYDAY, `FREQ=WEEKLY` with BYDAY/BYHOUR/BYMINUTE, evaluated in the
   machine's local zone). The task page's daily/weekly/whole-hour/cron shapes

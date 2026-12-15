@@ -144,7 +144,7 @@ cargo tauri build --manifest-path desktop/src-tauri/Cargo.toml
 （seq/revision 不变量、帧形状）、waterfall 映射、journal page 契约、流 mux
 的帧契约与 Origin 闸门；传输契约车道（`host::transport_tests`：真实路由绑
 临时端口，用 HTTP/WebSocket 客户端驱动——health、CORS、body 上限、mux 的
-Origin 闸门与关闭码、upload/readBytes/dropBytes 路由、真实 mux 上的
+Origin 闸门与关闭码、upload/readBytes 路由、真实 mux 上的
 `$events` 审批往返、jobs、队列、steer/interrupt、session/follow 快照与
 live 分流（journal 记录走 follow 流、running 位走 `$events`）、子代理、
 open-in-app 越界栅栏、fork/search、schedule）；真后端主链路车道
@@ -196,11 +196,11 @@ fail-loud 并附构建指引；`[desktop] enabled = false` 显式退出。被拉
   值守地触发。排队的 turn 仍使用线程默认值，不带逐 prompt 覆盖项。
 - 输入框的附件呈现是 vendored 附件插件（`client-ui-attachment`）：草稿附件
   栏（缩略图、文件卡、重试、移除）、全屏拖放遮罩与消息图片画廊，构建在已
-  桥接的上传管线之上。遮罩自身的信号——文档拖放事件——在 wry 原生拖放
-  下永不触发，壳的 DragDrop Enter/Leave 驱动页面上的合成
-  `dragenter`/`dragleave`（`__codesmithHostDragHover`）；真正的 Drop 仍经
-  宿主路径粘贴管线到达，落定后同时清除 hover（wry 在 Drop 后不发
-  Leave）。上传进度结构性缺失：vendored 上传运行时的 custom-transport
+  桥接的上传管线之上。窗口关闭了 Tauri 原生拖放（`dragDropEnabled: false`）：
+  wry 的 handler 在 macOS 上认领每一个拖拽会话——包括 webview 内部发起的
+  HTML5 拖拽——开着它时侧栏行重排永远收不到 `dragover`/`drop`。关掉后，
+  遮罩、输入框的文件拖入与侧栏的工作区/会话行拖拽都走普通 DOM 拖放事件。
+  上传进度结构性缺失：vendored 上传运行时的 custom-transport
   钩子（负责把上传改道到桥 origin）按契约丢弃进度回调——而环回上传几十
   毫秒内落定，进度条也不会可见地动。
 - Jobs 弹窗（`client-ui-jobs` + job-controller remote）桥到运行时的后台
@@ -656,19 +656,16 @@ fail-loud 并附构建指引；`[desktop] enabled = false` 显式退出。被拉
   摄取管道折进消息（内联文本，或模型可按需 `read_file` 的持久存储路径
   引用行）。已结算消息保留缩略图/文件条（runtime 把每个附件记录在 user
   item 上；`session/attachment` 从持久存储取回字节，重启后历史仍可渲染）。
-  从访达/桌面拖进输入框走 host-path 桥：原生 drag-drop 开启时 DOM 收不到
-  文件 drop（wry 自己认领 `performDragOperation`），窗口的 DragDrop 事件
-  把每个路径描述给页面（`__codesmithHostDrop`），页面把它重放进输入框
-  自己的 paste 摄取管道并让 `__CODESMITH_HOST_PATHS__` 应答——非图片文件
-  与目录变成 `@path` 引用条，限额内的图片（魔数嗅探 png/jpeg/gif/webp）
-  取一次性暂存字节（`api/host/dropBytes`）走常规上传管线。限额与缺口：
+  从访达/桌面拖进输入框是普通 HTML5 拖放：webview 的 `File` 不带宿主路径，
+  所以拖入的每个文件（图片与否）都进上传管线，拖入文件夹会被拒绝并提示
+  （没有 `@path` 引用——先前的 host-path 桥依赖原生拖放，而原生拖放会让
+  行拖拽失效）。限额与缺口：
   单文件 10MB、每条消息 8 个、每条消息文件合计 16 MiB（超出预算的消息在
   发送时以点名预算的业务错误拒绝）、音频/视频拒绝（在上传时以业务错误呈现）；
   回执是内存态——桌面重启丢弃已暂存未发送的上传，需重新附上；无上传进度
-  条；无 EXIF 方向修正或图片归一化（字节原样传输）；超出限额、或字节
-  未能送达的拖入图片退化为路径引用而非上传；拖放需要打开且空闲的
-  输入框，且没有拖拽悬停高亮；回形针选择器与真实粘贴仍无路径、照旧
-  上传。
+  条；无 EXIF 方向修正或图片归一化（字节原样传输）；超出限额的拖入图片
+  与其他超限附件同样处理；拖放需要打开且空闲的输入框；回形针选择器与
+  真实粘贴仍无路径、照旧上传。
 - 任务页：automations 只接受两种 RRULE 形态（`FREQ=HOURLY` 带
   INTERVAL/BYDAY，`FREQ=WEEKLY` 带 BYDAY/BYHOUR/BYMINUTE，按机器本地
   时区求值）。任务页的每日/每周/整小时间隔/cron 形态会编译过去；一次性

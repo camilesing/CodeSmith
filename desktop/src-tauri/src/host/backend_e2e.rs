@@ -305,7 +305,6 @@ fn bridge_host_for(process: &CodesmithProcess, cwd: PathBuf) -> SharedHost {
         model_choices: Default::default(),
         waterfall_watchers: Default::default(),
         uploads: Default::default(),
-        drop_bytes: Default::default(),
         reference_index: Default::default(),
         plan_handoffs: Default::default(),
         plan_return_modes: Default::default(),

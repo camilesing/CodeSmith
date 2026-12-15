@@ -17,7 +17,6 @@ pub mod events;
 pub mod feedback;
 pub mod files;
 pub mod goals;
-pub mod host_drop;
 pub mod jobs;
 pub mod llm;
 pub mod mapper;
@@ -96,11 +95,6 @@ pub struct HostState {
     /// `host::uploads`): receipt id -> staged bytes. In-memory and
     /// session-bound, like upstream's per-Session staging.
     pub uploads: uploads::Staging,
-    /// One-shot staged bytes of the latest host-path drop (see
-    /// `host::host_drop`): id -> image bytes the page fetches once. An `Arc`
-    /// because the window's drag-drop handler fills it before this state
-    /// exists.
-    pub drop_bytes: host_drop::DropStaging,
     /// Per-workspace `@` file index (see `host::references`); dropped when a
     /// turn settles because the turn may have written files.
     pub reference_index: references::ReferenceIndex,
@@ -1193,23 +1187,6 @@ async fn health() -> &'static str {
     "ok"
 }
 
-/// One staged drop's bytes, served exactly once (`host::host_drop`). A spent
-/// or unknown id is 404 — the page then degrades that member to a path
-/// citation.
-async fn drop_bytes_handler(State(host): State<SharedHost>, Path(id): Path<String>) -> Response {
-    match host_drop::take_bytes(&host.drop_bytes, &id) {
-        Some(bytes) => (
-            [(
-                header::CONTENT_TYPE,
-                HeaderValue::from_static("application/octet-stream"),
-            )],
-            bytes,
-        )
-            .into_response(),
-        None => axum::http::StatusCode::NOT_FOUND.into_response(),
-    }
-}
-
 /// Whether a `Host` header names the loopback interface (with or without a
 /// port).
 fn loopback_host(value: &HeaderValue) -> bool {
@@ -1271,7 +1248,6 @@ fn bridge_router(host: SharedHost) -> Router {
         // it must not fall through to the wildcard's `Option<Json<_>>`
         // extractor (which would reject `application/octet-stream`).
         .route("/api/session/uploadFileBinary", post(upload_binary_handler))
-        .route("/api/host/dropBytes/{id}", get(drop_bytes_handler))
         // The changes-review routes (host::changes): plain authenticated
         // GET/POSTs the page's fetch hook carries here, ahead of the unary
         // wildcard.
@@ -1836,7 +1812,6 @@ mod tests {
             model_choices: Default::default(),
             waterfall_watchers: Default::default(),
             uploads: Default::default(),
-            drop_bytes: Default::default(),
             reference_index: Default::default(),
             plan_handoffs: Default::default(),
             plan_return_modes: Default::default(),

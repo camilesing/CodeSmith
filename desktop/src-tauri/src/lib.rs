@@ -113,43 +113,15 @@ pub fn run() {
             // The UI reads this global to reach the bridge, so an env-pinned
             // port reaches the webview instead of being silently ignored.
             let inject = format!("window.__CODESMITH_BRIDGE_PORT__ = {port};");
-            // The staging the drag-drop handler fills and the bridge's
-            // /api/host/dropBytes route serves (see `host::host_drop`); an
-            // Arc from here because the window handler outlives the spawn
-            // that builds HostState.
-            let drop_bytes: host::host_drop::DropStaging = Default::default();
+            // The window opts out of Tauri's native drag-drop
+            // (`dragDropEnabled: false` in tauri.conf.json). wry's handler
+            // claims every drag session on macOS — HTML5 drags that start
+            // inside the webview included — so the sidebar's row reordering
+            // never saw dragover/drop. Finder drops now reach the composer as
+            // ordinary HTML5 drops: files upload, folders are refused (a
+            // webview File carries no host path to cite).
             if let Some(webview) = app.get_webview_window("main") {
                 let _ = webview.eval(&inject);
-                // With the native drag-drop enabled (the default), the DOM
-                // never sees a file drop — wry claims it. The window event
-                // carries the absolute paths; the page bridge turns them into
-                // the composer's own path-citing intake.
-                let drop_webview = webview.clone();
-                let drop_staging = std::sync::Arc::clone(&drop_bytes);
-                webview.on_window_event(move |event| {
-                    if let tauri::WindowEvent::DragDrop(event) = event {
-                        match event {
-                            // The hover state drives the page's synthetic
-                            // dragenter/dragleave (the vendored drop overlay's
-                            // own signal — the DOM never sees native drags).
-                            tauri::DragDropEvent::Enter { .. } => {
-                                let _ = drop_webview.eval(host::host_drop::hover_script(true));
-                            }
-                            tauri::DragDropEvent::Leave => {
-                                let _ = drop_webview.eval(host::host_drop::hover_script(false));
-                            }
-                            tauri::DragDropEvent::Drop { paths, .. } => {
-                                let paths = paths.clone();
-                                let webview = drop_webview.clone();
-                                let staging = std::sync::Arc::clone(&drop_staging);
-                                tauri::async_runtime::spawn(async move {
-                                    host::host_drop::deliver(&webview, &staging, paths).await;
-                                });
-                            }
-                            _ => {}
-                        }
-                    }
-                });
             }
             let app_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -166,7 +138,6 @@ pub fn run() {
                             model_choices: Default::default(),
                             waterfall_watchers: Default::default(),
                             uploads: Default::default(),
-                            drop_bytes,
                             reference_index: Default::default(),
                             plan_handoffs: Default::default(),
                             plan_return_modes: Default::default(),

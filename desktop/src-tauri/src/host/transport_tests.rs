@@ -538,7 +538,6 @@ async fn spawn_stack(
         model_choices: Default::default(),
         waterfall_watchers: Default::default(),
         uploads: Default::default(),
-        drop_bytes: Default::default(),
         reference_index: Default::default(),
         plan_handoffs: Default::default(),
         plan_return_modes: Default::default(),
@@ -1039,30 +1038,6 @@ async fn discover_models_answers_a_route_that_is_not_the_active_one() {
         json!([{ "id": "m3", "contextWindow": 3000 }]),
         "the named route's rows"
     );
-    drop(home);
-}
-
-#[tokio::test]
-async fn drop_bytes_route_serves_exactly_once() {
-    let (home, client, base, _fake, host, _ws) = spawn_stack("drop").await;
-    let id = uuid::Uuid::new_v4().to_string();
-    host.drop_bytes
-        .lock()
-        .unwrap_or_else(|err| err.into_inner())
-        .insert(id.clone(), vec![1, 2, 3, 0xff]);
-    let served = client
-        .get(format!("{base}/api/host/dropBytes/{id}"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(served.status(), reqwest::StatusCode::OK);
-    assert_eq!(served.bytes().await.unwrap().to_vec(), vec![1, 2, 3, 0xff]);
-    let spent = client
-        .get(format!("{base}/api/host/dropBytes/{id}"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(spent.status(), reqwest::StatusCode::NOT_FOUND);
     drop(home);
 }
 

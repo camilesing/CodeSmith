@@ -1,0 +1,19 @@
+/*
+ * CodeSmith desktop shell: styles layered over the vendored client.
+ *
+ * Menus. The vendored menu material is a translucent fill blurred by
+ * `backdrop-filter`, made opaque on macOS by a backing element that CSS
+ * anchor positioning keeps under the card (client-ui-primitives
+ * MenuSurface.module.css). Tauri's WKWebView does not place that backing, so
+ * the sidebar's view-options menu read as a see-through card. Paint the
+ * material opaque instead; the selectors out-specify the theme's `body` and
+ * `body[data-ds-dark-theme]` declarations, which the theme plugin injects
+ * after this sheet loads.
+ */
+html body {
+  --dsw-menu-surface-fill: #fcfdfe;
+}
+
+html body[data-ds-dark-theme] {
+  --dsw-menu-surface-fill: #303136;
+}

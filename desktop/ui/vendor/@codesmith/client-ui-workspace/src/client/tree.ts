@@ -65,6 +65,8 @@ export interface SessionNode {
 
 /** Session order selected by the Workspace browser. */
 export type SessionOrderBy = 'manual' | 'updated'
+/** Workspace group order: the Host registry order (drag) or each group's latest Session, newest first. */
+export type WorkspaceOrderBy = 'manual' | 'recent'
 
 /** One workspace group section: header row facts + visible top-level session rows. */
 export interface GroupNode {
@@ -113,6 +115,8 @@ export interface TreeView {
   expandedGroups: readonly string[]
   /** Browser-local order for Sessions without a backing Workspace account. */
   ungroupedOrder?: readonly string[]
+  /** Workspace group order; absent reads as the Host registry order. */
+  workspaceOrderBy?: WorkspaceOrderBy
 }
 
 interface Group {
@@ -320,7 +324,9 @@ function orderedUngrouped(
  * Group Sessions by Workspace: one group per caller-ordered entity, with
  * members resolved from caller-ordered sessionIds. Sessions outside every
  * Workspace trail in the browser-local Ungrouped order, which falls back to
- * recency before that order is initialized.
+ * recency before that order is initialized. With `workspaceOrderBy` 'recent'
+ * the Workspace groups list by each one's latest Session instead, the
+ * Ungrouped bucket still trailing.
  */
 function groupByWorkspace(
   list: SessionListState,
@@ -328,6 +334,7 @@ function groupByWorkspace(
   archived: ReadonlySet<SessionId>,
   archivedFilter: ArchivedFilter,
   ungroupedOrder: readonly string[] | undefined,
+  workspaceOrderBy: WorkspaceOrderBy | undefined,
 ): Group[] {
   const current = mainSessionId(list)
   const groups: Group[] = []
@@ -362,6 +369,17 @@ function groupByWorkspace(
       '',
       orderedUngrouped(stray, ungroupedOrder, list.byId),
     ))
+  }
+  if (workspaceOrderBy === 'recent') {
+    // Newest Workspace first; every member Session counts, archived or
+    // filtered out. Ties keep the registry order (the sort is stable) and
+    // the Ungrouped bucket keeps trailing.
+    const lastUsed = new Map(workspaces.map((workspace) => [
+      workspace.workspaceId,
+      workspace.sessionIds.reduce((latest, id) => Math.max(latest, list.byId[id]?.updatedAt ?? 0), 0),
+    ]))
+    const recency = (group: Group): number => group.workspaceId === undefined ? -Infinity : lastUsed.get(group.workspaceId) ?? 0
+    groups.sort((a, b) => recency(b) - recency(a))
   }
   return groups
 }
@@ -422,7 +440,7 @@ function sessionNode(
  * @param workspaces - real Workspaces in Host group order with caller-projected Session order.
  * @param rowState - registry-global pin and archive sets plus the archived filter.
  * @param statuses - unified UI status by Session.
- * @param view - local expansion arrays.
+ * @param view - local expansion arrays and the Workspace group order.
  * @returns group sections in render order.
  */
 export function deriveGroups(
@@ -440,7 +458,7 @@ export function deriveGroups(
     ? undefined
     : owningGroupKey(workspaces, current)
   const groups: GroupNode[] = []
-  for (const g of groupByWorkspace(list, workspaces, archived, rowState.archivedFilter, view.ungroupedOrder)) {
+  for (const g of groupByWorkspace(list, workspaces, archived, rowState.archivedFilter, view.ungroupedOrder, view.workspaceOrderBy)) {
     const expanded = expandedGroups.has(g.key)
     groups.push({
       key: g.key,

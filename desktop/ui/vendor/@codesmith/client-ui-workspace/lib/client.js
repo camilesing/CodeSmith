@@ -1024,7 +1024,7 @@ window.__ModuleLoader__.load({
 		* Workspace trail in the browser-local Ungrouped order, which falls back to
 		* recency before that order is initialized.
 		*/
-		function groupByWorkspace(list, workspaces, archived, archivedFilter, ungroupedOrder) {
+		function groupByWorkspace(list, workspaces, archived, archivedFilter, ungroupedOrder, workspaceOrderBy) {
 			const current = mainSessionId(list);
 			const groups = [];
 			const accounted = /* @__PURE__ */ new Set();
@@ -1042,6 +1042,14 @@ window.__ModuleLoader__.load({
 			}
 			const stray = list.ids.map((id) => list.byId[id]).filter((s) => s !== void 0 && !accounted.has(s.id) && sessionVisible(s, current, archived, archivedFilter));
 			if (stray.length > 0) groups.push(buildGroup("", void 0, void 0, void 0, "", orderedUngrouped(stray, ungroupedOrder, list.byId)));
+			if (workspaceOrderBy === "recent") {
+				// Newest Workspace first; every member Session counts, archived or
+				// filtered out. Ties keep the registry order (the sort is stable) and
+				// the Ungrouped bucket keeps trailing.
+				const lastUsed = new Map(workspaces.map((workspace) => [workspace.workspaceId, workspace.sessionIds.reduce((latest, id) => Math.max(latest, list.byId[id]?.updatedAt ?? 0), 0)]));
+				const recency = (group) => group.workspaceId === void 0 ? -Infinity : lastUsed.get(group.workspaceId) ?? 0;
+				groups.sort((a, b) => recency(b) - recency(a));
+			}
 			return groups;
 		}
 		/** Keep navigation presentation independent from domain-owned interaction objects. */
@@ -1096,7 +1104,7 @@ window.__ModuleLoader__.load({
 			const current = mainSessionId(list);
 			const currentGroup = current === void 0 ? void 0 : owningGroupKey(workspaces, current);
 			const groups = [];
-			for (const g of groupByWorkspace(list, workspaces, archived, rowState.archivedFilter, view.ungroupedOrder)) {
+			for (const g of groupByWorkspace(list, workspaces, archived, rowState.archivedFilter, view.ungroupedOrder, view.workspaceOrderBy)) {
 				const expanded = expandedGroups.has(g.key);
 				groups.push({
 					key: g.key,
@@ -1270,7 +1278,8 @@ window.__ModuleLoader__.load({
 					orderBy: "updated",
 					groupExpansion: {},
 					sessionOrderByAccount: {},
-					archivedFilter: "default"
+					archivedFilter: "default",
+					workspaceOrderBy: "manual"
 				}),
 				persist: "cds.workspace.view.v5",
 				actions: {
@@ -1281,6 +1290,9 @@ window.__ModuleLoader__.load({
 						if (mode === d.orderBy) return;
 						d.sessionOrderByAccount = mode === "manual" ? copySessionOrders(initialOrders) : {};
 						d.orderBy = mode;
+					},
+					setWorkspaceOrderBy: (d, mode) => {
+						d.workspaceOrderBy = mode;
 					},
 					setGroupExpanded: (d, key, expanded) => {
 						d.groupExpansion[key] = expanded;
@@ -3018,7 +3030,7 @@ window.__ModuleLoader__.load({
 			}, [active]);
 		}
 		/** Grouping, ordering, and archived-filter menu; own open state so it resets with the wide chrome. */
-		function ViewOptionsMenu({ groupBy, orderBy, archivedFilter, onGroupPick, onOrderPick, onArchivedFilterPick, t }) {
+		function ViewOptionsMenu({ groupBy, orderBy, workspaceOrderBy, archivedFilter, onGroupPick, onOrderPick, onWorkspaceOrderPick, onArchivedFilterPick, t }) {
 			const [open, setOpen] = (0, react.useState)(false);
 			return (0, react_jsx_runtime.jsx)(_codesmith_client_ui_primitives.Menu, {
 				open,
@@ -3067,6 +3079,25 @@ window.__ModuleLoader__.load({
 					},
 					{
 						type: "separator",
+						id: "workspace-order-separator"
+					},
+					{
+						type: "label",
+						id: "workspace-order",
+						text: t("workspaceOrderBy.label")
+					},
+					{
+						id: "workspace-manual",
+						label: t("workspaceOrderBy.manual"),
+						icon: (0, react_jsx_runtime.jsx)(_codesmith_client_ui_primitives.IconChevronsUpDownOutlineRegular, {})
+					},
+					{
+						id: "workspace-recent",
+						label: t("workspaceOrderBy.recent"),
+						icon: (0, react_jsx_runtime.jsx)(_codesmith_client_ui_primitives.IconClockOutlineRegular, {})
+					},
+					{
+						type: "separator",
 						id: "archived-filter-separator"
 					},
 					{
@@ -3093,6 +3124,7 @@ window.__ModuleLoader__.load({
 				selectedIds: [
 					groupBy,
 					orderBy,
+					workspaceOrderBy === "recent" ? "workspace-recent" : "workspace-manual",
 					{
 						default: "hide-archived",
 						show: "show-archived",
@@ -3102,6 +3134,7 @@ window.__ModuleLoader__.load({
 				onSelect: (id) => {
 					if (id === "workspace" || id === "workspace-tree" || id === "flat") onGroupPick(id);
 					else if (id === "manual" || id === "updated") onOrderPick(id);
+					else if (id === "workspace-manual" || id === "workspace-recent") onWorkspaceOrderPick(id === "workspace-recent" ? "recent" : "manual");
 					else if (id === "hide-archived") onArchivedFilterPick("default");
 					else if (id === "show-archived") onArchivedFilterPick("show");
 					else if (id === "only-archived") onArchivedFilterPick("only");
@@ -3166,7 +3199,7 @@ window.__ModuleLoader__.load({
 			});
 		}
 		/** The scrolling session tree; unmounting drops the sessions subscription and the session watermarks. */
-		function SessionTree({ list, useSessionStatus, startSession, open, workspaces, ungroupedSessionIds, rowState, onLeaveArchivedOnly, workspaceReady, animationResetKey, usePanelInfo, useRemoteAccess, useSessionAccess, useWorkspaceAccess, onSessionRenameRequest, renderSlot, openSessionMenu, openWorkspaceMenu, useContextMenuTarget, useContextMenu, insertWorkspaceBefore, nestWorkspaces, groupExpansion, setGroupExpanded, setSessionOrder, home, t, revealSessionId, onSessionRevealed, shortcuts }) {
+		function SessionTree({ list, useSessionStatus, startSession, open, workspaces, ungroupedSessionIds, rowState, onLeaveArchivedOnly, workspaceReady, animationResetKey, usePanelInfo, useRemoteAccess, useSessionAccess, useWorkspaceAccess, onSessionRenameRequest, renderSlot, openSessionMenu, openWorkspaceMenu, useContextMenuTarget, useContextMenu, insertWorkspaceBefore, nestWorkspaces, workspaceOrderBy, groupExpansion, setGroupExpanded, setSessionOrder, home, t, revealSessionId, onSessionRevealed, shortcuts }) {
 			const panelActive = usePanelInfo((info) => info.activePanelId !== null);
 			const statuses = useSessionStatus((s) => s);
 			const current = panelActive ? void 0 : Object.values(list.byId).find((session) => (session.retainedBy.mainView ?? 0) > 0)?.id;
@@ -3213,14 +3246,16 @@ window.__ModuleLoader__.load({
 			]);
 			const groups = (0, react.useMemo)(() => deriveGroups(list, workspaces, rowState, statuses, {
 				expandedGroups,
-				ungroupedOrder: ungroupedSessionIds
+				ungroupedOrder: ungroupedSessionIds,
+				workspaceOrderBy
 			}), [
 				list,
 				workspaces,
 				rowState,
 				statuses,
 				expandedGroups,
-				ungroupedSessionIds
+				ungroupedSessionIds,
+				workspaceOrderBy
 			]);
 			(0, react.useEffect)(() => {
 				for (let key = revealGroup; key !== void 0; key = parents.get(key)) if (groupExpansion[key] === false || key === revealGroup && groupExpansion[key] !== true) setGroupExpanded(key, true);
@@ -3308,7 +3343,9 @@ window.__ModuleLoader__.load({
 				for (const node of sessions) rowKeys.push(`session:${node.id}`);
 				if (collapsed.hiddenCount > 0) rowKeys.push(`overflow:${group.key}`);
 				const workspaceMarker = workspaceId !== void 0 && workspaceDrag?.over?.id === workspaceId ? workspaceDrag.over.half : null;
-				const workspaceDragProps = workspaceId === void 0 ? void 0 : {
+				// Workspace row drag is the Manual-order gesture; under "recent" the
+				// registry order is not what the list shows.
+				const workspaceDragProps = workspaceId === void 0 || workspaceOrderBy === "recent" ? void 0 : {
 					start: () => {
 						workspaceDropCommitted.current = false;
 						setWorkspaceDrag({
@@ -3675,6 +3712,8 @@ window.__ModuleLoader__.load({
 			const directoryFlowAvailable = useDirectoryFlow((occupied) => occupied);
 			const groupBy = useStore((s) => s.groupBy);
 			const orderBy = useStore((s) => s.orderBy);
+			// Older view blobs predate the Workspace group order; they read as the registry order.
+			const workspaceOrderBy = useStore((s) => s.workspaceOrderBy ?? "manual");
 			const archivedFilter = useStore((s) => s.archivedFilter ?? "default");
 			const groupExpansion = useStore((s) => s.groupExpansion);
 			const sessionOrderByAccount = useStore((s) => s.sessionOrderByAccount);
@@ -4019,11 +4058,13 @@ window.__ModuleLoader__.load({
 								children: [wide && (0, react_jsx_runtime.jsx)(ViewOptionsMenu, {
 									groupBy,
 									orderBy,
+									workspaceOrderBy,
 									archivedFilter,
 									onGroupPick: actions.setGroupBy,
 									onOrderPick: (mode) => {
 										actions.setOrderBy(mode, activeSessionOrders);
 									},
+									onWorkspaceOrderPick: actions.setWorkspaceOrderBy,
 									onArchivedFilterPick: actions.setArchivedFilter,
 									t
 								}), directoryFlowAvailable && (0, react_jsx_runtime.jsx)(_codesmith_client_ui_primitives.Tooltip, {
@@ -4110,7 +4151,7 @@ window.__ModuleLoader__.load({
 							rowState,
 							onLeaveArchivedOnly: leaveArchivedOnly,
 							workspaceReady,
-							animationResetKey: `${groupBy}/${orderBy}/${archivedFilter}`,
+							animationResetKey: `${groupBy}/${orderBy}/${workspaceOrderBy}/${archivedFilter}`,
 							useSessionStatus,
 							open: guardedOpen,
 							onSessionRenameRequest: requestSessionRename,
@@ -4141,7 +4182,8 @@ window.__ModuleLoader__.load({
 							ungroupedSessionIds: orderedUngroupedSessionIds,
 							workspaceReady,
 							nestWorkspaces: groupBy === "workspace-tree",
-							animationResetKey: `${groupBy}/${orderBy}/${archivedFilter}`,
+							workspaceOrderBy,
+							animationResetKey: `${groupBy}/${orderBy}/${workspaceOrderBy}/${archivedFilter}`,
 							groupExpansion,
 							setGroupExpanded: actions.setGroupExpanded,
 							setSessionOrder: saveSessionOrder,
@@ -4784,6 +4826,9 @@ window.__ModuleLoader__.load({
 			"orderBy.label": "排序方式",
 			"orderBy.manual": "手动排序",
 			"orderBy.updated": "最近更新",
+			"workspaceOrderBy.label": "项目排序",
+			"workspaceOrderBy.manual": "手动排序",
+			"workspaceOrderBy.recent": "按最近使用",
 			"filterBy.label": "筛选会话",
 			"viewOptions.hideArchived": "隐藏已归档",
 			"viewOptions.showArchived": "全部对话（显示已归档）",
@@ -4906,6 +4951,9 @@ window.__ModuleLoader__.load({
 			"orderBy.label": "Order by",
 			"orderBy.manual": "Manual",
 			"orderBy.updated": "Last updated",
+			"workspaceOrderBy.label": "Project order",
+			"workspaceOrderBy.manual": "Manual",
+			"workspaceOrderBy.recent": "Recently used",
 			"filterBy.label": "Filter sessions",
 			"viewOptions.hideArchived": "Hide archived",
 			"viewOptions.showArchived": "All conversations (show archived)",
@@ -5028,6 +5076,9 @@ window.__ModuleLoader__.load({
 			"orderBy.label": "並び順",
 			"orderBy.manual": "手動",
 			"orderBy.updated": "最終更新",
+			"workspaceOrderBy.label": "プロジェクトの並び順",
+			"workspaceOrderBy.manual": "手動",
+			"workspaceOrderBy.recent": "最近の使用順",
 			"filterBy.label": "セッションを絞り込む",
 			"viewOptions.hideArchived": "アーカイブを非表示",
 			"viewOptions.showArchived": "すべての会話（アーカイブを表示）",
@@ -5150,6 +5201,9 @@ window.__ModuleLoader__.load({
 			"orderBy.label": "Ordenar por",
 			"orderBy.manual": "manuales",
 			"orderBy.updated": "Última actualización",
+			"workspaceOrderBy.label": "Orden de proyectos",
+			"workspaceOrderBy.manual": "Manual",
+			"workspaceOrderBy.recent": "Uso reciente",
 			"filterBy.label": "Filtrar sesiones",
 			"viewOptions.hideArchived": "Ocultar archivado",
 			"viewOptions.showArchived": "Todas las conversaciones (mostrar archivadas)",
@@ -5272,6 +5326,9 @@ window.__ModuleLoader__.load({
 			"orderBy.label": "Commander par",
 			"orderBy.manual": "Manuel",
 			"orderBy.updated": "Dernière mise à jour",
+			"workspaceOrderBy.label": "Ordre des projets",
+			"workspaceOrderBy.manual": "Manuel",
+			"workspaceOrderBy.recent": "Utilisation récente",
 			"filterBy.label": "Filtrer les sessions",
 			"viewOptions.hideArchived": "Masquer les archives",
 			"viewOptions.showArchived": "Toutes les conversations (afficher les archives)",
@@ -5394,6 +5451,9 @@ window.__ModuleLoader__.load({
 			"orderBy.label": "Bestellen nach",
 			"orderBy.manual": "Handbuch",
 			"orderBy.updated": "Zuletzt aktualisiert",
+			"workspaceOrderBy.label": "Projektordnung",
+			"workspaceOrderBy.manual": "Manuell",
+			"workspaceOrderBy.recent": "Zuletzt verwendet",
 			"filterBy.label": "Sitzungen filtern",
 			"viewOptions.hideArchived": "Archiviert ausblenden",
 			"viewOptions.showArchived": "Alle Gespräche (archiviert anzeigen)",
@@ -5516,6 +5576,9 @@ window.__ModuleLoader__.load({
 			"orderBy.label": "Заказать по",
 			"orderBy.manual": "Руководство",
 			"orderBy.updated": "Последнее обновление",
+			"workspaceOrderBy.label": "Порядок проектов",
+			"workspaceOrderBy.manual": "Вручную",
+			"workspaceOrderBy.recent": "Недавние",
 			"filterBy.label": "Фильтровать сеансы",
 			"viewOptions.hideArchived": "Скрыть в архиве",
 			"viewOptions.showArchived": "Все разговоры (показать в архиве)",
@@ -5638,6 +5701,9 @@ window.__ModuleLoader__.load({
 			"orderBy.label": "Encomendar por",
 			"orderBy.manual": "Manuais",
 			"orderBy.updated": "Última atualização",
+			"workspaceOrderBy.label": "Ordem dos projetos",
+			"workspaceOrderBy.manual": "Manual",
+			"workspaceOrderBy.recent": "Uso recente",
 			"filterBy.label": "Filtrar sessões",
 			"viewOptions.hideArchived": "Ocultar arquivado",
 			"viewOptions.showArchived": "Todas as conversas (mostrar arquivadas)",
