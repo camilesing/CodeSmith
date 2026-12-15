@@ -5332,6 +5332,20 @@ impl RuntimeThreadManager {
                     tool_name,
                     path,
                 } => {
+                    let Some((auto_approve, trust_mode)) =
+                        self.active_turn_flags(&thread_id, &turn_id).await
+                    else {
+                        let _ = engine.deny_tool_call(id).await;
+                        continue;
+                    };
+                    if auto_approve || trust_mode {
+                        // Same yolo rule as the generic approval: the reader
+                        // grants the path without the user, so no
+                        // `approval.required` push raises a client card.
+                        let _ = engine.approve_tool_call(id).await;
+                        continue;
+                    }
+
                     // Surface the path as a normal approval request: clients
                     // answer it through POST /v1/approvals/{id} like any other
                     // approval, instead of the runtime refusing on arrival.
@@ -5353,43 +5367,6 @@ impl RuntimeThreadManager {
                         }),
                     )
                     .await?;
-
-                    let Some((auto_approve, trust_mode)) =
-                        self.active_turn_flags(&thread_id, &turn_id).await
-                    else {
-                        self.emit_event(
-                            &thread_id,
-                            Some(&turn_id),
-                            None,
-                            "approval.decided",
-                            json!({
-                                "approval_id": id,
-                                "decision": "deny",
-                                "remember": false,
-                            }),
-                        )
-                        .await
-                        .ok();
-                        let _ = engine.deny_tool_call(id).await;
-                        continue;
-                    };
-                    if auto_approve || trust_mode {
-                        self.emit_event(
-                            &thread_id,
-                            Some(&turn_id),
-                            None,
-                            "approval.decided",
-                            json!({
-                                "approval_id": id,
-                                "decision": "allow",
-                                "remember": false,
-                            }),
-                        )
-                        .await
-                        .ok();
-                        let _ = engine.approve_tool_call(id).await;
-                        continue;
-                    }
 
                     match self
                         .await_external_approval(&thread_id, &turn_id, &id)
@@ -5413,6 +5390,36 @@ impl RuntimeThreadManager {
                     intent_summary,
                     ..
                 } => {
+                    let Some((auto_approve, trust_mode)) =
+                        self.active_turn_flags(&thread_id, &turn_id).await
+                    else {
+                        let _ = engine.deny_tool_call(id).await;
+                        continue;
+                    };
+
+                    if auto_approve || trust_mode {
+                        // Yolo decides without the user, so the client is
+                        // never shown a request: no `approval.required`
+                        // push and no settling `approval.decided`. Pushing
+                        // the card first made the desktop flash a prompt for
+                        // every gated call a yolo turn runs — workspace
+                        // calls included, which must execute without asking.
+                        // The engine's gate stays; only the client-visible
+                        // push is skipped, and the decision lands as the
+                        // call's tool result on the transcript.
+                        match Self::approval_decision(auto_approve, trust_mode, false) {
+                            RuntimeApprovalDecision::ApproveTool => {
+                                let _ = engine.approve_tool_call(id).await;
+                            }
+                            RuntimeApprovalDecision::DenyTool
+                            | RuntimeApprovalDecision::RetryWithFullAccess => {
+                                let _ = engine.deny_tool_call(id).await;
+                            }
+                        }
+                        continue;
+                    }
+
+                    // The user decides: raise the card first, then park.
                     self.emit_event(
                         &thread_id,
                         Some(&turn_id),
@@ -5427,53 +5434,6 @@ impl RuntimeThreadManager {
                         }),
                     )
                     .await?;
-
-                    let Some((auto_approve, trust_mode)) =
-                        self.active_turn_flags(&thread_id, &turn_id).await
-                    else {
-                        let _ = engine.deny_tool_call(id).await;
-                        continue;
-                    };
-
-                    if auto_approve || trust_mode {
-                        let decision = Self::approval_decision(auto_approve, trust_mode, false);
-                        // The `approval.required` push above has already
-                        // raised a client card; a decision made without the
-                        // user still settles it on the stream — without the
-                        // `approval.decided`, the card outlives the decision
-                        // and the desktop keeps showing prompts under yolo
-                        // (the PathAccessRequired branch above does the same).
-                        self.emit_event(
-                            &thread_id,
-                            Some(&turn_id),
-                            None,
-                            "approval.decided",
-                            json!({
-                                "approval_id": id,
-                                "decision": if matches!(
-                                    decision,
-                                    RuntimeApprovalDecision::ApproveTool
-                                ) {
-                                    "allow"
-                                } else {
-                                    "deny"
-                                },
-                                "remember": false,
-                            }),
-                        )
-                        .await
-                        .ok();
-                        match decision {
-                            RuntimeApprovalDecision::ApproveTool => {
-                                let _ = engine.approve_tool_call(id).await;
-                            }
-                            RuntimeApprovalDecision::DenyTool
-                            | RuntimeApprovalDecision::RetryWithFullAccess => {
-                                let _ = engine.deny_tool_call(id).await;
-                            }
-                        }
-                        continue;
-                    }
 
                     match self
                         .await_external_approval(&thread_id, &turn_id, &id)
@@ -9691,12 +9651,12 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn approval_required_under_auto_approve_emits_decided() -> Result<()> {
-        // The reader decides yolo approvals without the user, but the
-        // `approval.required` it pushed has already raised a client card:
-        // the auto decision must settle it with an `approval.decided` on
-        // the same stream, or the card outlives the turn (the desktop
-        // "keeps asking under yolo" report).
+    async fn approval_required_under_auto_approve_runs_without_a_prompt() -> Result<()> {
+        // The reader decides yolo approvals without the user, so the client
+        // must never be shown a request: neither `approval.required` nor a
+        // settling `approval.decided` may reach the stream. Pushing the
+        // card first (and settling it) made the desktop flash a prompt for
+        // every gated call a yolo turn runs — workspace calls included.
         let manager = test_manager(test_runtime_dir())?;
         let thread = manager
             .create_thread(CreateThreadRequest {
@@ -9754,18 +9714,11 @@ pub(crate) mod tests {
         );
 
         let events = manager.events_since(&thread.id, None)?;
-        let decided = events
-            .iter()
-            .rev()
-            .find(|event| event.event == "approval.decided")
-            .context("missing approval.decided for the auto decision")?;
-        assert_eq!(
-            decided.payload.get("approval_id").and_then(Value::as_str),
-            Some("tool_auto")
-        );
-        assert_eq!(
-            decided.payload.get("decision").and_then(Value::as_str),
-            Some("allow")
+        assert!(
+            !events.iter().any(
+                |event| event.event == "approval.required" || event.event == "approval.decided"
+            ),
+            "a yolo decision is made without the user: no approval card may be raised"
         );
 
         harness
@@ -10290,12 +10243,12 @@ pub(crate) mod tests {
         assert_eq!(manager.pending_approvals_count(), 0);
 
         let events = manager.events_since(&thread.id, None)?;
-        assert!(events.iter().any(|event| {
-            event.event == "approval.decided"
-                && event.payload.get("approval_id").and_then(Value::as_str)
-                    == Some("tool_path_auto")
-                && event.payload.get("decision").and_then(Value::as_str) == Some("allow")
-        }));
+        assert!(
+            !events.iter().any(
+                |event| event.event == "approval.required" || event.event == "approval.decided"
+            ),
+            "a yolo path grant is made without the user: no approval card may be raised"
+        );
 
         harness
             .tx_event

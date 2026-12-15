@@ -454,9 +454,13 @@ flush 也有同样的窗口。
 - 省略时，`auto_approve` 默认为 `false`。
 - 工具调用命中工作区之外的路径时不会一到即拒：运行时发出
   `approval.required`（携带请求的 `path`），并挂起 turn 直到客户端通过
-  `POST /v1/approvals/{id}` 作答。开启 `auto_approve` 或 `trust_mode` 时
-  直接放行该路径；否则等待决定。`remember: true` 会把该路径写入工作区
+  `POST /v1/approvals/{id}` 作答。`remember: true` 会把该路径写入工作区
   信任列表（`/trust add` 的存储）；不带它的允许仅在当前进程内放行。
+- 开启 `auto_approve` 或 `trust_mode` 时，运行时自行裁决被门禁的调用
+  （包括工作区外路径的放行），完全不发出 `approval.required`：客户端
+  看不到任何审批卡片，决定直接以该调用的工具结果落进会话。
+  `approval.required` / `approval.decided` 仅在等待客户端作答时才会
+  出现在事件流里。
 
 ### SSE 事件流
 

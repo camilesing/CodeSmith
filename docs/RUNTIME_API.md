@@ -479,11 +479,15 @@ Events are append-only with a global monotonic `seq` for replay/resume.
 - When omitted, `auto_approve` defaults to `false`.
 - A tool call that targets a path outside the workspace is not refused on
   arrival: the runtime emits `approval.required` (with the requested `path`)
-  and parks the turn until a client answers `POST /v1/approvals/{id}`. With
-  `auto_approve` or `trust_mode` on, the path is granted immediately;
-  otherwise it waits for the decision. `remember: true` persists the path in
-  the workspace trust list (`/trust add`'s store); an allow without it grants
-  the path for this process only.
+  and parks the turn until a client answers `POST /v1/approvals/{id}`.
+  `remember: true` persists the path in the workspace trust list
+  (`/trust add`'s store); an allow without it grants the path for this
+  process only.
+- With `auto_approve` or `trust_mode` on, the runtime decides gated calls
+  — including out-of-workspace path grants — without the user and raises no
+  `approval.required` at all: clients see no approval card for them, and
+  the decision lands as the call's tool result. `approval.required` /
+  `approval.decided` only flow when a client decision is awaited.
 
 ### SSE event stream
 
