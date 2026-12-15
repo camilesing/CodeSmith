@@ -1278,8 +1278,15 @@ async fn list_threads_summary(
                 .await
                 .map_err(map_thread_err)?;
             let latest_turn = detail.turns.last();
-            let latest_status =
-                latest_turn.map(|turn| format!("{:?}", turn.status).to_ascii_lowercase());
+            // Wire vocabulary, not Debug: the desktop's session rows match the
+            // serde snake_case names ("in_progress"); the Debug form lowercases
+            // to "inprogress", so no reader ever saw a live turn.
+            let latest_status = latest_turn.map(|turn| {
+                serde_json::to_value(turn.status)
+                    .ok()
+                    .and_then(|status| status.as_str().map(str::to_string))
+                    .unwrap_or_else(|| format!("{:?}", turn.status).to_ascii_lowercase())
+            });
             let title = thread
                 .title
                 .as_deref()
@@ -4946,6 +4953,76 @@ mod tests {
             json!("claude-sonnet-4-5"),
             "thread default model: {thread}"
         );
+        handle.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn summary_reports_a_live_turn_in_wire_vocabulary() -> Result<()> {
+        use crate::runtime_threads::{RuntimeThreadStore, RuntimeTurnStatus, TurnRecord};
+        let root = std::env::temp_dir().join(format!("deepseek-summary-status-{}", Uuid::new_v4()));
+        let sessions_dir = root.join("sessions");
+        fs::create_dir_all(&sessions_dir)?;
+
+        let (addr, runtime_threads, handle) =
+            spawn_test_server_with_root(root.clone(), sessions_dir.clone()).await?;
+        let client = loopback_client();
+
+        let thread = runtime_threads
+            .create_thread(CreateThreadRequest {
+                model: Some(DEFAULT_TEXT_MODEL.to_string()),
+                workspace: Some(root.clone()),
+                mode: Some("agent".to_string()),
+                allow_shell: None,
+                trust_mode: None,
+                auto_approve: None,
+                archived: false,
+                system_prompt: None,
+                task_id: None,
+            })
+            .await?;
+
+        // The summary reads the persisted record: write it through the
+        // store's own serializer, exactly as a live turn lands.
+        let now = Utc::now();
+        RuntimeThreadStore::open(root.join("runtime"))?.save_turn(&TurnRecord {
+            // The store's current record version (CURRENT_RUNTIME_SCHEMA_VERSION).
+            schema_version: 2,
+            id: format!("turn_{}", &Uuid::new_v4().to_string()[..8]),
+            thread_id: thread.id.clone(),
+            status: RuntimeTurnStatus::InProgress,
+            input_summary: "working".to_string(),
+            created_at: now,
+            started_at: Some(now),
+            ended_at: None,
+            duration_ms: None,
+            usage: None,
+            error: None,
+            item_ids: Vec::new(),
+            steer_count: 0,
+            tool_catalog: None,
+            base_url: None,
+            model: None,
+        })?;
+
+        let summaries: serde_json::Value = client
+            .get(format!("http://{addr}/v1/threads/summary?limit=500"))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()?
+            .json()
+            .await
+            .unwrap();
+        let row = summaries
+            .as_array()
+            .and_then(|rows| rows.iter().find(|row| row["id"] == thread.id))
+            .expect("the runtime thread in the summary list");
+        assert_eq!(
+            row["latest_turn_status"], "in_progress",
+            "a live turn must read in the wire vocabulary, not Debug's: {row}"
+        );
+
         handle.abort();
         Ok(())
     }
