@@ -3546,6 +3546,9 @@ mod tests {
         let auth_required = runtime_token.is_some();
         let state = RuntimeApiState {
             config,
+            // No workspace index in this fixture: the index-backed paths
+            // fall back exactly as they did before the field existed.
+            state_index: None,
             workspace: PathBuf::from("."),
             task_manager: manager,
             runtime_threads: runtime_threads.clone(),
@@ -6730,6 +6733,7 @@ mod tests {
 
         Ok(RuntimeApiState {
             config,
+            state_index: None,
             workspace: root.clone(),
             task_manager: manager,
             runtime_threads,
