@@ -2156,6 +2156,26 @@ impl RuntimeThreadManager {
             }
         }
 
+        // A loosening PATCH governs the running turn's approval decisions
+        // too: the reader decides from the in-memory turn flags, and
+        // `remember_thread_auto_approve` flips them the same way, so a
+        // switch to yolo mid-turn stops the prompts now instead of at the
+        // next turn. Tightening waits for the next turn — a mid-turn switch
+        // off must not silently deny calls the turn already asked about.
+        {
+            let mut active = self.active.lock().await;
+            if let Some(state) = active.engines.get_mut(id)
+                && let Some(turn) = state.active_turn.as_mut()
+            {
+                if changes.get("auto_approve").and_then(Value::as_bool) == Some(true) {
+                    turn.auto_approve = true;
+                }
+                if changes.get("trust_mode").and_then(Value::as_bool) == Some(true) {
+                    turn.trust_mode = true;
+                }
+            }
+        }
+
         let mirror = changes
             .keys()
             .any(|key| matches!(key.as_str(), "title" | "model" | "mode" | "archived"));
@@ -5416,7 +5436,34 @@ impl RuntimeThreadManager {
                     };
 
                     if auto_approve || trust_mode {
-                        match Self::approval_decision(auto_approve, trust_mode, false) {
+                        let decision = Self::approval_decision(auto_approve, trust_mode, false);
+                        // The `approval.required` push above has already
+                        // raised a client card; a decision made without the
+                        // user still settles it on the stream — without the
+                        // `approval.decided`, the card outlives the decision
+                        // and the desktop keeps showing prompts under yolo
+                        // (the PathAccessRequired branch above does the same).
+                        self.emit_event(
+                            &thread_id,
+                            Some(&turn_id),
+                            None,
+                            "approval.decided",
+                            json!({
+                                "approval_id": id,
+                                "decision": if matches!(
+                                    decision,
+                                    RuntimeApprovalDecision::ApproveTool
+                                ) {
+                                    "allow"
+                                } else {
+                                    "deny"
+                                },
+                                "remember": false,
+                            }),
+                        )
+                        .await
+                        .ok();
+                        match decision {
                             RuntimeApprovalDecision::ApproveTool => {
                                 let _ = engine.approve_tool_call(id).await;
                             }
@@ -9638,6 +9685,214 @@ pub(crate) mod tests {
             })
             .await?;
 
+        let terminal = wait_for_terminal_turn(&manager, &turn.id, Duration::from_secs(2)).await?;
+        assert_eq!(terminal.status, RuntimeTurnStatus::Completed);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn approval_required_under_auto_approve_emits_decided() -> Result<()> {
+        // The reader decides yolo approvals without the user, but the
+        // `approval.required` it pushed has already raised a client card:
+        // the auto decision must settle it with an `approval.decided` on
+        // the same stream, or the card outlives the turn (the desktop
+        // "keeps asking under yolo" report).
+        let manager = test_manager(test_runtime_dir())?;
+        let thread = manager
+            .create_thread(CreateThreadRequest {
+                model: None,
+                workspace: None,
+                mode: None,
+                allow_shell: None,
+                trust_mode: None,
+                auto_approve: Some(true),
+                archived: false,
+                system_prompt: None,
+                task_id: None,
+            })
+            .await?;
+
+        let mut harness = install_mock_engine(&manager, &thread.id).await;
+        let turn = manager
+            .start_turn(
+                &thread.id,
+                StartTurnRequest {
+                    prompt: "yolo write".to_string(),
+                    input_summary: None,
+                    model: None,
+                    mode: None,
+                    allow_shell: None,
+                    trust_mode: None,
+                    auto_approve: Some(true),
+                    attachments: Vec::new(),
+                },
+            )
+            .await?;
+        assert!(matches!(
+            harness.rx_op.recv().await,
+            Some(Op::SendMessage { .. })
+        ));
+
+        harness
+            .tx_event
+            .send(EngineEvent::ApprovalRequired {
+                approval_key: "key_auto".to_string(),
+                approval_grouping_key: "key_auto".to_string(),
+                id: "tool_auto".to_string(),
+                tool_name: "write_file".to_string(),
+                description: "auto-approved write".to_string(),
+                input: serde_json::json!({}),
+                intent_summary: None,
+            })
+            .await?;
+
+        assert_eq!(
+            harness.recv_approval_event().await,
+            Some(MockApprovalEvent::Approved {
+                id: "tool_auto".to_string(),
+            })
+        );
+
+        let events = manager.events_since(&thread.id, None)?;
+        let decided = events
+            .iter()
+            .rev()
+            .find(|event| event.event == "approval.decided")
+            .context("missing approval.decided for the auto decision")?;
+        assert_eq!(
+            decided.payload.get("approval_id").and_then(Value::as_str),
+            Some("tool_auto")
+        );
+        assert_eq!(
+            decided.payload.get("decision").and_then(Value::as_str),
+            Some("allow")
+        );
+
+        harness
+            .tx_event
+            .send(EngineEvent::TurnComplete {
+                usage: Usage {
+                    input_tokens: 0,
+                    output_tokens: 0,
+                    ..Usage::default()
+                },
+                status: TurnOutcomeStatus::Completed,
+                error: None,
+                tool_catalog: None,
+                base_url: None,
+                reported_model: None,
+                failed_attempts: Vec::new(),
+            })
+            .await?;
+        let terminal = wait_for_terminal_turn(&manager, &turn.id, Duration::from_secs(2)).await?;
+        assert_eq!(terminal.status, RuntimeTurnStatus::Completed);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn loosening_posture_patch_governs_the_running_turn() -> Result<()> {
+        // A switch to yolo mid-turn must stop the prompts for the turn that
+        // is running: the reader decides from the in-memory turn flags, so
+        // the PATCH flips them (tightening still waits for the next turn).
+        let manager = test_manager(test_runtime_dir())?;
+        let thread = manager
+            .create_thread(CreateThreadRequest {
+                model: None,
+                workspace: None,
+                mode: None,
+                allow_shell: None,
+                trust_mode: None,
+                auto_approve: None,
+                archived: false,
+                system_prompt: None,
+                task_id: None,
+            })
+            .await?;
+
+        let mut harness = install_mock_engine(&manager, &thread.id).await;
+        let turn = manager
+            .start_turn(
+                &thread.id,
+                StartTurnRequest {
+                    prompt: "agent turn".to_string(),
+                    input_summary: None,
+                    model: None,
+                    mode: None,
+                    allow_shell: None,
+                    trust_mode: None,
+                    auto_approve: None,
+                    attachments: Vec::new(),
+                },
+            )
+            .await?;
+        assert!(matches!(
+            harness.rx_op.recv().await,
+            Some(Op::SendMessage { .. })
+        ));
+
+        manager
+            .update_thread(
+                &thread.id,
+                UpdateThreadRequest {
+                    mode: Some("yolo".to_string()),
+                    auto_approve: Some(true),
+                    ..Default::default()
+                },
+            )
+            .await?;
+
+        {
+            let active = manager.active.lock().await;
+            let state = active
+                .engines
+                .get(&thread.id)
+                .context("missing active thread state")?;
+            let running = state.active_turn.as_ref().context("missing active turn")?;
+            assert_eq!(running.turn_id, turn.id);
+            assert!(
+                running.auto_approve,
+                "the loosening PATCH must flip the running turn's flag"
+            );
+        }
+
+        // The next gated call of the same turn is auto-approved, not parked
+        // on the external decision.
+        harness
+            .tx_event
+            .send(EngineEvent::ApprovalRequired {
+                approval_key: "key_patched".to_string(),
+                approval_grouping_key: "key_patched".to_string(),
+                id: "tool_after_patch".to_string(),
+                tool_name: "write_file".to_string(),
+                description: "write after the switch".to_string(),
+                input: serde_json::json!({}),
+                intent_summary: None,
+            })
+            .await?;
+        assert_eq!(
+            harness.recv_approval_event().await,
+            Some(MockApprovalEvent::Approved {
+                id: "tool_after_patch".to_string(),
+            })
+        );
+        assert_eq!(manager.pending_approvals_count(), 0);
+
+        harness
+            .tx_event
+            .send(EngineEvent::TurnComplete {
+                usage: Usage {
+                    input_tokens: 0,
+                    output_tokens: 0,
+                    ..Usage::default()
+                },
+                status: TurnOutcomeStatus::Completed,
+                error: None,
+                tool_catalog: None,
+                base_url: None,
+                reported_model: None,
+                failed_attempts: Vec::new(),
+            })
+            .await?;
         let terminal = wait_for_terminal_turn(&manager, &turn.id, Duration::from_secs(2)).await?;
         assert_eq!(terminal.status, RuntimeTurnStatus::Completed);
         Ok(())
