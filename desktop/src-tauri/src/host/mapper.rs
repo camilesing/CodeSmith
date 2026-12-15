@@ -47,7 +47,7 @@
 
 use std::collections::HashMap;
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// CodeSmith tool name → the vendored client's toolview slot key. Unknown
 /// names pass through and land on the generic tool card. The row models parse
@@ -860,6 +860,28 @@ pub(super) fn replay_tool_arguments(item: &Value) -> String {
     "{}".into()
 }
 
+/// The `tool/call` name and arguments the replay publishes for one tool item,
+/// shared by the call event and the Assistant message's `tool-call` block so
+/// the two never disagree. `exit_plan_mode` carries the plan body a preceding
+/// `write_plan_file` left in `plan_content`; its own durable arguments are
+/// empty.
+pub(super) fn replay_tool_call(
+    raw_name: &str,
+    item: &Value,
+    plan_content: Option<&str>,
+) -> (String, String) {
+    let name = tool_view_name(raw_name);
+    let arguments = if name == "exit_plan_mode" {
+        match plan_content {
+            Some(plan) => plan_call_arguments(plan),
+            None => replay_tool_arguments(item),
+        }
+    } else {
+        replay_tool_arguments(item)
+    };
+    (name, arguments)
+}
+
 /// One named string argument of a durable tool item (`metadata.arguments` is
 /// the shape the runtime records; `input` is the older alias).
 pub(super) fn tool_argument(item: &Value, key: &str) -> Option<String> {
@@ -1092,7 +1114,7 @@ pub fn replay_events_sourced(detail: &Value, provider: &str, model: &str) -> Vec
             item.get("kind").and_then(Value::as_str) == Some("file_change")
                 && item.get("status").and_then(Value::as_str) == Some("completed")
         });
-        for item in turn_items {
+        for (item_index, item) in turn_items.iter().copied().enumerate() {
             let item_id = item.get("id").and_then(Value::as_str).unwrap_or_default();
             let detail_text = item.get("detail").and_then(Value::as_str);
             let kind = item.get("kind").and_then(Value::as_str).unwrap_or_default();
@@ -1131,13 +1153,52 @@ pub fn replay_events_sourced(detail: &Value, provider: &str, model: &str) -> Vec
                         false,
                         started,
                     ));
+                    // The runtime records a Step's tool calls as items after its
+                    // message; publish them as the message's tool-call blocks —
+                    // the Assistant contract the client's fold unfolds under the
+                    // message, so the Trajectory ledger files each call under its
+                    // Step (without the block every result orphans into the turn's
+                    // prologue and the Calls fold has nothing to collapse).
+                    // Known limitation: the live arm settles a message before its
+                    // tool items exist, so a live session files its rows only once
+                    // a reload replays it.
+                    let mut content =
+                        vec![json!({ "type": block_type, "text": content_text(detail_text) })];
+                    let mut pending_plan = plan_content.clone();
+                    for next in turn_items.iter().copied().skip(item_index + 1) {
+                        match next.get("kind").and_then(Value::as_str).unwrap_or_default() {
+                            "agent_message" | "agent_reasoning" => {
+                                if next.get("status").and_then(Value::as_str) != Some("in_progress")
+                                {
+                                    break;
+                                }
+                            }
+                            "tool_call" | "command_execution" | "file_change" => {
+                                let raw_name = tool_name_from_summary(next);
+                                if raw_name == "write_plan_file" {
+                                    if let Some(body) = tool_argument(next, "content") {
+                                        pending_plan = Some(body);
+                                    }
+                                }
+                                let (name, arguments) =
+                                    replay_tool_call(&raw_name, next, pending_plan.as_deref());
+                                content.push(json!({
+                                    "type": "tool-call",
+                                    "id": next.get("id").and_then(Value::as_str).unwrap_or_default(),
+                                    "name": name,
+                                    "arguments": arguments,
+                                }));
+                            }
+                            _ => {}
+                        }
+                    }
                     let mut data = json!({
                             "turn": turn_no,
                             "step": step,
                             "message": {
                                 "id": item_id,
                                 "role": "assistant",
-                                "content": [{ "type": block_type, "text": content_text(detail_text) }],
+                                "content": content,
                                 // ModelMessageSource + empty stream records
                                 // (see the live arm).
                                 "source": { "kind": "model", "provider": provider, "model": model },
@@ -1172,18 +1233,11 @@ pub fn replay_events_sourced(detail: &Value, provider: &str, model: &str) -> Vec
                             plan_content = Some(content);
                         }
                     }
-                    let name = tool_view_name(&raw_name);
+                    let (name, arguments) =
+                        replay_tool_call(&raw_name, item, plan_content.as_deref());
                     if name == "exit_plan_mode" {
                         plan_call_emitted = true;
                     }
-                    let arguments = if name == "exit_plan_mode" {
-                        match &plan_content {
-                            Some(plan) => plan_call_arguments(plan),
-                            None => replay_tool_arguments(item),
-                        }
-                    } else {
-                        replay_tool_arguments(item)
-                    };
                     events.push(seq.event(
                         "tool/call",
                         json!({
@@ -1306,6 +1360,60 @@ mod tests {
             } else { detail.to_string() },
             "started_at": "2026-11-06T10:00:00Z",
         })
+    }
+
+    #[test]
+    fn replay_attaches_a_steps_tool_calls_to_its_message() {
+        let detail = json!({
+            "turns": [{ "id": "turn_1", "status": "completed" }],
+            "items": [
+                item("user_message", "completed", "hello"),
+                item("agent_message", "completed", "running it"),
+                item("command_execution", "completed", "ok"),
+                { "id": "item_edit", "turn_id": "turn_1", "kind": "file_change",
+                  "status": "completed", "detail": "diff", "summary": "edit: diff",
+                  "started_at": "2026-11-06T10:00:00Z" },
+                item("agent_message", "completed", "done"),
+            ],
+        });
+        let events = replay_events(&detail);
+        let messages: Vec<&Value> = events
+            .iter()
+            .filter(|e| e["type"] == "assistant/message")
+            .collect();
+        let calls: Vec<&Value> = events.iter().filter(|e| e["type"] == "tool/call").collect();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(calls.len(), 2);
+        // Step 1's message carries its two tool calls as tool-call blocks —
+        // the same name and arguments as the tool/call, keyed by the item id
+        // the tool/result cites as callId.
+        let blocks = messages[0]["data"]["message"]["content"]
+            .as_array()
+            .unwrap();
+        assert_eq!(
+            blocks.len(),
+            3,
+            "text plus one tool-call block per following tool item"
+        );
+        assert_eq!(blocks[0], json!({ "type": "text", "text": "running it" }));
+        assert_eq!(
+            blocks[1],
+            json!({ "type": "tool-call", "id": "item_command_execution",
+            "name": calls[0]["data"]["name"], "arguments": calls[0]["data"]["arguments"] })
+        );
+        assert_eq!(
+            blocks[2],
+            json!({ "type": "tool-call", "id": "item_edit",
+            "name": calls[1]["data"]["name"], "arguments": calls[1]["data"]["arguments"] })
+        );
+        assert_eq!(calls[0]["data"]["callId"], "item_command_execution");
+        assert_eq!(calls[0]["data"]["step"], messages[0]["data"]["step"]);
+        // A message no tool item follows carries only its own block.
+        let last = messages[1]["data"]["message"]["content"]
+            .as_array()
+            .unwrap();
+        assert_eq!(last.len(), 1);
+        assert_eq!(last[0], json!({ "type": "text", "text": "done" }));
     }
 
     #[test]
@@ -2049,9 +2157,11 @@ mod tests {
         let frames = quiet.map_envelope(&json!({
             "event": "turn.started", "timestamp": "2026-11-06T10:00:00Z", "payload": {}
         }));
-        assert!(frames
-            .iter()
-            .all(|frame| frame.to_wire()["event"]["type"] != "workspace/changes"));
+        assert!(
+            frames
+                .iter()
+                .all(|frame| frame.to_wire()["event"]["type"] != "workspace/changes")
+        );
 
         // Replay: the same announcement before the turn's end event.
         let detail = json!({
