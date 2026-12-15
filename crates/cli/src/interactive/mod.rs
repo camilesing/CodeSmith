@@ -1295,7 +1295,7 @@ async fn cycle_model(state: &mut ReplState) {
     let current = state.model_selection_for_persistence();
     let default = state
         .config
-        .default_text_model
+        .main_model
         .clone()
         .filter(|name| !name.trim().is_empty());
     // To the configured default, and back to the selection the cycle left.
@@ -2055,7 +2055,7 @@ mod coverage_tests {
     #[tokio::test]
     async fn alt_p_returns_to_the_model_the_cycle_left() {
         let mut state = test_repl_state();
-        state.config.default_text_model = Some("a".to_string());
+        state.config.main_model = Some("a".to_string());
         state.set_model_selection("b".to_string());
         cycle_model(&mut state).await;
         assert_eq!(state.model, "a");

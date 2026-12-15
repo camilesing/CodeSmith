@@ -97,7 +97,7 @@ DeepSeek 用户，配置文件里的 `base_url` 仍会被它覆盖。
 
 | 键 | 作用 |
 |---|---|
-| `model` | 覆盖 `default_text_model` |
+| `model` | 覆盖 `main_model` |
 | `reasoning_effort` | 为复杂仓库强制使用 `"high"` / `"max"` |
 | `approval_policy` | 只能收紧——见下文 |
 | `sandbox_mode` | 只能收紧——见下文 |
@@ -180,7 +180,7 @@ SiliconFlow 默认使用 `https://api.siliconflow.com/v1`，接受
 
 ```toml
 provider = "openai"
-default_text_model = "your-model-id"
+main_model = "your-model-id"
 
 [providers.openai]
 api_key = "YOUR_OPENAI_COMPATIBLE_API_KEY"
@@ -191,7 +191,7 @@ base_url = "https://your-gateway.example/v1"
 provider 之一。将端点放在 `[providers.openai]` 之下，而不是顶层
 `base_url`（顶层键只作用于 `deepseek` provider），这样 OpenAI 兼容
 provider 才能收到它。
-`default_text_model` 是发送给网关的模型 ID；如果在一个配置中保留
+`main_model` 是发送给网关的模型 ID；如果在一个配置中保留
 多个 provider 表，可以使用 `[providers.openai].model` 作为 OpenAI
 provider 专属的覆盖值。
 
@@ -428,7 +428,7 @@ CodeSmith 不会自行检查新版本；需要时运行 `codesmith update`
 
 ```toml
 api_key = "PERSONAL_KEY"
-default_text_model = "deepseek-v4-pro"
+main_model = "deepseek-v4-pro"
 
 [profiles.work]
 api_key = "WORK_KEY"
@@ -438,15 +438,15 @@ base_url = "https://api.deepseek.com/beta"
 provider = "nvidia-nim"
 api_key = "NVIDIA_KEY"
 base_url = "https://integrate.api.nvidia.com/v1"
-default_text_model = "deepseek-ai/deepseek-v4-pro"
+main_model = "deepseek-ai/deepseek-v4-pro"
 
 [profiles.fireworks]
 provider = "fireworks"
-default_text_model = "accounts/fireworks/models/deepseek-v4-pro"
+main_model = "accounts/fireworks/models/deepseek-v4-pro"
 
 [profiles.siliconflow]
 provider = "siliconflow"
-default_text_model = "deepseek-ai/DeepSeek-V4-Pro"
+main_model = "deepseek-ai/DeepSeek-V4-Pro"
 
 [profiles.siliconflow.providers.siliconflow]
 base_url = "https://api.siliconflow.com/v1"
@@ -468,17 +468,17 @@ model = "deepseek-ai/deepseek-v4-flash"
 [profiles.sglang]
 provider = "sglang"
 base_url = "http://localhost:30000/v1"
-default_text_model = "deepseek-ai/DeepSeek-V4-Pro"
+main_model = "deepseek-ai/DeepSeek-V4-Pro"
 
 [profiles.vllm]
 provider = "vllm"
 base_url = "http://localhost:8000/v1"
-default_text_model = "deepseek-ai/DeepSeek-V4-Pro"
+main_model = "deepseek-ai/DeepSeek-V4-Pro"
 
 [profiles.ollama]
 provider = "ollama"
 base_url = "http://localhost:11434/v1"
-default_text_model = "codesmith-coder:1.3b"
+main_model = "codesmith-coder:1.3b"
 ```
 
 通过以下方式选择 profile：
@@ -886,10 +886,10 @@ DeepSeek V4 前缀缓存使得 token 标签很重要。这些数量是分开维�
   （`[providers.<name>].auth_mode`）接受相同的值；环境变量
   `CODESMITH_AUTH_MODE` 可覆盖。
 - `base_url`（字符串，可选）：对 DeepSeek 的 OpenAI 兼容 Chat Completions API 默认为 `https://api.deepseek.com/beta`，包括旧版 `provider = "deepseek-cn"` 配置。其他默认值：`nvidia-nim` 为 `https://integrate.api.nvidia.com/v1`，`openai` 为 `https://api.openai.com/v1`，`atlascloud` 为 `https://api.atlascloud.ai/v1`，`wanjie-ark` 为 `https://maas-openapi.wanjiedata.com/api/v1`，`openrouter` 为 `https://openrouter.ai/api/v1`，`xiaomi-mimo` 为 `https://api.xiaomimimo.com/v1`，`novita` 为 `https://api.novita.ai/v1`，`fireworks` 为 `https://api.fireworks.ai/inference/v1`，`siliconflow` 为 `https://api.siliconflow.com/v1`，`moonshot` 为 `https://api.moonshot.ai/v1`，`sglang` 为 `http://localhost:30000/v1`，`vllm` 为 `http://localhost:8000/v1`，`ollama` 为 `http://localhost:11434/v1`，`volcengine` 为 `https://ark.cn-beijing.volces.com/api/coding/v3`。显式设置 `https://api.deepseek.com` 或 `https://api.deepseek.com/v1` 可退出 DeepSeek beta 功能。
-- `default_text_model`（字符串，可选）：DeepSeek 默认为 `deepseek-v4-pro`，`openai` 为 `gpt-5`，`[[providers.custom]]` 条目以 `deepseek-v4-pro` 作为通用回退（带自定义 `base_url` 且未显式指定模型的 `openai` provider 会启动失败），NVIDIA NIM 为 `deepseek-ai/deepseek-v4-pro`，AtlasCloud 为 `deepseek-ai/deepseek-v4-flash`，Wanjie Ark 为 `deepseek-reasoner`，OpenRouter 和 Novita 为 `deepseek/deepseek-v4-pro`，小米 MiMo 为 `mimo-v2.5-pro`，Fireworks 为 `accounts/fireworks/models/deepseek-v4-pro`，SiliconFlow 为 `deepseek-ai/DeepSeek-V4-Pro`，Moonshot 为 `kimi-k2.6`，SGLang/vLLM 为 `deepseek-ai/DeepSeek-V4-Pro`，Ollama 为 `deepseek-coder:1.3b`，Volcengine 为 `DeepSeek-V4-Pro`。当前公开的 DeepSeek ID 是 `deepseek-v4-pro` 和 `deepseek-v4-flash`，两者都具有 1M 上下文窗口、384K 最大输出，并且默认启用思考模式。`deepseek-chat` 和 `deepseek-reasoner` 是 `deepseek-v4-flash` 的兼容别名，但 SiliconFlow 除外：它将 `deepseek-reasoner` 和 `deepseek-r1` 映射到其 Pro 模型，而 `deepseek-chat` 和 `deepseek-v3` 映射到 Flash。Provider 专属映射会在支持的情况下将 `deepseek-v4-pro` / `deepseek-v4-flash` 转换为各 provider 的模型 ID。OpenRouter 还识别较新的大型 ID，如 `arcee-ai/trinity-large-thinking`、`qwen/qwen3.7-max`、`xiaomi/mimo-v2.5-pro`、`qwen/qwen3.6-35b-a3b`、`google/gemma-4-31b-it` 和 `moonshotai/kimi-k2.6`。通用 `openai`、`atlascloud`、`wanjie-ark`、`xiaomi-mimo` 以及 Ollama 的模型 ID 会原样透传。带有自定义 `base_url` 的 OpenRouter 和 SiliconFlow provider 配置也会保留显式模型值，这使得 OpenAI 兼容网关可以接受裸模型 ID。使用 `/models` 或 `codesmith models` 从你配置的端点发现可用 ID。`CODESMITH_MODEL` 可为单个进程覆盖此项。
+- `main_model`（字符串，可选）：DeepSeek 默认为 `deepseek-v4-pro`，`openai` 为 `gpt-5`，`[[providers.custom]]` 条目以 `deepseek-v4-pro` 作为通用回退（带自定义 `base_url` 且未显式指定模型的 `openai` provider 会启动失败），NVIDIA NIM 为 `deepseek-ai/deepseek-v4-pro`，AtlasCloud 为 `deepseek-ai/deepseek-v4-flash`，Wanjie Ark 为 `deepseek-reasoner`，OpenRouter 和 Novita 为 `deepseek/deepseek-v4-pro`，小米 MiMo 为 `mimo-v2.5-pro`，Fireworks 为 `accounts/fireworks/models/deepseek-v4-pro`，SiliconFlow 为 `deepseek-ai/DeepSeek-V4-Pro`，Moonshot 为 `kimi-k2.6`，SGLang/vLLM 为 `deepseek-ai/DeepSeek-V4-Pro`，Ollama 为 `deepseek-coder:1.3b`，Volcengine 为 `DeepSeek-V4-Pro`。当前公开的 DeepSeek ID 是 `deepseek-v4-pro` 和 `deepseek-v4-flash`，两者都具有 1M 上下文窗口、384K 最大输出，并且默认启用思考模式。`deepseek-chat` 和 `deepseek-reasoner` 是 `deepseek-v4-flash` 的兼容别名，但 SiliconFlow 除外：它将 `deepseek-reasoner` 和 `deepseek-r1` 映射到其 Pro 模型，而 `deepseek-chat` 和 `deepseek-v3` 映射到 Flash。Provider 专属映射会在支持的情况下将 `deepseek-v4-pro` / `deepseek-v4-flash` 转换为各 provider 的模型 ID。OpenRouter 还识别较新的大型 ID，如 `arcee-ai/trinity-large-thinking`、`qwen/qwen3.7-max`、`xiaomi/mimo-v2.5-pro`、`qwen/qwen3.6-35b-a3b`、`google/gemma-4-31b-it` 和 `moonshotai/kimi-k2.6`。通用 `openai`、`atlascloud`、`wanjie-ark`、`xiaomi-mimo` 以及 Ollama 的模型 ID 会原样透传。带有自定义 `base_url` 的 OpenRouter 和 SiliconFlow provider 配置也会保留显式模型值，这使得 OpenAI 兼容网关可以接受裸模型 ID。使用 `/models` 或 `codesmith models` 从你配置的端点发现可用 ID。`CODESMITH_MODEL` 可为单个进程覆盖此项。
 - `model`（字符串，可选）：通用模型覆盖槽位，由项目
   overlay 消费；其环境变量等价物是 `CODESMITH_MODEL`。
-  手写配置中优先使用明确的 `default_text_model` 或
+  手写配置中优先使用明确的 `main_model` 或
   `[providers.<name>].model` 槽位。
 - `output_mode` / `log_level`（字符串，可选）：输出与日志开关，
   保存在同一文件中；运行时从环境变量读取（`CODESMITH_OUTPUT_MODE`、
@@ -1012,16 +1012,14 @@ DeepSeek V4 前缀缓存使得 token 标签很重要。这些数量是分开维�
   模型不执行任何操作。跳过条件（无法解析客户端、空响应、传输错误、
   30 秒超时）都退化为一条安静的 `·` 行；`--json` 模式不新增实连调用。
   设为 `false`（或不设置）让 doctor 完全确定性。
-- `subagents.*`（可选）：为 `agent_open` 及相关持久子代理会话设置按
-  角色/类型的模型默认值。显式工具 `model` 值优先，其次是角色/类型
-  覆盖，再次是父运行时模型。预设的 `subagent_model` 为 `default_model`
-  提供基线；预设同时写了 `model` 时，也用它填充 `review_model` /
-  `awaiter_model`（见 [PRESETS_cn.md](PRESETS_cn.md)）。支持的便捷键有
-  `default_model`、
-  `worker_model`、`explorer_model`、`awaiter_model`、`review_model`、
-  `custom_model`、`max_concurrent`、`api_timeout_secs`、
-  `inherit_full_registry` 和 `external_provider`；自由的角色/类型键放在
-  `[subagents.models]` 下。`[subagents.llm.<key>]`（表，可选）把某个角色
+- `subagents.*`（可选）：`agent_open` 及相关持久子代理会话的调优。模型
+  选择是两级的：`worker_model`（旧名 `default_model`）是所有执行类子代理
+  运行的副模型；`plan` / `review` 子代理固定继承主模型——没有按角色的
+  模型键。显式工具 `model` 值优先，其次是 `worker_model`，再次是父运行时
+  模型。预设的 `subagent_model` 为 `worker_model` 提供基线
+  （见 [PRESETS_cn.md](PRESETS_cn.md)）。支持的键有
+  `worker_model`、`max_concurrent`、`api_timeout_secs`、
+  `inherit_full_registry` 和 `external_provider`。`[subagents.llm.<key>]`（表，可选）把某个角色
   或类型——或 `default`——固定到它自己的 LLM 上：`model`（必填）、
   `provider`（内置 provider id；不填则继承父代理的）以及可选的
   `api_key` / `base_url`，这样子代理可以运行在另一家厂商或同一家厂商的
@@ -1061,8 +1059,8 @@ DeepSeek V4 前缀缓存使得 token 标签很重要。这些数量是分开维�
   （`models.currentModelId`）时上报；否则 `agent_list` / `agent_eval`
   显示为未知（`null`），绝不以父代理模型顶替。当子代理为被门控的工具调用请求
   许可（`session/request_permission`）时，本 provider 按父进程姿态自动
-  作答：`--auto` 选择允许类选项，其余选择拒绝——这一侧没有可问的人。`[subagents.models]` 接受小写的角色或类型键，如 `worker`、
-  `explorer`、`general`、`explore`、`plan` 和 `review`。DeepSeek provider 上，值必须
+  作答：`--auto` 选择允许类选项，其余选择拒绝——这一侧没有可问的人。`[subagents.llm.<key>]` 的键是小写的角色或类型名，如
+  `explorer`、`general`、`explore`、`plan` 和 `review`，或 `default`。DeepSeek provider 上，值——条目的 `model` 或 `worker_model`——必须
   归一化为受支持的 DeepSeek 模型 id，代理才能被生成；其余 provider 原样接受
   该 id，以端点自己的命名为准（与 `agent_open` 的 `model` 输入同一条规则）。
   `[subagents.executors]` 接受 agent 类型键（`general`、`explore`、
@@ -1627,7 +1625,7 @@ allowed_sandbox_modes = ["read-only", "workspace-write"]
 
 `codesmith doctor --json` 输出机器可读的报告，并跳过实时 API
 连通性探测。顶层键有：`version`、`config_path`、`config_present`、
-`workspace`、`api_key.source`、`base_url`、`default_text_model`、
+`workspace`、`api_key.source`、`base_url`、`main_model`、
 `strict_tool_mode`、`search_provider`、`memory`、`mcp`、`skills`、
 `tools`、`plugins`、`storage`、`sandbox`、`platform`、
 `api_connectivity`、`capability`。CI 使用方应依赖 `api_key.source`

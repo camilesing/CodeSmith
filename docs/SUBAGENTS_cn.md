@@ -215,15 +215,14 @@ todo 或计划状态时，使用分叉会话。
    固定 provider **和**模型。
 2. `agent_open` / `agent_run` 调用的 `model` 参数。
 3. 代理定义文件里的 `model:` 行。
-4. `[subagents]` 里的按角色/类型默认值：`default_model`、`worker_model`、
-   `explorer_model`、`awaiter_model`、`review_model`、`custom_model`，或
-   `[subagents.models]` 下的自由键（角色名或类型名）。
+4. `[subagents] worker_model`——副模型——用于执行类类型（implementer、
+   worker、verifier、explorer、custom）。`plan` 和 `review` 永远不用它：
+   它们固定继承主模型。
 5. `--model auto` 下的自动路由，否则为父代理的模型。
 
-第 4 步有预设基线：预设的 `subagent_model` 填充 `default_model`；预设同时
-写了 `model` 时，用它填充 `review_model` 和 `awaiter_model`——主 LLM 规划
-和审查，副 LLM 执行（见 [PRESETS_cn.md](PRESETS_cn.md)）。显式的
-`[subagents]` 键仍然优先。
+第 4 步有预设基线：预设的 `subagent_model` 填充 `worker_model`——主 LLM
+规划和审查，副 LLM 执行（见 [PRESETS_cn.md](PRESETS_cn.md)）。没有按角色的
+模型键；显式的 `[subagents] worker_model` 仍然优先于基线。
 
 ### 让子代理运行在另一个 provider 上
 
@@ -232,14 +231,14 @@ todo 或计划状态时，使用分叉会话。
 或同一家厂商的第二个 key：
 
 ```toml
-[subagents.llm.explorer]   # 键与 [subagents.models] 相同：角色名、类型名或 default
+[subagents.llm.explorer]   # 键：角色名、类型名或 default
 model = "kimi-k2.6"        # 必填
 provider = "moonshot"      # 内置 provider id；不填则继承父代理的
 # api_key = "sk-..."       # 不填：该 provider 的 [providers.<p>] api_key 或环境变量
 # base_url = "https://…"   # 不填：该 provider 的默认端点
 ```
 
-- 条目优先于单次调用的 `model`、定义文件、`[subagents.models]` 和自动路由；调用
+- 条目优先于单次调用的 `model`、定义文件、`worker_model` 和自动路由；调用
   同时带 `model` 时会被拒绝。
 - 仅支持内置 provider。另一家 provider 的密钥必须能免交互读取——条目里的
   `api_key`、该 provider 的 `[providers.<p>] api_key` 或其环境变量——否则配置

@@ -144,24 +144,18 @@ pub fn catalog() -> &'static [CatalogKey] {
     static CATALOG: &[CatalogKey] = keys! {
         // -- models, by role ------------------------------------------------
         // The primary plans and reviews; the secondary executes
-        // (`docs/PRESETS.md`, two-model split). `default_text_model` is the
+        // (`docs/PRESETS.md`, two-model split). `main_model` is the
         // row for the main turn: `--model` / `CODESMITH_MODEL` / the project
         // overlay all land there (`[providers.<p>].model` outranks it and
         // belongs to the Models page). The legacy root `model` key is not
         // cataloged — the running fold never reads it at user level (only the
         // project overlay folds it); it stays visible in the file tree.
-        "default_text_model", KeyKind::String, PrimaryModel, false, false,
+        "main_model", KeyKind::String, PrimaryModel, false, false,
         "Primary model", "主模型",
         "Main-turn model id — plans and reviews; --model / CODESMITH_MODEL land here", "主循环模型 id——负责规划与审查；--model / CODESMITH_MODEL 折叠到此";
-        "subagents.awaiter_model", KeyKind::String, PrimaryModel, true, false,
-        "Planner model", "规划子代理模型",
-        "Model for plan sub-agents; a two-model preset keeps it on the primary", "plan 子代理所用的模型；双模型预设将其留在主模型";
-        "subagents.review_model", KeyKind::String, PrimaryModel, true, false,
-        "Reviewer model", "评审子代理模型",
-        "Model for review sub-agents; a two-model preset keeps it on the primary", "review 子代理所用的模型；双模型预设将其留在主模型";
-        "subagents.default_model", KeyKind::String, SecondaryModel, true, false,
+        "subagents.worker_model", KeyKind::String, SecondaryModel, true, false,
         "Secondary model", "副模型",
-        "Executing sub-agents (implementer / worker / verifier / explorer) without a role model — preset subagent_model", "未指定角色模型的执行类子代理（implementer / worker / verifier / explorer）所用模型——预设 subagent_model";
+        "Every executing sub-agent (implementer / worker / verifier / explorer) runs on it; plan / review always inherit the primary — preset subagent_model", "所有执行类子代理（implementer / worker / verifier / explorer）所用模型；plan / review 固定继承主模型——预设 subagent_model";
         // -- session ---------------------------------------------------------
         "provider", KeyKind::String, Session, true, false,
         "Provider", "提供商",
@@ -669,15 +663,7 @@ fn definition_baseline(definition: &PresetDefinitionToml, path: &str) -> Option<
         "approval_policy" => str_of(definition.approval_policy.as_deref()),
         "sandbox_mode" => str_of(definition.sandbox_mode.as_deref()),
         "max_subagents" => definition.max_subagents.map(|n| Json::Number(n.into())),
-        "subagents.default_model" => str_of(definition.subagent_model.as_deref()),
-        // The deliberating roles follow the preset's primary, and only a
-        // preset that names a secondary moves them at all (mirrors the fold).
-        "subagents.review_model" | "subagents.awaiter_model" => str_of(
-            definition
-                .subagent_model
-                .as_deref()
-                .and(definition.model.as_deref()),
-        ),
+        "subagents.worker_model" => str_of(definition.subagent_model.as_deref()),
         "tools.progressive_disclosure" => bool_of(definition.tools_progressive_disclosure),
         "index.enabled" => bool_of(definition.index_enabled),
         "lsp.enabled" => bool_of(definition.lsp_enabled),
@@ -735,23 +721,15 @@ fn effective_value(config: &Config, path: &str) -> Option<Json> {
         "provider" => s(config.provider.as_deref()),
         "custom_provider" => s(config.custom_provider.as_deref()),
         "turn_executor" => s(config.turn_executor.as_deref()),
-        "default_text_model" => s(config.default_text_model.as_deref()),
+        "main_model" => s(config.main_model.as_deref()),
         "reasoning_effort" => s(config.reasoning_effort.as_deref()),
         "max_subagents" => config
             .max_subagents
             .map(|n| Json::Number(serde_json::Number::from(n as u64))),
-        "subagents.default_model" => s(config
+        "subagents.worker_model" => s(config
             .subagents
             .as_ref()
-            .and_then(|subagents| subagents.default_model.as_deref())),
-        "subagents.review_model" => s(config
-            .subagents
-            .as_ref()
-            .and_then(|subagents| subagents.review_model.as_deref())),
-        "subagents.awaiter_model" => s(config
-            .subagents
-            .as_ref()
-            .and_then(|subagents| subagents.awaiter_model.as_deref())),
+            .and_then(|subagents| subagents.worker_model.as_deref())),
         "auth_mode" => s(config.auth_mode.as_deref()),
         "output_mode" => None, // NON_RUNTIME_KEYS: file-layer value
         "log_level" => None,   // NON_RUNTIME_KEYS: file-layer value
@@ -1281,6 +1259,9 @@ pub fn apply(
 ) -> Result<PresetSnapshot, ApplyError> {
     let raw = read_config_or_empty(config_path)
         .map_err(|err| ApplyError::new("io", format!("read config.toml: {err}")))?;
+    // A file naming a model key under both spellings is resolved before the
+    // edit (current wins), so the persisted file drops the former one.
+    let (raw, _) = codesmith_config::resolve_former_model_keys(&raw);
     let mut doc: DocumentMut = raw.parse().map_err(|err| {
         ApplyError::new("invalid_file", format!("config.toml parse error: {err}"))
     })?;
@@ -1467,7 +1448,7 @@ mod tests {
                     } else {
                         "y".to_string()
                     }),
-                    subagent_model: str_of("subagents.default_model"),
+                    subagent_model: str_of("subagents.worker_model"),
                     tools_progressive_disclosure: bool_of("tools.progressive_disclosure"),
                     features: Some(
                         FEATURE_KEYS
@@ -1515,9 +1496,10 @@ mod tests {
 
     #[test]
     fn two_model_preset_presents_its_subagent_baselines() {
-        // A preset naming both models: each catalog row presents the fold's
-        // value, and the tier's baseline is what a file value is compared
-        // against.
+        // A preset naming both models: the secondary's catalog row presents
+        // the fold's value, and the tier's baseline is what a file value is
+        // compared against. The deliberating roles have no row: they inherit
+        // the primary by rule.
         let split = PresetDefinitionToml {
             model: Some("deepseek-v4-pro".to_string()),
             subagent_model: Some("deepseek-v4-flash".to_string()),
@@ -1525,11 +1507,7 @@ mod tests {
         };
         let mut folded = Config::default();
         apply_to_config(&mut folded, &split);
-        let paths = [
-            ("subagents.default_model", "deepseek-v4-flash"),
-            ("subagents.review_model", "deepseek-v4-pro"),
-            ("subagents.awaiter_model", "deepseek-v4-pro"),
-        ];
+        let paths = [("subagents.worker_model", "deepseek-v4-flash")];
         for (path, model) in paths {
             let expected = Some(Json::String(model.to_string()));
             assert_eq!(effective_value(&folded, path), expected, "{path}");

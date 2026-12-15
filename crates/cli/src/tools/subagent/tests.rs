@@ -781,7 +781,7 @@ fn subagent_auto_model_routes_unconfigured_assignments() {
 }
 
 #[test]
-fn subagent_auto_route_respects_explicit_or_role_model() {
+fn subagent_auto_route_respects_explicit_model() {
     let runtime = stub_runtime().with_auto_model(true);
 
     assert_eq!(
@@ -3042,7 +3042,7 @@ fn stub_runtime() -> SubAgentRuntime {
         auto_model: false,
         reasoning_effort: None,
         reasoning_effort_auto: false,
-        role_models: std::collections::HashMap::new(),
+        worker_model: None,
         role_llms: std::collections::HashMap::new(),
         auto_route: crate::config::AutoRouteContext::default(),
         context,
@@ -6496,21 +6496,29 @@ fn subagent_model_call_sites_follow_the_session_provider() {
             .expect_err("DeepSeek refuses a foreign id");
     assert!(err.to_string().contains("Invalid model"), "{err}");
 
-    let mut runtime = stub_runtime().with_api_provider(Some(ApiProvider::Moonshot));
-    runtime
-        .role_models
-        .insert("default".to_string(), "kimi-k2.6".to_string());
+    let runtime = stub_runtime()
+        .with_api_provider(Some(ApiProvider::Moonshot))
+        .with_worker_model(Some("kimi-k2.6".to_string()));
     assert_eq!(
-        configured_model_for_role_or_type(&runtime, None, &SubAgentType::General).unwrap(),
+        worker_model_for(&runtime, &SubAgentType::General).unwrap(),
         Some("kimi-k2.6".to_string())
     );
-    let mut runtime = stub_runtime().with_api_provider(Some(ApiProvider::Deepseek));
-    runtime
-        .role_models
-        .insert("default".to_string(), "kimi-k2.6".to_string());
-    let err = configured_model_for_role_or_type(&runtime, None, &SubAgentType::General)
-        .expect_err("DeepSeek refuses a foreign role model");
-    assert!(err.to_string().contains("subagents.default.model"), "{err}");
+    // The deliberating types never take the secondary: a planner or a
+    // reviewer stays on the primary.
+    assert_eq!(
+        worker_model_for(&runtime, &SubAgentType::Plan).unwrap(),
+        None
+    );
+    assert_eq!(
+        worker_model_for(&runtime, &SubAgentType::Review).unwrap(),
+        None
+    );
+    let runtime = stub_runtime()
+        .with_api_provider(Some(ApiProvider::Deepseek))
+        .with_worker_model(Some("kimi-k2.6".to_string()));
+    let err = worker_model_for(&runtime, &SubAgentType::General)
+        .expect_err("DeepSeek refuses a foreign secondary model");
+    assert!(err.to_string().contains("subagents.worker_model"), "{err}");
 }
 
 #[tokio::test]

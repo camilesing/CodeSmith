@@ -111,7 +111,7 @@ Supported keys in the project overlay (top-level fields only):
 
 | Key | Effect |
 |---|---|
-| `model` | override `default_text_model` |
+| `model` | override `main_model` |
 | `reasoning_effort` | force `"high"` / `"max"` for a complex repo |
 | `approval_policy` | tighten only — see below |
 | `sandbox_mode` | tighten only — see below |
@@ -200,7 +200,7 @@ the built-in `openai` provider name and point its provider table at the gateway:
 
 ```toml
 provider = "openai"
-default_text_model = "your-model-id"
+main_model = "your-model-id"
 
 [providers.openai]
 api_key = "YOUR_OPENAI_COMPATIBLE_API_KEY"
@@ -211,7 +211,7 @@ Do not invent a custom provider name; `provider` must be one of the known
 providers listed above. Put the endpoint under `[providers.openai]`, not the root
 `base_url` (the root key only feeds the `deepseek` provider), so the
 OpenAI-compatible provider receives it.
-`default_text_model` is the model ID sent to the gateway; if you keep several
+`main_model` is the model ID sent to the gateway; if you keep several
 provider tables in one config, `[providers.openai].model` can be used as the
 OpenAI-provider-specific override.
 
@@ -474,7 +474,7 @@ You can define multiple profiles in the same file:
 
 ```toml
 api_key = "PERSONAL_KEY"
-default_text_model = "deepseek-v4-pro"
+main_model = "deepseek-v4-pro"
 
 [profiles.work]
 api_key = "WORK_KEY"
@@ -484,15 +484,15 @@ base_url = "https://api.deepseek.com/beta"
 provider = "nvidia-nim"
 api_key = "NVIDIA_KEY"
 base_url = "https://integrate.api.nvidia.com/v1"
-default_text_model = "deepseek-ai/deepseek-v4-pro"
+main_model = "deepseek-ai/deepseek-v4-pro"
 
 [profiles.fireworks]
 provider = "fireworks"
-default_text_model = "accounts/fireworks/models/deepseek-v4-pro"
+main_model = "accounts/fireworks/models/deepseek-v4-pro"
 
 [profiles.siliconflow]
 provider = "siliconflow"
-default_text_model = "deepseek-ai/DeepSeek-V4-Pro"
+main_model = "deepseek-ai/DeepSeek-V4-Pro"
 
 [profiles.siliconflow.providers.siliconflow]
 base_url = "https://api.siliconflow.com/v1"
@@ -514,17 +514,17 @@ model = "deepseek-ai/deepseek-v4-flash"
 [profiles.sglang]
 provider = "sglang"
 base_url = "http://localhost:30000/v1"
-default_text_model = "deepseek-ai/DeepSeek-V4-Pro"
+main_model = "deepseek-ai/DeepSeek-V4-Pro"
 
 [profiles.vllm]
 provider = "vllm"
 base_url = "http://localhost:8000/v1"
-default_text_model = "deepseek-ai/DeepSeek-V4-Pro"
+main_model = "deepseek-ai/DeepSeek-V4-Pro"
 
 [profiles.ollama]
 provider = "ollama"
 base_url = "http://localhost:11434/v1"
-default_text_model = "codesmith-coder:1.3b"
+main_model = "codesmith-coder:1.3b"
 ```
 
 Select a profile with:
@@ -986,11 +986,11 @@ and the capacity controller remains disabled unless configured.
   tables (`[providers.<name>].auth_mode`) accept the same values, and
   `CODESMITH_AUTH_MODE` overrides from the environment.
 - `base_url` (string, optional): defaults to `https://api.deepseek.com/beta` for DeepSeek's OpenAI-compatible Chat Completions API, including legacy `provider = "deepseek-cn"` configs. Other defaults are `https://integrate.api.nvidia.com/v1` for `nvidia-nim`, `https://api.openai.com/v1` for `openai`, `https://api.atlascloud.ai/v1` for `atlascloud`, `https://maas-openapi.wanjiedata.com/api/v1` for `wanjie-ark`, `https://openrouter.ai/api/v1` for `openrouter`, `https://api.xiaomimimo.com/v1` for `xiaomi-mimo`, `https://api.novita.ai/v1` for `novita`, `https://api.fireworks.ai/inference/v1` for `fireworks`, `https://api.siliconflow.com/v1` for `siliconflow`, `https://api.moonshot.ai/v1` for `moonshot`, `http://localhost:30000/v1` for `sglang`, `http://localhost:8000/v1` for `vllm`, and `http://localhost:11434/v1` for `ollama`. Set `https://api.deepseek.com` or `https://api.deepseek.com/v1` explicitly to opt out of DeepSeek beta features.
-- `default_text_model` (string, optional): defaults to `deepseek-v4-pro` for DeepSeek, `gpt-5` for `openai`, and `deepseek-v4-pro` as the generic fallback for `[[providers.custom]]` entries (an `openai` provider with a custom `base_url` and no explicit model fails startup instead), `deepseek-ai/deepseek-v4-pro` for NVIDIA NIM, `deepseek-ai/deepseek-v4-flash` for AtlasCloud, `deepseek-reasoner` for Wanjie Ark, `deepseek/deepseek-v4-pro` for OpenRouter and Novita, `mimo-v2.5-pro` for Xiaomi MiMo, `accounts/fireworks/models/deepseek-v4-pro` for Fireworks, `deepseek-ai/DeepSeek-V4-Pro` for SiliconFlow, `kimi-k2.6` for Moonshot, `deepseek-ai/DeepSeek-V4-Pro` for SGLang/vLLM, and `deepseek-coder:1.3b` for Ollama. Current public DeepSeek IDs are `deepseek-v4-pro` and `deepseek-v4-flash`, both with 1M context windows, 384K max output, and thinking mode enabled by default. `deepseek-chat` and `deepseek-reasoner` are compatibility aliases for `deepseek-v4-flash`; SiliconFlow maps `deepseek-reasoner` and `deepseek-r1` to its Pro model while `deepseek-chat` and `deepseek-v3` map to Flash. Provider-specific mappings translate `deepseek-v4-pro` / `deepseek-v4-flash` to each provider's model ID where supported. OpenRouter also recognizes recent large IDs such as `arcee-ai/trinity-large-thinking`, `qwen/qwen3.7-max`, `xiaomi/mimo-v2.5-pro`, `qwen/qwen3.6-35b-a3b`, `google/gemma-4-31b-it`, and `moonshotai/kimi-k2.6`. Generic `openai`, `atlascloud`, `wanjie-ark`, `xiaomi-mimo`, and Ollama model IDs are passed through unchanged. OpenRouter and SiliconFlow provider configs with a custom `base_url` also preserve explicit model values, which lets OpenAI-compatible gateways accept bare model IDs. Use `/models` or `codesmith models` to discover live IDs from your configured endpoint. `CODESMITH_MODEL` overrides this for a single process.
+- `main_model` (string, optional; former name `default_text_model`, still accepted): defaults to `deepseek-v4-pro` for DeepSeek, `gpt-5` for `openai`, and `deepseek-v4-pro` as the generic fallback for `[[providers.custom]]` entries (an `openai` provider with a custom `base_url` and no explicit model fails startup instead), `deepseek-ai/deepseek-v4-pro` for NVIDIA NIM, `deepseek-ai/deepseek-v4-flash` for AtlasCloud, `deepseek-reasoner` for Wanjie Ark, `deepseek/deepseek-v4-pro` for OpenRouter and Novita, `mimo-v2.5-pro` for Xiaomi MiMo, `accounts/fireworks/models/deepseek-v4-pro` for Fireworks, `deepseek-ai/DeepSeek-V4-Pro` for SiliconFlow, `kimi-k2.6` for Moonshot, `deepseek-ai/DeepSeek-V4-Pro` for SGLang/vLLM, and `deepseek-coder:1.3b` for Ollama. Current public DeepSeek IDs are `deepseek-v4-pro` and `deepseek-v4-flash`, both with 1M context windows, 384K max output, and thinking mode enabled by default. `deepseek-chat` and `deepseek-reasoner` are compatibility aliases for `deepseek-v4-flash`; SiliconFlow maps `deepseek-reasoner` and `deepseek-r1` to its Pro model while `deepseek-chat` and `deepseek-v3` map to Flash. Provider-specific mappings translate `deepseek-v4-pro` / `deepseek-v4-flash` to each provider's model ID where supported. OpenRouter also recognizes recent large IDs such as `arcee-ai/trinity-large-thinking`, `qwen/qwen3.7-max`, `xiaomi/mimo-v2.5-pro`, `qwen/qwen3.6-35b-a3b`, `google/gemma-4-31b-it`, and `moonshotai/kimi-k2.6`. Generic `openai`, `atlascloud`, `wanjie-ark`, `xiaomi-mimo`, and Ollama model IDs are passed through unchanged. OpenRouter and SiliconFlow provider configs with a custom `base_url` also preserve explicit model values, which lets OpenAI-compatible gateways accept bare model IDs. Use `/models` or `codesmith models` to discover live IDs from your configured endpoint. `CODESMITH_MODEL` overrides this for a single process.
 - `model` (string, optional): generic model override slot consumed by the
   project overlay; its environment equivalent is `CODESMITH_MODEL`. Prefer
   the explicit
-  `default_text_model` or `[providers.<name>].model` slots in hand-written
+  `main_model` or `[providers.<name>].model` slots in hand-written
   configs.
 - `output_mode` / `log_level` (string, optional): output and
   logging knobs stored in the same file; the runtime reads them from the
@@ -1141,16 +1141,15 @@ and the capacity controller remains disabled unless configured.
   response, transport error, 30s timeout) degrade to a quiet `·` line;
   `--json` mode adds no live calls. `false` (or unset) keeps doctor
   fully deterministic.
-- `subagents.*` (optional): per-role/type model defaults for `agent_open` and
-  related persistent sub-agent sessions. Explicit tool `model` values win, then role/type
-  overrides, then the parent runtime model. A preset's `subagent_model`
-  baselines `default_model` — and, when the preset also names `model`,
-  `review_model` / `awaiter_model` with it (see
-  [PRESETS.md](PRESETS.md)). Supported convenience keys are
-  `default_model`, `worker_model`, `explorer_model`, `awaiter_model`,
-  `review_model`, `custom_model`, `max_concurrent`, `api_timeout_secs`,
-  `inherit_full_registry`, and `external_provider`; free-form role/type keys
-  go under `[subagents.models]`. `[subagents.llm.<key>]` (table, optional)
+- `subagents.*` (optional): sub-agent tuning for `agent_open` and related
+  persistent sub-agent sessions. Model choice is two-tier: `worker_model`
+  (formerly `default_model`) is the secondary every executing child runs on,
+  while `plan` and `review` children always inherit the main model — there
+  is no per-role model key. Explicit tool `model` values win, then
+  `worker_model`, then the parent runtime model. A preset's `subagent_model`
+  baselines `worker_model` (see [PRESETS.md](PRESETS.md)). Supported keys are
+  `worker_model`, `max_concurrent`, `api_timeout_secs`,
+  `inherit_full_registry`, and `external_provider`. `[subagents.llm.<key>]` (table, optional)
   pins a role or type — or `default` — to its own LLM: `model` (required),
   `provider` (a builtin provider id; unset inherits the parent's), and
   optional `api_key` / `base_url`, so children can run on another vendor or a
@@ -1202,11 +1201,12 @@ and the capacity controller remains disabled unless configured.
   (`session/request_permission`), this provider auto-answers from the
   parent's posture: `--auto` selects an allow option, everything else
   selects a reject one — there is no human on this side to ask.
-  `[subagents.models]` accepts lower-case role or type keys such as `worker`,
-  `explorer`, `general`, `explore`, `plan`, and `review`. On the DeepSeek
-  provider a value must normalize to a supported DeepSeek model id before an
-  agent is spawned; every other provider takes the id as its endpoint names
-  it (the same rule as `agent_open`'s `model` input).
+  `[subagents.llm.<key>]` keys are lower-case role or type names such as
+  `explorer`, `general`, `explore`, `plan`, and `review`, or `default`. On
+  the DeepSeek provider a value — the entry's `model`, or `worker_model` —
+  must normalize to a supported DeepSeek model id before an agent is
+  spawned; every other provider takes the id as its endpoint names it (the
+  same rule as `agent_open`'s `model` input).
   `[subagents.executors]` accepts agent-type keys (`general`, `explore`,
   `plan`, `review`, `implementer`, `verifier`, `tool-agent`, `custom`,
   `team`, `coordinator-worker`) with `turn_executor` registry-id values —
@@ -1849,7 +1849,7 @@ also run `codesmith setup --skills --local` to create a workspace-local
 `codesmith doctor --json` prints a machine-readable report that skips the
 live API connectivity probe. Top-level keys: `version`, `config_path`,
 `config_present`, `workspace`, `api_key.source`, `base_url`,
-`default_text_model`, `mcp`, `skills`, `tools`, `plugins`, `sandbox`,
+`main_model`, `mcp`, `skills`, `tools`, `plugins`, `sandbox`,
 `platform`, `api_connectivity`, `capability`. CI consumers should rely on `api_key.source`
 (`env`/`config`/`missing`) rather than parsing the human-readable `doctor`
 text.

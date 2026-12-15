@@ -718,8 +718,8 @@ fn write_provider_api_key_to_config(
     store.config.providers.for_provider_mut(provider).api_key = Some(api_key.to_string());
     if provider == ProviderKind::Deepseek {
         store.config.api_key = Some(api_key.to_string());
-        if store.config.default_text_model.is_none() {
-            store.config.default_text_model = Some(
+        if store.config.main_model.is_none() {
+            store.config.main_model = Some(
                 store
                     .config
                     .providers
@@ -1712,13 +1712,10 @@ mod tests {
             store.config.providers.deepseek.api_key.as_deref(),
             Some("sk-test")
         );
-        assert_eq!(
-            store.config.default_text_model.as_deref(),
-            Some("deepseek-v4-pro")
-        );
+        assert_eq!(store.config.main_model.as_deref(), Some("deepseek-v4-pro"));
         let saved = std::fs::read_to_string(&path).expect("config should be written");
         assert!(saved.contains("api_key = \"sk-test\""));
-        assert!(saved.contains("default_text_model = \"deepseek-v4-pro\""));
+        assert!(saved.contains("main_model = \"deepseek-v4-pro\""));
 
         let _ = std::fs::remove_file(path);
     }

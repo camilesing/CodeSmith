@@ -584,7 +584,10 @@ pub struct SubAgentRuntime {
     pub auto_model: bool,
     pub reasoning_effort: Option<String>,
     pub reasoning_effort_auto: bool,
-    pub role_models: HashMap<String, String>,
+    /// The secondary model (`[subagents] worker_model`): what every
+    /// executing child runs on when the call named no `model`. `plan` and
+    /// `review` children never read it — they inherit the primary.
+    pub worker_model: Option<String>,
     /// Resolved `[subagents.llm.<key>]` entries (see [`SubagentLlm`]): the
     /// client, model and provider a child of that role/type runs on. A value
     /// is the handle to run on, or the reason it could not be built — the
@@ -771,7 +774,7 @@ impl SubAgentRuntime {
             auto_model: false,
             reasoning_effort: None,
             reasoning_effort_auto: false,
-            role_models: HashMap::new(),
+            worker_model: None,
             role_llms: HashMap::new(),
             auto_route: crate::config::AutoRouteContext::default(),
             context,
@@ -990,11 +993,11 @@ impl SubAgentRuntime {
         self
     }
 
-    /// Attach raw role/type model overrides. Values are intentionally
-    /// validated at spawn time so bad config fails before a partial spawn.
+    /// Attach the secondary model (`[subagents] worker_model`), raw. The id
+    /// is validated at spawn time so bad config fails before a partial spawn.
     #[must_use]
-    pub fn with_role_models(mut self, role_models: HashMap<String, String>) -> Self {
-        self.role_models = role_models;
+    pub fn with_worker_model(mut self, worker_model: Option<String>) -> Self {
+        self.worker_model = worker_model;
         self
     }
 
@@ -1101,7 +1104,7 @@ impl SubAgentRuntime {
             auto_model: self.auto_model,
             reasoning_effort: self.reasoning_effort.clone(),
             reasoning_effort_auto: self.reasoning_effort_auto,
-            role_models: self.role_models.clone(),
+            worker_model: self.worker_model.clone(),
             role_llms: self.role_llms.clone(),
             auto_route: self.auto_route.clone(),
             context: child_context,
@@ -2974,11 +2977,7 @@ impl ToolSpec for AgentSpawnTool {
         }
         let configured_model = match spawn_request.model.clone() {
             Some(model) => Some(model),
-            None => configured_model_for_role_or_type(
-                &self.runtime,
-                spawn_request.assignment.role.as_deref(),
-                &spawn_request.agent_type,
-            )?,
+            None => worker_model_for(&self.runtime, &spawn_request.agent_type)?,
         };
 
         // Cache-aware resident mode (#529): prepend file contents to the prompt
@@ -3810,11 +3809,7 @@ impl SubagentRunTool {
         // Resolve model
         let configured_model = match request.model.clone() {
             Some(model) => Some(model),
-            None => configured_model_for_role_or_type(
-                &self.runtime,
-                request.assignment.role.as_deref(),
-                &request.agent_type,
-            )?,
+            None => worker_model_for(&self.runtime, &request.agent_type)?,
         };
         let route = resolve_subagent_assignment_route(
             &self.runtime,
@@ -6961,7 +6956,7 @@ fn with_default_fork_context(mut input: Value, default: bool) -> Value {
 }
 
 /// Validate a model id requested for a child — `agent_open`'s `model`
-/// input, or `[subagents.<role>] model`. Blank is always refused.
+/// input, or `[subagents] worker_model`. Blank is always refused.
 ///
 /// `api_provider` is the session's provider (`SubAgentRuntime::api_provider`).
 /// On the DeepSeek provider the id goes through the DeepSeek normalizer:
@@ -6988,35 +6983,34 @@ pub(crate) fn normalize_requested_subagent_model(
     Ok(trimmed.to_string())
 }
 
-pub(crate) fn configured_model_for_role_or_type(
+/// The model a child of this type runs on when the call named none.
+/// Model choice is two-tier: `plan` and `review` deliberate on the primary
+/// and always inherit the parent's model (`None`); every executing type
+/// takes the secondary (`[subagents] worker_model`), or `None` when it is
+/// unset. An `[subagents.llm.<key>]` entry is consulted before this.
+pub(crate) fn worker_model_for(
     runtime: &SubAgentRuntime,
-    role: Option<&str>,
     agent_type: &SubAgentType,
 ) -> Result<Option<String>, ToolError> {
-    let mut keys = Vec::new();
-    if let Some(role) = role.map(str::trim).filter(|role| !role.is_empty()) {
-        keys.push(role.to_ascii_lowercase());
+    if matches!(agent_type, SubAgentType::Plan | SubAgentType::Review) {
+        return Ok(None);
     }
-    keys.push(agent_type.as_str().to_string());
-    keys.push("default".to_string());
-
-    for key in keys {
-        if let Some(model) = runtime.role_models.get(&key) {
-            return normalize_requested_subagent_model(
+    runtime
+        .worker_model
+        .as_deref()
+        .map(|model| {
+            normalize_requested_subagent_model(
                 model,
-                &format!("subagents.{key}.model"),
+                "subagents.worker_model",
                 runtime.api_provider,
             )
-            .map(Some);
-        }
-    }
-    Ok(None)
+        })
+        .transpose()
 }
 
 /// Which `[subagents.llm.<key>]` entry a child of this role/type runs on:
-/// the role key, then the type key, then `default` — the order
-/// [`configured_model_for_role_or_type`] reads the model map in. `None` when
-/// no entry matches.
+/// the role key, then the type key, then `default`. `None` when no entry
+/// matches.
 fn role_llm_key(
     runtime: &SubAgentRuntime,
     role: Option<&str>,

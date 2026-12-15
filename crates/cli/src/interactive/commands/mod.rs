@@ -1609,20 +1609,13 @@ fn cmd_agents(state: &ReplState) {
             }
         }
     }
-    let overrides = state.config.subagent_model_overrides();
-    if overrides.is_empty() {
-        println!(
+    match state.config.worker_model() {
+        Some(model) => println!("{} {model}", "worker model:".bold()),
+        None => println!(
             "{}",
-            "no per-role model overrides ([subagents] default_model / worker_model in config.toml)"
+            "no secondary model — executing sub-agents inherit the main model ([subagents] worker_model in config.toml)"
                 .dimmed()
-        );
-    } else {
-        println!("{}", "model overrides:".bold());
-        let mut roles: Vec<(&String, &String)> = overrides.iter().collect();
-        roles.sort();
-        for (role, model) in roles {
-            println!("  {role} → {model}");
-        }
+        ),
     }
     // The two roots `agent_memory_candidates` prefers, in its own order.
     let roots = [

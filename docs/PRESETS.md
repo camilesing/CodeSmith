@@ -149,9 +149,9 @@ memory, `notebook` keeps only what you explicitly save (`# note`,
 **Two-model split** (`model` + `subagent_model`). `model` is the primary:
 the main turn plans and reviews. `subagent_model` is the secondary: every
 sub-agent that executes — implementers, workers, verifiers, explorers — runs
-on it (`[subagents] default_model`), while `plan` and `review` children stay
-on the primary (`awaiter_model` / `review_model`). Both are baselines: an
-explicit `[subagents]` key wins and reports `diy`. For a structural split —
+on it (`[subagents] worker_model`), while `plan` and `review` children stay
+on the primary by rule — there is no per-role model key. Both are baselines:
+an explicit `[subagents] worker_model` wins and reports `diy`. For a structural split —
 the primary cannot edit at all — add `app_mode = "coordinator"`. The
 secondary shares the parent's provider: a child on another vendor still
 takes `[subagents.llm.<key>]` (see [SUBAGENTS.md](SUBAGENTS.md)). The

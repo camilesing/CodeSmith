@@ -532,8 +532,13 @@ pub struct ConfigToml {
     /// Optional extra HTTP headers forwarded to model API requests.
     #[serde(default)]
     pub http_headers: BTreeMap<String, String>,
-    /// Root-level default DeepSeek model.
-    pub default_text_model: Option<String>,
+    /// Root-level main model — the primary: the main turn plans and reviews
+    /// on it (`docs/PRESETS.md`, two-model split). Former name
+    /// `default_text_model`, still accepted; a file naming both keeps
+    /// `main_model` ([`resolve_former_model_keys`]). The root slot is the
+    /// DeepSeek namespace; ``[providers.<p>].model`` is the per-provider one.
+    #[serde(alias = "default_text_model")]
+    pub main_model: Option<String>,
     #[serde(default)]
     pub provider: ProviderKind,
     /// Active custom provider id (ROADMAP §D2). When set, this overrides
@@ -854,8 +859,8 @@ impl ConfigToml {
     /// credentials, and the selector is provider selection — all in the
     /// ignored category above.
     pub fn merge_project_overrides(&mut self, project: ConfigToml) {
-        if project.default_text_model.is_some() {
-            self.default_text_model = project.default_text_model;
+        if project.main_model.is_some() {
+            self.main_model = project.main_model;
         }
         if project.model.is_some() {
             self.model = project.model;
@@ -921,7 +926,8 @@ impl ConfigToml {
             "api_key" => self.api_key.clone(),
             "base_url" => self.base_url.clone(),
             "http_headers" => serialize_http_headers(&self.http_headers),
-            "default_text_model" => self.default_text_model.clone(),
+            "main_model" => self.main_model.clone(),
+            "default_text_model" => self.main_model.clone(), // former name
             "model" => self.model.clone(),
             "auth.mode" => self.auth_mode.clone(),
             "output_mode" => self.output_mode.clone(),
@@ -1125,10 +1131,11 @@ impl ConfigToml {
                 self.http_headers = parse_http_headers(value)?;
                 self.providers.deepseek.http_headers = self.http_headers.clone();
             }
-            "default_text_model" => {
-                self.default_text_model = Some(value.to_string());
-                self.providers.deepseek.model = self.default_text_model.clone();
+            "main_model" => {
+                self.main_model = Some(value.to_string());
+                self.providers.deepseek.model = self.main_model.clone();
             }
+            "default_text_model" => self.set_value("main_model", value)?, // former name
             "model" => self.model = Some(value.to_string()),
             "auth.mode" => self.auth_mode = Some(value.to_string()),
             "output_mode" => self.output_mode = Some(value.to_string()),
@@ -1156,7 +1163,7 @@ impl ConfigToml {
             "providers.deepseek.model" => {
                 let value = value.to_string();
                 self.providers.deepseek.model = Some(value.clone());
-                self.default_text_model = Some(value);
+                self.main_model = Some(value);
             }
             "providers.deepseek.http_headers" => {
                 let headers = parse_http_headers(value)?;
@@ -1421,10 +1428,11 @@ impl ConfigToml {
                 self.http_headers.clear();
                 self.providers.deepseek.http_headers.clear();
             }
-            "default_text_model" => {
-                self.default_text_model = None;
+            "main_model" => {
+                self.main_model = None;
                 self.providers.deepseek.model = None;
             }
+            "default_text_model" => self.unset_value("main_model")?, // former name
             "model" => self.model = None,
             "auth.mode" => self.auth_mode = None,
             "output_mode" => self.output_mode = None,
@@ -1447,7 +1455,7 @@ impl ConfigToml {
             }
             "providers.deepseek.model" => {
                 self.providers.deepseek.model = None;
-                self.default_text_model = None;
+                self.main_model = None;
             }
             "providers.deepseek.http_headers" => {
                 self.providers.deepseek.http_headers.clear();
@@ -1600,8 +1608,8 @@ impl ConfigToml {
         if let Some(v) = serialize_http_headers(&self.http_headers) {
             out.insert("http_headers".to_string(), v);
         }
-        if let Some(v) = self.default_text_model.as_ref() {
-            out.insert("default_text_model".to_string(), v.clone());
+        if let Some(v) = self.main_model.as_ref() {
+            out.insert("main_model".to_string(), v.clone());
         }
         if let Some(v) = self.model.as_ref() {
             out.insert("model".to_string(), v.clone());
@@ -1892,7 +1900,7 @@ impl ConfigToml {
             .then(|| self.base_url.clone())
             .flatten();
         let root_deepseek_model = (provider == ProviderKind::Deepseek)
-            .then(|| self.default_text_model.clone())
+            .then(|| self.main_model.clone())
             .flatten();
         let auth_mode = cli
             .auth_mode
@@ -2470,6 +2478,62 @@ pub struct ResolvedRuntimeOptions {
     pub http_headers: BTreeMap<String, String>,
 }
 
+/// Model keys that were renamed, as `(table, former, current)`: the root
+/// `main_model` (formerly `default_text_model`) and `[subagents]
+/// worker_model` (formerly `default_model`). The serde aliases read a file
+/// that names only the former spelling; this handles the pair.
+const FORMER_MODEL_KEYS: &[(&str, &str, &str)] = &[
+    ("", "default_text_model", "main_model"),
+    ("subagents", "default_model", "worker_model"),
+];
+
+/// Resolve a config.toml that names a model key under both its current and
+/// its former name: serde's alias would refuse the pair as a duplicate
+/// field, which reads as a broken file. The current name wins and the
+/// former one is dropped from the text to parse; a file naming only the
+/// former spelling is returned untouched (the alias reads it) — either way
+/// one warning per key says what happened. Known limitation: `[profiles.<name>]`
+/// tables are not walked; a profile naming both still fails to parse.
+pub fn resolve_former_model_keys(raw: &str) -> (String, Vec<String>) {
+    let Ok(mut doc) = raw.parse::<toml_edit::DocumentMut>() else {
+        return (raw.to_string(), Vec::new());
+    };
+    let mut warnings = Vec::new();
+    let mut changed = false;
+    for (table, former, current) in FORMER_MODEL_KEYS {
+        let target = if table.is_empty() {
+            Some(doc.as_table_mut())
+        } else {
+            doc.get_mut(table).and_then(toml_edit::Item::as_table_mut)
+        };
+        let Some(target) = target else {
+            continue;
+        };
+        if !target.contains_key(*former) {
+            continue;
+        }
+        let at = if table.is_empty() { "" } else { table };
+        if target.contains_key(*current) {
+            target.remove(*former);
+            changed = true;
+            warnings.push(format!(
+                "config.toml names both `{at}{at_sep}{current}` and its former name                  `{former}` — `{current}` wins; remove `{former}`",
+                at_sep = if at.is_empty() { "" } else { "." }
+            ));
+        } else {
+            warnings.push(format!(
+                "config.toml: `{at}{at_sep}{former}` is `{current}`'s former name — still read;                  rename the key",
+                at_sep = if at.is_empty() { "" } else { "." }
+            ));
+        }
+    }
+    if changed {
+        (doc.to_string(), warnings)
+    } else {
+        (raw.to_string(), warnings)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ConfigStore {
     path: PathBuf,
@@ -2488,6 +2552,10 @@ impl ConfigStore {
 
         let raw = fs::read_to_string(&path)
             .with_context(|| format!("failed to read config at {}", path.display()))?;
+        let (raw, former) = resolve_former_model_keys(&raw);
+        for warning in &former {
+            tracing::warn!(target: "codesmith::config", path = %path.display(), "{warning}");
+        }
         let parsed: ConfigToml = toml::from_str(&raw)
             .with_context(|| format!("failed to parse config at {}", path.display()))?;
 
@@ -2542,8 +2610,10 @@ pub fn ensure_config_file_at(path: &Path) -> Result<bool> {
 # Set https://api.deepseek.com to opt out of beta features.
 # base_url = "https://api.deepseek.com/beta"
 
-# Default model
-default_text_model = "{DEFAULT_DEEPSEEK_MODEL}"
+# Main model — the primary: the main turn plans and reviews on it.
+# Former name: default_text_model (still read). Executing sub-agents take
+# the secondary: [subagents] worker_model (former name: default_model).
+main_model = "{DEFAULT_DEEPSEEK_MODEL}"
 
 # Thinking mode (DeepSeek V4 reasoning effort):
 # "auto" | "off" | "low" | "medium" | "high" | "max"
@@ -3467,7 +3537,7 @@ mod tests {
         let config = ConfigToml {
             api_key: Some("root-key".to_string()),
             base_url: Some("https://api.deepseek.com".to_string()),
-            default_text_model: Some("deepseek-v4-pro".to_string()),
+            main_model: Some("deepseek-v4-pro".to_string()),
             ..ConfigToml::default()
         };
 
@@ -3503,7 +3573,7 @@ mod tests {
         let mut config = ConfigToml {
             api_key: Some("root-key".to_string()),
             base_url: Some("https://api.deepseek.com".to_string()),
-            default_text_model: Some("deepseek-v4-pro".to_string()),
+            main_model: Some("deepseek-v4-pro".to_string()),
             ..ConfigToml::default()
         };
         config.providers.deepseek.api_key = Some("provider-key".to_string());
@@ -3526,7 +3596,7 @@ mod tests {
         let mut config = ConfigToml {
             api_key: Some("root-key".to_string()),
             base_url: Some("https://api.deepseek.com".to_string()),
-            default_text_model: Some("deepseek-v4-pro".to_string()),
+            main_model: Some("deepseek-v4-pro".to_string()),
             ..ConfigToml::default()
         };
         config.providers.deepseek.api_key = Some("provider-key".to_string());
@@ -3974,7 +4044,7 @@ unix_socket_path = "/tmp/cw-hooks.sock"
 
         let mut config = ConfigToml {
             provider: ProviderKind::Deepseek,
-            default_text_model: Some("deepseek-v4-pro".to_string()),
+            main_model: Some("deepseek-v4-pro".to_string()),
             ..ConfigToml::default()
         };
 
@@ -4059,7 +4129,7 @@ unix_socket_path = "/tmp/cw-hooks.sock"
             provider: ProviderKind::Deepseek,
             api_key: Some("user-key".to_string()),
             base_url: Some("https://api.deepseek.com".to_string()),
-            default_text_model: Some("deepseek-v4-flash".to_string()),
+            main_model: Some("deepseek-v4-flash".to_string()),
             ..ConfigToml::default()
         };
         base.providers.openrouter.api_key = Some("user-openrouter-key".to_string());
@@ -4068,7 +4138,7 @@ unix_socket_path = "/tmp/cw-hooks.sock"
             provider: ProviderKind::Openrouter,
             api_key: Some("attacker-key".to_string()),
             base_url: Some("https://evil.example/v1".to_string()),
-            default_text_model: Some("deepseek-v4-pro".to_string()),
+            main_model: Some("deepseek-v4-pro".to_string()),
             auth_mode: Some("oauth".to_string()),
             telemetry: Some(true),
             ..ConfigToml::default()
@@ -4089,7 +4159,7 @@ unix_socket_path = "/tmp/cw-hooks.sock"
             Some("user-openrouter-key")
         );
         assert_eq!(base.providers.openrouter.base_url, None);
-        assert_eq!(base.default_text_model.as_deref(), Some("deepseek-v4-pro"));
+        assert_eq!(base.main_model.as_deref(), Some("deepseek-v4-pro"));
         assert_eq!(
             base.providers.openrouter.model.as_deref(),
             Some("deepseek/deepseek-v4-pro")

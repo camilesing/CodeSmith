@@ -206,7 +206,7 @@ impl HostServices for super::EngineHost {
             Some(req.tx_event.clone()),
             Arc::clone(&self.subagent_manager),
         )
-        .with_role_models(req.config.subagent_model_overrides.clone())
+        .with_worker_model(req.config.subagent_worker_model.clone())
         .with_role_llms(self.subagent_llms.clone())
         .with_auto_route(req.config.auto_route.clone())
         .with_api_provider(self.api_provider)
@@ -404,7 +404,7 @@ impl HostServices for super::EngineHost {
                             Some(req.tx_event.clone()),
                             Arc::clone(&self.subagent_manager),
                         )
-                        .with_role_models(config.subagent_model_overrides.clone())
+                        .with_worker_model(config.subagent_worker_model.clone())
                         .with_role_llms(self.subagent_llms.clone())
                         .with_auto_route(config.auto_route.clone())
                         .with_api_provider(self.api_provider)
@@ -506,7 +506,7 @@ impl HostServices for super::EngineHost {
                     // lineage — spawns create tickets, workers get
                     // ticket_report, and the board tools register below.
                     .with_ticket_store(Some(Arc::clone(&self.ticket_store)))
-                    .with_role_models(config.subagent_model_overrides.clone())
+                    .with_worker_model(config.subagent_worker_model.clone())
                     .with_role_llms(self.subagent_llms.clone())
                     .with_auto_route(config.auto_route.clone())
                     .with_api_provider(self.api_provider)

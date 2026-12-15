@@ -77,7 +77,7 @@ impl TaskManagerConfig {
             default_workspace: workspace,
             default_model: default_model.unwrap_or_else(|| {
                 config
-                    .default_text_model
+                    .main_model
                     .clone()
                     .unwrap_or_else(|| DEFAULT_TEXT_MODEL.to_string())
             }),

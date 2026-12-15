@@ -288,9 +288,8 @@ which is what `/pr` prepares the session to do).
 The rest, with the reason each has none here: `/artifact-capabilities` and
 `/artifact-diagramming` (Anthropic-hosted artifacts, excluded above),
 `/advisor [model|off]` (a second-model consultation wired into Claude's turn
-loop; the local second-model surface is the `[subagents]` role model keys
-(`default_model` / `worker_model` / `explorer_model` / `awaiter_model` /
-`review_model` / `custom_model` and `[subagents.models]`), `[subagents.llm.<key>]`
+loop; the local second-model surface is `[subagents] worker_model`, the
+secondary every executing child runs on, `[subagents.llm.<key>]`
 for a child on its own provider, plus `agent_open`), `/claude-api` (the Anthropic API reference), `/dataviz` (a
 skill package with palette-validation scripts this build does not ship),
 `/setup-bedrock` and `/setup-vertex` (provider auth for Anthropic's own

@@ -61,8 +61,11 @@ base_url = "https://api.deepseek.com/beta"
 # custom_provider = "acme"   # must match a [[providers.custom]] id below
 
 # ─────────────────────────────────────────────────────────────────────────────────
-# Default Models
+# Models — two-tier
 # ─────────────────────────────────────────────────────────────────────────────────
+# main_model is the primary: the main turn plans and reviews on it. The
+# secondary every executing sub-agent runs on is [subagents] worker_model
+# (further down). Former names: default_text_model / default_model (still read).
 # DeepSeek V4 family:
 #   deepseek-v4-pro             — flagship reasoning model on DeepSeek Platform
 #   deepseek-v4-flash           — fast, cost-efficient (legacy aliases: deepseek-chat, deepseek-reasoner)
@@ -82,7 +85,7 @@ base_url = "https://api.deepseek.com/beta"
 #   deepseek-ai/DeepSeek-V4-Flash  — SiliconFlow hosted Flash model ID
 #   deepseek-ai/DeepSeek-V4-Pro    — SGLang self-hosted Pro model ID
 #   deepseek-ai/DeepSeek-V4-Flash  — SGLang self-hosted Flash model ID
-default_text_model = "deepseek-v4-pro"
+main_model = "deepseek-v4-pro"
 
 # ─────────────────────────────────────────────────────────────────────────────────
 # Thinking Mode (DeepSeek V4 reasoning effort)
@@ -300,20 +303,16 @@ sandbox_mode = "workspace-write" # read-only | workspace-write | danger-full-acc
 #                                # "headless" runs each non-team child as a
 #                                # `codesmith exec --json` subprocess (depth
 #                                # budget inherited, fork_context rejected).
-# Per-role/per-type model defaults; explicit `model` values on agent_open win:
-# default_model = "deepseek-v4-pro"
-# worker_model = "deepseek-v4-pro"
-# explorer_model = "deepseek-v4-flash"
-# awaiter_model = "deepseek-v4-flash"
-# review_model = "deepseek-v4-pro"
-# custom_model = "deepseek-v4-pro"
-# [subagents.models]               # free-form role/type keys
-# worker = "deepseek-v4-pro"
-# explore = "deepseek-v4-flash"
+# The secondary model: every executing sub-agent (implementer, worker,
+# verifier, explorer, custom) runs on it; plan / review sub-agents always
+# inherit the main model, so there is no per-role model key. Former name:
+# default_model. An explicit `model` on agent_open still wins.
+# worker_model = "deepseek-v4-flash"
 # [subagents.llm.explorer]         # a child on its OWN provider (builtin ids
 # model = "kimi-k2.6"              # only): required model; optional provider
 # provider = "moonshot"            # (unset inherits the parent's), api_key and
-# api_key = "sk-..."               # base_url. Keys match [subagents.models];
+# api_key = "sk-..."               # base_url. Keys are role or type names
+#                                  # (explorer, plan, review, …) or default;
 #                                  # unset api_key uses that provider's
 #                                  # [providers.<p>] api_key or env var. Wins
 #                                  # over a per-call `model`.
@@ -888,7 +887,7 @@ api_key = "DEV_DEEPSEEK_API_KEY"
 provider = "nvidia-nim"
 api_key = "YOUR_NVIDIA_API_KEY"
 base_url = "https://integrate.api.nvidia.com/v1"
-default_text_model = "deepseek-ai/deepseek-v4-pro"
+main_model = "deepseek-ai/deepseek-v4-pro"
 
 # ─────────────────────────────────────────────────────────────────────────────────
 # Workspace Snapshots (#137)

@@ -226,8 +226,7 @@ mod 侧也可在运行期用 `disable_command(name)` 达到同样效果——两
 其余若干条及其"本地没有"的原因：`/artifact-capabilities` 与
 `/artifact-diagramming`（Anthropic 托管的 artifact，已在上表排除）、
 `/advisor [model|off]`（第二模型咨询是接在 Claude 回合循环里的；本地对应的第二模型面是
-`[subagents]` 的角色模型键（`default_model` / `worker_model` / `explorer_model` / `awaiter_model` /
-`review_model` / `custom_model` 与 `[subagents.models]`）、让子代理走独立 provider 的
+`[subagents] worker_model`（所有执行类子代理运行的副模型）、让子代理走独立 provider 的
 `[subagents.llm.<key>]`，加 `agent_open`）、`/claude-api`（Anthropic API 参考）、
 `/dataviz`（附带给颜色校验脚本的技能包，本构建没有这些脚本）、
 `/setup-bedrock` 与 `/setup-vertex`（Anthropic 自家 Bedrock/Vertex 路径的鉴权向导；

@@ -1035,7 +1035,7 @@ mod tests {
         std::fs::write(
             &path,
             r#"
-default_text_model = "auto"
+main_model = "auto"
 
 [providers.openai]
 base_url = "https://gateway.example/v1"

@@ -577,25 +577,20 @@ pub struct ContextConfig {
     pub tokenizer_path: Option<std::path::PathBuf>,
 }
 
-/// Sub-agent model overrides. Keys in `models` can be role names (`worker`,
-/// `explorer`, `awaiter`) or type names (`general`, `explore`, `plan`,
-/// `review`, `custom`). Per-call explicit model choices still win.
+/// Sub-agent tuning. Model choice is two-tier (`docs/PRESETS.md`): the
+/// primary (`main_model`) plans and reviews — `plan` / `review` children
+/// always inherit it — and `worker_model` is the secondary every executing
+/// child runs on. A per-role *model* knob deliberately does not exist; a
+/// child on another vendor takes `[subagents.llm.<key>]`, and a single
+/// call still takes `agent_open`'s `model`.
 #[derive(Debug, Clone, Deserialize, serde::Serialize, Default, schemars::JsonSchema)]
 pub struct SubagentsConfig {
-    #[serde(default)]
-    pub default_model: Option<String>,
-    #[serde(default)]
+    /// The secondary model: every executing child (implementer, worker,
+    /// verifier, explorer, custom) without a per-call `model` or an
+    /// `[subagents.llm.<key>]` entry runs on it. Former name
+    /// `default_model`, still accepted. Validated at spawn time.
+    #[serde(default, alias = "default_model")]
     pub worker_model: Option<String>,
-    #[serde(default)]
-    pub explorer_model: Option<String>,
-    #[serde(default)]
-    pub awaiter_model: Option<String>,
-    #[serde(default)]
-    pub review_model: Option<String>,
-    #[serde(default)]
-    pub custom_model: Option<String>,
-    #[serde(default)]
-    pub models: Option<HashMap<String, String>>,
     /// Per-role/type LLMs: `[subagents.llm.<key>]`, keyed like `models`
     /// (role names, type names, `default`). An entry fixes both the provider
     /// and the model its children run on — it wins over a per-call `model`
@@ -848,7 +843,12 @@ pub struct Config {
     pub base_url: Option<String>,
     /// Optional extra HTTP headers sent to model API requests.
     pub http_headers: Option<HashMap<String, String>>,
-    pub default_text_model: Option<String>,
+    /// The main model — the primary: the main turn plans and reviews on it.
+    /// Former name `default_text_model`, still accepted. `--model` /
+    /// `CODESMITH_MODEL` fold into it on the DeepSeek provider (the
+    /// provider-scoped slot elsewhere); `[providers.<p>].model` outranks it.
+    #[serde(alias = "default_text_model")]
+    pub main_model: Option<String>,
     pub auth_mode: Option<String>,
     /// DeepSeek reasoning-effort tier: `"off" | "low" | "medium" | "high" | "max"`.
     /// Defaults to `"max"` at runtime if unset.
@@ -1839,6 +1839,13 @@ impl Config {
             if path.exists() {
                 let contents = fs::read_to_string(path)
                     .with_context(|| format!("Failed to read config file: {}", path.display()))?;
+                // A file naming a model key under both its current and its
+                // former name parses (current wins); the former-only case is
+                // read by the serde alias. Either way one warning says so.
+                let (contents, former) = codesmith_config::resolve_former_model_keys(&contents);
+                for warning in &former {
+                    tracing::warn!(target: "codesmith::config", path = %path.display(), "{warning}");
+                }
                 let parsed: ConfigFile = toml::from_str(&contents)
                     .with_context(|| format!("Failed to parse config file: {}", path.display()))?;
                 unknown_keys = unknown_config_keys(&contents);
@@ -1965,7 +1972,7 @@ impl Config {
         // §D2 — custom provider escape hatch. When `custom_provider` is set,
         // it overrides the builtin `provider` field: validate the id and its
         // matching `[[providers.custom]]` entry, then skip the builtin-specific
-        // checks below (provider enum + DeepSeek-namespace default_text_model).
+        // checks below (provider enum + DeepSeek-namespace main_model).
         if let Some(id) = self.custom_provider() {
             if ApiProvider::parse(id).is_some() {
                 anyhow::bail!(
@@ -2051,24 +2058,24 @@ impl Config {
                 );
             }
         }
-        // The default_text_model check is DeepSeek-namespace-specific (it
+        // The main_model check is DeepSeek-namespace-specific (it
         // consults `api_provider()`, which falls back to Deepseek for a custom
         // provider). Skip it when a custom provider is active — the custom
         // entry's `model` is validated only at build time.
         if self.custom_provider().is_none()
-            && let Some(model) = self.default_text_model.as_deref()
+            && let Some(model) = self.main_model.as_deref()
             && !model.trim().eq_ignore_ascii_case("auto")
             && !provider_passes_model_through(self.api_provider())
             && !self.active_provider_preserves_custom_base_url_model()
             && normalize_model_name(model).is_none()
         {
             anyhow::bail!(
-                "Invalid default_text_model '{model}': expected auto or a model ID your \
+                "Invalid main_model '{model}': expected auto or a model ID your \
                  provider serves (DeepSeek endpoints: deepseek-v4-pro, deepseek-v4-flash, \
                  or a deepseek-prefixed id)."
             );
         }
-        // The [auto] tier overrides follow the same rule as default_text_model:
+        // The [auto] tier overrides follow the same rule as main_model:
         // free-form only on pass-through providers / custom gateways.
         if let Some(auto) = self.auto.as_ref() {
             let skips_model_checks = self.custom_provider().is_some()
@@ -2172,7 +2179,7 @@ impl Config {
     }
 
     /// Fold an explicit model choice into the right slot: the legacy root
-    /// `default_text_model` for DeepSeek (a DeepSeek-only slot — the
+    /// `main_model` for DeepSeek (a DeepSeek-only slot — the
     /// validator rejects non-DeepSeek IDs there), the provider-scoped slot
     /// for every other provider so the verbatim-passthrough path honors it
     /// rather than falling back to a DeepSeek/provider default (issue
@@ -2196,7 +2203,7 @@ impl Config {
         }
         let provider = self.api_provider();
         if matches!(provider, ApiProvider::Deepseek) {
-            self.default_text_model = Some(value);
+            self.main_model = Some(value);
             return;
         }
         let providers = self.providers.get_or_insert_with(ProvidersConfig::default);
@@ -2246,7 +2253,7 @@ impl Config {
                 .and_then(|config| config.model.as_deref())
                 .is_some_and(|model| !model.trim().is_empty())
             || self
-                .default_text_model
+                .main_model
                 .as_deref()
                 .is_some_and(|model| !model.trim().is_empty());
         if has_explicit_model {
@@ -2505,7 +2512,7 @@ impl Config {
                 return model.to_string();
             }
             if let Some(model) = self
-                .default_text_model
+                .main_model
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
@@ -2552,18 +2559,18 @@ impl Config {
         if moonshot_uses_kimi_code {
             return DEFAULT_KIMI_CODE_MODEL.to_string();
         }
-        if let Some(model) = self.default_text_model.as_deref()
+        if let Some(model) = self.main_model.as_deref()
             && (provider_passes_model_through(provider)
                 || self.active_provider_preserves_custom_base_url_model())
         {
             return model.trim().to_string();
         }
-        if let Some(model) = self.default_text_model.as_deref()
+        if let Some(model) = self.main_model.as_deref()
             && model.trim().eq_ignore_ascii_case("auto")
         {
             return "auto".to_string();
         }
-        if let Some(model) = self.default_text_model.as_deref()
+        if let Some(model) = self.main_model.as_deref()
             && let Some(normalized) = normalize_model_name(model)
         {
             return model_for_provider(provider, normalized);
@@ -3432,45 +3439,23 @@ impl Config {
             .filter(|name| !name.is_empty())
     }
 
-    /// Raw sub-agent model override map. Values are validated at spawn time
-    /// so an invalid role/type model fails before any partial agent spawn.
+    /// The secondary model (`[subagents] worker_model`), trimmed; `None` =
+    /// unset, so every executing child inherits the parent's model. The id
+    /// is validated at spawn time — a bad id fails before any partial
+    /// agent spawn.
     #[must_use]
-    pub fn subagent_model_overrides(&self) -> HashMap<String, String> {
-        let mut overrides = HashMap::new();
-        let Some(cfg) = self.subagents.as_ref() else {
-            return overrides;
-        };
-
-        let mut insert = |key: &str, value: &Option<String>| {
-            if let Some(model) = value.as_deref().map(str::trim).filter(|v| !v.is_empty()) {
-                overrides.insert(key.to_string(), model.to_string());
-            }
-        };
-        insert("default", &cfg.default_model);
-        insert("worker", &cfg.worker_model);
-        insert("general", &cfg.worker_model);
-        insert("explorer", &cfg.explorer_model);
-        insert("explore", &cfg.explorer_model);
-        insert("awaiter", &cfg.awaiter_model);
-        insert("plan", &cfg.awaiter_model);
-        insert("review", &cfg.review_model);
-        insert("custom", &cfg.custom_model);
-
-        if let Some(models) = cfg.models.as_ref() {
-            for (key, model) in models {
-                let key = key.trim();
-                let model = model.trim();
-                if !key.is_empty() && !model.is_empty() {
-                    overrides.insert(key.to_ascii_lowercase(), model.to_string());
-                }
-            }
-        }
-
-        overrides
+    pub fn worker_model(&self) -> Option<String> {
+        self.subagents
+            .as_ref()?
+            .worker_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|model| !model.is_empty())
+            .map(str::to_string)
     }
 
     /// The `[subagents.llm.<key>]` entries, with the same key hygiene as
-    /// [`Self::subagent_model_overrides`] (trimmed, lower-cased; blank keys
+    /// [`Self::subagent_executor_overrides`] (trimmed, lower-cased; blank keys
     /// dropped). The values are checked at load and resolved once at engine
     /// construction.
     #[must_use]
@@ -3547,7 +3532,7 @@ impl Config {
     }
 
     /// Per-agent-type turn-executor override map (`[subagents.executors]`),
-    /// with the same key hygiene as [`Self::subagent_model_overrides`]
+    /// with the same key hygiene as [`Self::subagent_llms`]
     /// (trimmed, lower-cased; blank keys/values dropped). Values are raw
     /// registry ids — unknown ids fail loud at the child's turn assembly,
     /// not here.
@@ -4673,12 +4658,12 @@ fn normalize_model_config(config: &mut Config) {
     // passed through verbatim (no per-builtin normalization arm touches it).
     let custom_active = config.custom_provider().is_some();
     if !custom_active
-        && let Some(model) = config.default_text_model.as_deref()
+        && let Some(model) = config.main_model.as_deref()
         && !provider_passes_model_through(config.api_provider())
         && !config.active_provider_preserves_custom_base_url_model()
         && let Some(normalized) = normalize_model_for_provider(config.api_provider(), model)
     {
-        config.default_text_model = Some(normalized);
+        config.main_model = Some(normalized);
     }
 
     if let Some(providers) = config.providers.as_mut() {
@@ -4972,7 +4957,7 @@ fn merge_config(base: Config, override_cfg: Config) -> Config {
         base_url: override_cfg.base_url.or(base.base_url),
         edit: override_cfg.edit.or(base.edit),
         http_headers: override_cfg.http_headers.or(base.http_headers),
-        default_text_model: override_cfg.default_text_model.or(base.default_text_model),
+        main_model: override_cfg.main_model.or(base.main_model),
         auth_mode: override_cfg.auth_mode.or(base.auth_mode),
         reasoning_effort: override_cfg.reasoning_effort.or(base.reasoning_effort),
         tools_file: override_cfg.tools_file.or(base.tools_file),
@@ -7048,7 +7033,7 @@ modle = "x"
         let content = fs::read_to_string(&created)?;
 
         assert_eq!(created, temp_root.join(".codesmith").join("config.toml"));
-        assert!(content.contains("default_text_model = \"deepseek-v4-pro\""));
+        assert!(content.contains("main_model = \"deepseek-v4-pro\""));
         assert!(content.contains("reasoning_effort = \"auto\""));
         assert!(!content.contains("api_key ="));
         assert!(ensure_config_file_exists(None)?.is_none());
@@ -8078,7 +8063,7 @@ modle = "x"
     #[test]
     fn validate_accepts_future_deepseek_model_id() -> Result<()> {
         let config = Config {
-            default_text_model: Some("deepseek-v4".to_string()),
+            main_model: Some("deepseek-v4".to_string()),
             ..Default::default()
         };
         config.validate()?;
@@ -8086,9 +8071,9 @@ modle = "x"
     }
 
     #[test]
-    fn validate_accepts_auto_default_text_model() -> Result<()> {
+    fn validate_accepts_auto_main_model() -> Result<()> {
         let config = Config {
-            default_text_model: Some("auto".to_string()),
+            main_model: Some("auto".to_string()),
             ..Default::default()
         };
         config.validate()?;
@@ -8235,7 +8220,7 @@ modle = "x"
     }
 
     #[test]
-    fn deepseek_model_env_overrides_default_text_model() -> Result<()> {
+    fn deepseek_model_env_overrides_main_model() -> Result<()> {
         let _lock = lock_test_env();
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -8257,7 +8242,7 @@ modle = "x"
         let config = Config::load(None, None)?;
         // v-series snapshots pass through unchanged — no alias folding
         assert_eq!(
-            config.default_text_model.as_deref(),
+            config.main_model.as_deref(),
             Some("deepseek-v4-flash-20260423")
         );
         Ok(())
@@ -8434,15 +8419,12 @@ http_headers = { "X-Model-Provider-Id" = "from-file" }
         ensure_parent_dir(&config_path)?;
         fs::write(
             &config_path,
-            "provider = \"nvidia-nim\"\ndefault_text_model = \"deepseek-v4-pro\"\napi_key = \"nim-key\"\n",
+            "provider = \"nvidia-nim\"\nmain_model = \"deepseek-v4-pro\"\napi_key = \"nim-key\"\n",
         )?;
 
         let config = Config::load(None, None)?;
         assert_eq!(config.api_provider(), ApiProvider::NvidiaNim);
-        assert_eq!(
-            config.default_text_model.as_deref(),
-            Some(DEFAULT_NVIDIA_NIM_MODEL)
-        );
+        assert_eq!(config.main_model.as_deref(), Some(DEFAULT_NVIDIA_NIM_MODEL));
         Ok(())
     }
 
@@ -8450,7 +8432,7 @@ http_headers = { "X-Model-Provider-Id" = "from-file" }
     fn nvidia_nim_provider_normalizes_deepseek_v4_flash_alias() -> Result<()> {
         let config = Config {
             provider: Some("nvidia-nim".to_string()),
-            default_text_model: Some("deepseek-v4-flash".to_string()),
+            main_model: Some("deepseek-v4-flash".to_string()),
             ..Default::default()
         };
 
@@ -8963,10 +8945,7 @@ model = "glm-5"
         // DeepSeek: the legacy root slot (a DeepSeek-only slot).
         let mut deepseek = Config::default();
         deepseek.set_explicit_model_override("deepseek-v4-flash".to_string());
-        assert_eq!(
-            deepseek.default_text_model.as_deref(),
-            Some("deepseek-v4-flash")
-        );
+        assert_eq!(deepseek.main_model.as_deref(), Some("deepseek-v4-flash"));
 
         // Non-DeepSeek: the provider-scoped slot so verbatim passthrough
         // honors it (issue #1714) — the root slot stays untouched.
@@ -8975,7 +8954,7 @@ model = "glm-5"
             ..Config::default()
         };
         openai.set_explicit_model_override("glm-4.6".to_string());
-        assert_eq!(openai.default_text_model, None);
+        assert_eq!(openai.main_model, None);
         assert_eq!(
             openai
                 .providers
@@ -9011,10 +8990,7 @@ model = "glm-5"
             Some("glm-4.6")
         );
         assert_eq!(config.default_model(), "glm-4.6");
-        assert_eq!(
-            config.default_text_model, None,
-            "the root slot is untouched"
-        );
+        assert_eq!(config.main_model, None, "the root slot is untouched");
     }
 
     #[test]
@@ -9987,7 +9963,7 @@ api_key = "kimi-code-env-key"
         Ok(())
     }
 
-    /// Regression for issue #2160: a stale root `default_text_model` carried
+    /// Regression for issue #2160: a stale root `main_model` carried
     /// over from a DeepSeek setup must not steer the Kimi Code endpoint to
     /// `deepseek-v4-pro`. The user-facing trigger here is the
     /// `CODESMITH_PROVIDER` env var produced by the `codesmith
@@ -10012,7 +9988,7 @@ api_key = "kimi-code-env-key"
         fs::write(
             &config_path,
             r#"provider = "deepseek"
-default_text_model = "deepseek-v4-pro"
+main_model = "deepseek-v4-pro"
 
 [providers.moonshot]
 api_key = "kimi-code-key"
@@ -10054,7 +10030,7 @@ base_url = "https://api.kimi.com/coding/v1"
         fs::write(
             &config_path,
             r#"provider = "deepseek"
-default_text_model = "deepseek-v4-pro"
+main_model = "deepseek-v4-pro"
 
 [providers.moonshot]
 api_key = "kimi-code-key"
@@ -10290,7 +10266,7 @@ api_key = "moonshot-platform-key"
         fs::write(
             &config_path,
             r#"provider = "nvidia-nim"
-default_text_model = "deepseek-v4-flash"
+main_model = "deepseek-v4-flash"
 
 [providers.nvidia_nim]
 api_key = "nim-table-key"
@@ -11573,7 +11549,7 @@ context_window = 200000
         let config = Config {
             api_key: Some("root-key".to_string()),
             base_url: Some("https://api.deepseek.com/beta".to_string()),
-            default_text_model: Some("deepseek-v4-pro".to_string()),
+            main_model: Some("deepseek-v4-pro".to_string()),
             http_headers: Some(HashMap::from([("X-Root".to_string(), "r".to_string())])),
             custom_provider: Some("acme".to_string()),
             providers: custom_providers(vec![CustomProviderConfig {
@@ -11675,9 +11651,9 @@ context_window = 200000
     #[test]
     fn custom_provider_default_model_falls_back_to_root_then_generic() -> Result<()> {
         let _guard = lock_test_env();
-        // Entry has no model — fall back to the root default_text_model.
+        // Entry has no model — fall back to the root main_model.
         let with_root_model = Config {
-            default_text_model: Some("custom-from-root".to_string()),
+            main_model: Some("custom-from-root".to_string()),
             custom_provider: Some("acme".to_string()),
             providers: custom_providers(vec![CustomProviderConfig {
                 id: "acme".to_string(),
@@ -11688,7 +11664,7 @@ context_window = 200000
         };
         assert_eq!(with_root_model.default_model(), "custom-from-root");
 
-        // No entry model and no root default_text_model → generic fallback.
+        // No entry model and no root main_model → generic fallback.
         let bare = Config {
             custom_provider: Some("acme".to_string()),
             providers: custom_providers(vec![CustomProviderConfig {
@@ -11893,7 +11869,7 @@ context_window = 200000
         // canonicalization) and falls back to the configured default model.
         let config = Config {
             custom_provider: Some("acme".to_string()),
-            default_text_model: Some("acme-default".to_string()),
+            main_model: Some("acme-default".to_string()),
             auto: Some(AutoConfig {
                 heavy_model: Some(" acme-heavy ".to_string()),
                 light_model: None,
@@ -12175,37 +12151,33 @@ context_window = 200000
     }
 
     #[test]
-    fn subagent_model_overrides_map_roles_and_models_table() {
-        assert!(Config::default().subagent_model_overrides().is_empty());
+    fn worker_model_reads_the_secondary_and_its_former_name() {
+        assert_eq!(Config::default().worker_model(), None);
 
         let config: Config = toml::from_str(
             r#"
             [subagents]
-            default_model = "d"
-            worker_model = "w"
-            explorer_model = "e"
-            awaiter_model = "a"
-            review_model = "r"
-            custom_model = " "
-
-            [subagents.models]
-            "Planner" = " planner-model "
-            "" = "ignored"
+            worker_model = " deepseek-v4-flash "
             "#,
         )
         .expect("config");
-        let overrides = config.subagent_model_overrides();
-        assert_eq!(overrides["default"], "d");
-        assert_eq!(overrides["worker"], "w");
-        assert_eq!(overrides["general"], "w");
-        assert_eq!(overrides["explorer"], "e");
-        assert_eq!(overrides["explore"], "e");
-        assert_eq!(overrides["awaiter"], "a");
-        assert_eq!(overrides["plan"], "a");
-        assert_eq!(overrides["review"], "r");
-        // Blank values are dropped, models keys lowercased.
-        assert!(!overrides.contains_key("custom"));
-        assert_eq!(overrides["planner"], "planner-model");
+        assert_eq!(config.worker_model().as_deref(), Some("deepseek-v4-flash"));
+
+        // The former name still reads; blank is unset.
+        let config: Config =
+            toml::from_str("[subagents]\ndefault_model = \"deepseek-v4-flash\"\n").expect("config");
+        assert_eq!(config.worker_model().as_deref(), Some("deepseek-v4-flash"));
+        let config: Config = toml::from_str("[subagents]\nworker_model = \" \"\n").expect("config");
+        assert_eq!(config.worker_model(), None);
+
+        // Both spellings: the current one wins — the guard drops the former
+        // before serde would refuse the pair as a duplicate field.
+        let (raw, warnings) = codesmith_config::resolve_former_model_keys(
+            "[subagents]\ndefault_model = \"d\"\nworker_model = \"w\"\n",
+        );
+        let config: Config = toml::from_str(&raw).expect("config");
+        assert_eq!(config.worker_model().as_deref(), Some("w"));
+        assert_eq!(warnings.len(), 1);
     }
 
     #[test]
@@ -12731,11 +12703,11 @@ context_window = 200000
         acp.validate().expect("acp with command is valid");
 
         // Custom gateway (openai + custom base_url) needs an explicit model:
-        // default_text_model satisfies the third check.
+        // main_model satisfies the third check.
         let gateway: Config = toml::from_str(
             r#"
             provider = "openai"
-            default_text_model = "local-model"
+            main_model = "local-model"
 
             [providers.openai]
             base_url = "http://127.0.0.1:9999/v1"
@@ -12744,7 +12716,7 @@ context_window = 200000
         .expect("config");
         gateway
             .require_explicit_model_on_custom_gateway(None)
-            .expect("explicit default_text_model satisfies the gateway rule");
+            .expect("explicit main_model satisfies the gateway rule");
 
         let bare_gateway: Config = toml::from_str(
             r#"

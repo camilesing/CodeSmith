@@ -320,7 +320,7 @@ pub fn set_config_value(state: &mut ReplState, key: &str, value: &str, persist: 
             const PERSISTABLE_ROOT_KEYS: &[&str] = &[
                 "api_key",
                 "base_url",
-                "default_text_model",
+                "main_model",
                 "custom_provider",
                 "model",
                 "auth_mode",

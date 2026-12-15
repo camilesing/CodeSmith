@@ -1184,7 +1184,7 @@ pub(crate) async fn real_main() -> Result<()> {
                 let model = args
                     .model
                     .clone()
-                    .or_else(|| config.default_text_model.clone())
+                    .or_else(|| config.main_model.clone())
                     .unwrap_or_else(|| config.default_model());
                 let prompt = join_prompt_parts(&args.prompt);
                 let workspace = cli.workspace.clone().unwrap_or_else(|| {
@@ -1238,7 +1238,7 @@ pub(crate) async fn real_main() -> Result<()> {
             Commands::Swebench(args) => {
                 let config = load_config_from_cli(&cli)?;
                 let model = config
-                    .default_text_model
+                    .main_model
                     .clone()
                     .unwrap_or_else(|| config.default_model());
                 let workspace = cli.workspace.clone().unwrap_or_else(|| {
@@ -2418,10 +2418,10 @@ pub(crate) fn run_setup_status(config: &Config, workspace: &Path) -> Result<()> 
     }
     println!("  · base_url: {}", config.provider_base_url());
     let model = config
-        .default_text_model
+        .main_model
         .clone()
         .unwrap_or_else(|| DEFAULT_TEXT_MODEL.to_string());
-    println!("  · default_text_model: {model}");
+    println!("  · main_model: {model}");
 
     let mcp_path = config.mcp_config_path();
     let mcp_count = match load_mcp_config(&mcp_path) {
@@ -3750,7 +3750,7 @@ pub(crate) fn run_doctor_json(
             "source": api_key_state,
         },
         "base_url": api_target.base_url,
-        "default_text_model": api_target.model,
+        "main_model": api_target.model,
         "strict_tool_mode": {
             "enabled": strict_tool_mode.enabled,
             "status": strict_tool_mode.status,
@@ -4017,7 +4017,7 @@ pub(crate) fn doctor_timeout_recovery_lines(config: &Config) -> Vec<String> {
     }
 
     lines.push(
-        "Run `codesmith doctor --json` and include `base_url`, `default_text_model`, and `api_connectivity` when filing an issue."
+        "Run `codesmith doctor --json` and include `base_url`, `main_model`, and `api_connectivity` when filing an issue."
             .to_string(),
     );
     lines
@@ -4643,7 +4643,7 @@ pub(crate) async fn run_review(config: &Config, args: ReviewArgs) -> Result<()> 
 
     let model = args
         .model
-        .or_else(|| config.default_text_model.clone())
+        .or_else(|| config.main_model.clone())
         .unwrap_or_else(|| config.default_model());
     let route = resolve_cli_auto_route(config, &model, &diff).await;
     let model = route.model;
@@ -5788,11 +5788,19 @@ pub(crate) fn merge_project_config(config: &mut Config, workspace: &Path) {
         }
     }
 
-    // String fields a project may legitimately override (model,
-    // approval/sandbox tightening, notes path, reasoning effort,
-    // personality overlay).
+    // String fields a project may legitimately override. The main model is
+    // read under its current name `main_model` and both former spellings
+    // (`default_text_model`, `model`), the current name last so it wins;
+    // then approval/sandbox tightening, notes path, reasoning effort,
+    // personality overlay.
+    for key in ["default_text_model", "model", "main_model"] {
+        if let Some(v) = table.get(key).and_then(toml::Value::as_str)
+            && !v.is_empty()
+        {
+            config.main_model = Some(v.to_string());
+        }
+    }
     for (key, field) in [
-        ("model", &mut config.default_text_model),
         ("reasoning_effort", &mut config.reasoning_effort),
         ("notes_path", &mut config.notes_path),
         ("personality", &mut config.personality),
@@ -5861,6 +5869,8 @@ pub(crate) fn merge_project_config(config: &mut Config, workspace: &Path) {
     // already drew their own, more specific warning.
     const DIAGNOSED_PROJECT_KEYS: &[&str] = &[
         "model",
+        "default_text_model",
+        "main_model",
         "reasoning_effort",
         "notes_path",
         "personality",
@@ -7603,7 +7613,7 @@ mod doctor_endpoint_tests {
     #[test]
     fn provider_capability_report_exposes_alias_deprecation_for_deepseek_chat() {
         let config = Config {
-            default_text_model: Some("deepseek-chat".to_string()),
+            main_model: Some("deepseek-chat".to_string()),
             ..Default::default()
         };
 
@@ -7625,7 +7635,7 @@ mod doctor_endpoint_tests {
     #[test]
     fn provider_capability_report_leaves_canonical_flash_alias_metadata_null() {
         let config = Config {
-            default_text_model: Some("deepseek-v4-flash".to_string()),
+            main_model: Some("deepseek-v4-flash".to_string()),
             ..Default::default()
         };
 
@@ -8342,16 +8352,13 @@ mod project_config_tests {
 
         with_home_dir(tmp.path(), || {
             let mut config = Config {
-                default_text_model: Some("deepseek-v4-flash".to_string()),
+                main_model: Some("deepseek-v4-flash".to_string()),
                 ..Config::default()
             };
 
             merge_project_config(&mut config, tmp.path());
 
-            assert_eq!(
-                config.default_text_model.as_deref(),
-                Some("deepseek-v4-flash")
-            );
+            assert_eq!(config.main_model.as_deref(), Some("deepseek-v4-flash"));
         });
     }
 
@@ -8374,7 +8381,7 @@ model = "deepseek-ai/deepseek-v4-pro"
             "#417: project-scope `provider` must be denied"
         );
         assert_eq!(
-            config.default_text_model.as_deref(),
+            config.main_model.as_deref(),
             Some("deepseek-ai/deepseek-v4-pro"),
             "model is allowed at project scope"
         );
@@ -8459,7 +8466,7 @@ model = "deepseek-v4-pro"
         // Non-escalation overrides on the same merge succeed —
         // the deny is per-key, not per-file.
         assert_eq!(
-            config.default_text_model.as_deref(),
+            config.main_model.as_deref(),
             Some("deepseek-v4-pro"),
             "non-escalation overrides should still apply"
         );
@@ -8598,16 +8605,13 @@ model = ""
         );
         let mut config = Config {
             provider: Some("codesmith".to_string()),
-            default_text_model: Some("deepseek-v4-pro".to_string()),
+            main_model: Some("deepseek-v4-pro".to_string()),
             ..Config::default()
         };
         merge_project_config(&mut config, tmp.path());
         // Empty strings are ignored — they're rarely a deliberate override.
         assert_eq!(config.provider.as_deref(), Some("codesmith"));
-        assert_eq!(
-            config.default_text_model.as_deref(),
-            Some("deepseek-v4-pro")
-        );
+        assert_eq!(config.main_model.as_deref(), Some("deepseek-v4-pro"));
     }
 
     #[test]

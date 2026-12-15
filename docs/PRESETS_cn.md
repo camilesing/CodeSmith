@@ -137,9 +137,9 @@ web_search = false
 
 **双模型分工**（`model` + `subagent_model`）。`model` 是主 LLM：主循环负责
 规划和审查。`subagent_model` 是副 LLM：所有执行类子代理——implementer、
-worker、verifier、explorer——都跑在它上面（`[subagents] default_model`），
-而 `plan` 和 `review` 子代理留在主 LLM 上（`awaiter_model` /
-`review_model`）。两者都是基线：显式的 `[subagents]` 键优先，并报告 `diy`。
+worker、verifier、explorer——都跑在它上面（`[subagents] worker_model`），
+而 `plan` 和 `review` 子代理按规则留在主 LLM 上——没有按角色的模型键。
+两者都是基线：显式的 `[subagents] worker_model` 优先，并报告 `diy`。
 要结构化的分工——主 LLM 完全不能动手改代码——再加
 `app_mode = "coordinator"`。副 LLM 与父代理共用 provider：跨厂商的子代理
 仍需 `[subagents.llm.<key>]`（见 [SUBAGENTS_cn.md](SUBAGENTS_cn.md)）。

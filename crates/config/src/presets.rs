@@ -256,10 +256,9 @@ pub struct PresetDefinitionToml {
     pub model: Option<String>,
     /// The secondary LLM: the model every sub-agent that *executes* runs on
     /// (implementers, workers, verifiers, explorers) — it baselines
-    /// `[subagents] default_model`. A preset that also names `model` keeps
-    /// its deliberating children on that primary: `plan` and `review`
-    /// children are baselined to `model` (`awaiter_model` / `review_model`),
-    /// so the primary plans and reviews while this model writes the code.
+    /// `[subagents] worker_model`. The deliberating children (`plan`,
+    /// `review`) need no key: they always inherit the primary, so the
+    /// primary plans and reviews while this model writes the code.
     ///
     /// Known limitations: it runs on the parent's provider — a child on
     /// another vendor still takes `[subagents.llm.<key>]` in config.toml —

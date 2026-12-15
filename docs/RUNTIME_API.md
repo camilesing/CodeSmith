@@ -79,7 +79,7 @@ codesmith doctor --json
 | `workspace` | string | Default workspace directory |
 | `api_key.source` | string | `env`, `config`, or `missing` |
 | `base_url` | string | API base URL |
-| `default_text_model` | string | Default model |
+| `main_model` | string | Default model |
 | `memory.enabled` | bool | Whether the `CODESMITH_MEMORY` env override is set to a truthy value. Reflects the env var only — a default install reports `false` while the memory feature itself defaults on |
 | `memory.path` | string | Path to memory file |
 | `memory.file_present` | bool | Whether memory file exists |
@@ -111,7 +111,7 @@ codesmith doctor --json
     "source": "env"
   },
   "base_url": "https://api.deepseek.com/beta",
-  "default_text_model": "deepseek-v4-pro",
+  "main_model": "deepseek-v4-pro",
   "memory": {
     "enabled": false,
     "path": "/Users/you/.codesmith/memory.md",

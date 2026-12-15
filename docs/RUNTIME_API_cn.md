@@ -79,7 +79,7 @@ codesmith doctor --json
 | `workspace` | string | 默认工作区目录 |
 | `api_key.source` | string | `env`、`config` 或 `missing` |
 | `base_url` | string | API base URL |
-| `default_text_model` | string | 默认模型 |
+| `main_model` | string | 默认模型 |
 | `memory.enabled` | bool | `CODESMITH_MEMORY` 环境变量覆盖是否被设为真值。仅反映该环境变量——默认安装会报告 `false`，而记忆功能本身默认开启 |
 | `memory.path` | string | 记忆文件路径 |
 | `memory.file_present` | bool | 记忆文件是否存在 |
@@ -111,7 +111,7 @@ codesmith doctor --json
     "source": "env"
   },
   "base_url": "https://api.deepseek.com/beta",
-  "default_text_model": "deepseek-v4-pro",
+  "main_model": "deepseek-v4-pro",
   "memory": {
     "enabled": false,
     "path": "/Users/you/.codesmith/memory.md",

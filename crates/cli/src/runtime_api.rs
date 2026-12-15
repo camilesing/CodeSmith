@@ -1892,7 +1892,7 @@ async fn list_models(
     let registry = ModelRegistry::default();
     // The default a client should offer is the model a new session actually
     // runs (`Config::default_model`: the active provider's slot model, the
-    // custom entry, then `default_text_model`). The static registry alone
+    // custom entry, then `main_model`). The static registry alone
     // never names a provider-scoped custom model, so its list would mark the
     // wrong default and carry no row for the configured one — and the
     // desktop bridge's model seat reads exactly this catalog.

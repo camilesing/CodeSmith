@@ -250,15 +250,15 @@ A child's model is resolved in this order, first match wins:
    section) — it fixes the provider **and** the model.
 2. The `model` argument of the `agent_open` / `agent_run` call.
 3. The `model:` line of the agent definition file.
-4. A per-role/type default from `[subagents]`: `default_model`, `worker_model`,
-   `explorer_model`, `awaiter_model`, `review_model`, `custom_model`, or a
-   free-form key under `[subagents.models]` (role or type names).
+4. `[subagents] worker_model` — the secondary — for an executing type
+   (implementer, worker, verifier, explorer, custom). `plan` and `review`
+   never take it: they always inherit the primary.
 5. Auto-routing under `--model auto`, else the parent's model.
 
 Step 4 has a preset baseline: a preset's `subagent_model` fills
-`default_model`, and a preset that also names `model` fills `review_model`
-and `awaiter_model` with it — the primary plans and reviews, the secondary
-implements ([PRESETS.md](PRESETS.md)). Explicit `[subagents]` keys still win.
+`worker_model` — the primary plans and reviews, the secondary implements
+([PRESETS.md](PRESETS.md)). There is no per-role model key; an explicit
+`[subagents] worker_model` still wins over the baseline.
 
 ### Running children on another provider
 
@@ -267,7 +267,7 @@ that provider serves. `[subagents.llm.<key>]` pins a role or type to its own
 LLM — another vendor, or a second key on the same one:
 
 ```toml
-[subagents.llm.explorer]   # same keys as [subagents.models]: roles, types, or default
+[subagents.llm.explorer]   # keys: role or type names, or default
 model = "kimi-k2.6"        # required
 provider = "moonshot"      # builtin provider id; unset inherits the parent's
 # api_key = "sk-..."       # unset: that provider's [providers.<p>] api_key or env var
@@ -275,7 +275,7 @@ provider = "moonshot"      # builtin provider id; unset inherits the parent's
 ```
 
 - An entry wins over the per-call `model`, the definition file,
-  `[subagents.models]` and auto-routing; a call that also passes `model` is
+  `worker_model` and auto-routing; a call that also passes `model` is
   refused.
 - Builtin providers only. A key for another provider must be readable without
   a prompt — `api_key` in the entry, that provider's `[providers.<p>] api_key`,

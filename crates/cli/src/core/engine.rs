@@ -2300,7 +2300,7 @@ pub(crate) fn headless_engine_config(
             .max_workspace_gb
             .saturating_mul(1024 * 1024 * 1024),
         lsp_config,
-        subagent_model_overrides: config.subagent_model_overrides(),
+        subagent_worker_model: config.worker_model(),
         subagent_executor_overrides: config.subagent_executor_overrides(),
         auto_route: config.auto_route_context(),
         subagent_api_timeout: std::time::Duration::from_secs(config.subagent_api_timeout_secs()),

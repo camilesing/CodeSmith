@@ -69,7 +69,8 @@
         "type": "string"
       }
     },
-    "default_text_model": {
+    "main_model": {
+      "description": "The main model — the primary: the main turn plans and reviews on it.\nFormer name `default_text_model`, still accepted. `--model` /\n`CODESMITH_MODEL` fold into it on the DeepSeek provider (the\nprovider-scoped slot elsewhere); `[providers.<p>].model` outranks it.",
       "type": [
         "string",
         "null"
@@ -2556,59 +2557,15 @@
       }
     },
     "SubagentsConfig": {
-      "description": "Sub-agent model overrides. Keys in `models` can be role names (`worker`,\n`explorer`, `awaiter`) or type names (`general`, `explore`, `plan`,\n`review`, `custom`). Per-call explicit model choices still win.",
+      "description": "Sub-agent tuning. Model choice is two-tier (`docs/PRESETS.md`): the\nprimary (`main_model`) plans and reviews — `plan` / `review` children\nalways inherit it — and `worker_model` is the secondary every executing\nchild runs on. A per-role *model* knob deliberately does not exist; a\nchild on another vendor takes `[subagents.llm.<key>]`, and a single\ncall still takes `agent_open`'s `model`.",
       "type": "object",
       "properties": {
-        "default_model": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "default": null
-        },
         "worker_model": {
+          "description": "The secondary model: every executing child (implementer, worker,\nverifier, explorer, custom) without a per-call `model` or an\n`[subagents.llm.<key>]` entry runs on it. Former name\n`default_model`, still accepted. Validated at spawn time.",
           "type": [
             "string",
             "null"
           ],
-          "default": null
-        },
-        "explorer_model": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "default": null
-        },
-        "awaiter_model": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "default": null
-        },
-        "review_model": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "default": null
-        },
-        "custom_model": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "default": null
-        },
-        "models": {
-          "type": [
-            "object",
-            "null"
-          ],
-          "additionalProperties": {
-            "type": "string"
-          },
           "default": null
         },
         "llm": {
@@ -3074,7 +3031,8 @@
             "type": "string"
           }
         },
-        "default_text_model": {
+        "main_model": {
+          "description": "The main model — the primary: the main turn plans and reviews on it.\nFormer name `default_text_model`, still accepted. `--model` /\n`CODESMITH_MODEL` fold into it on the DeepSeek provider (the\nprovider-scoped slot elsewhere); `[providers.<p>].model` outranks it.",
           "type": [
             "string",
             "null"

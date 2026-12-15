@@ -395,7 +395,7 @@ fn persist_config(
             table.insert("api_key".to_string(), toml::Value::String(key.to_string()));
         }
         // Pin a per-provider model only when the file cannot resolve one on its
-        // own: DeepSeek reads the template's `default_text_model`, every other
+        // own: DeepSeek reads the template's `main_model`, every other
         // provider would otherwise boot on a DeepSeek model id (#1714
         // pass-through). An explicitly passed `--model` wins for EVERY
         // provider — silently dropping the user's own flag on the very

@@ -203,8 +203,10 @@ pub struct EngineConfig {
     pub lsp_config: Option<LspConfig>,
     /// Task V2 manager for conversation-scoped task tracking.
     pub task_v2_manager: Option<SharedTaskV2Manager>,
-    /// Per-role/type sub-agent model overrides already resolved from config.
-    pub subagent_model_overrides: HashMap<String, String>,
+    /// The secondary model (`[subagents] worker_model`) every executing
+    /// sub-agent runs on; `None` = inherit the parent's model. `plan` /
+    /// `review` children never read it — they always inherit the primary.
+    pub subagent_worker_model: Option<String>,
     /// Per-agent-type sub-agent turn-executor overrides
     /// (`[subagents.executors]`), already resolved from config. A child
     /// whose type has an entry builds its turn with that registry id;
@@ -468,7 +470,7 @@ impl Default for EngineConfig {
             snapshots_max_workspace_bytes: DEFAULT_MAX_WORKSPACE_BYTES_FOR_SNAPSHOT,
             lsp_config: None,
             task_v2_manager: None,
-            subagent_model_overrides: HashMap::new(),
+            subagent_worker_model: None,
             auto_route: AutoRouteContext::default(),
             memory_enabled: false,
             memory_path: PathBuf::from("./memory.md"),
