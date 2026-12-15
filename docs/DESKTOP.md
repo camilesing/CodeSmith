@@ -461,7 +461,9 @@ Known limitations of the current implementation:
   `simple`/`full`/`experiment` in tier order, then user/project presets (a
   config naming `all` highlights `full` — the alias has no card), the
   diy deviation banner with per-key reset, grouped dials with source badges
-  (baseline / explicit / default), the feature-flag matrix, and a read-only
+  (baseline / explicit / default; model dials by role — primary plans and
+  reviews, secondary executes — while the legacy root `model` key stays in
+  the read-only tree), the feature-flag matrix, and a read-only
   view of the remaining config.toml tree (unknown keys included, secrets
   masked). `agentPresets/describe|apply` forward to the runtime's
   `GET/POST /v1/presets[/apply]` (`crates/cli/src/preset_center.rs`); edits

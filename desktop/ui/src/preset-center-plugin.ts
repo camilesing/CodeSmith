@@ -48,7 +48,7 @@ interface Baseline {
 
 interface KeyState {
   path: string
-  group: 'session' | 'safety' | 'tools' | 'memory' | 'features' | 'general'
+  group: 'primary-model' | 'secondary-model' | 'session' | 'safety' | 'tools' | 'memory' | 'features' | 'general'
   presetGoverned: boolean
   readOnly: boolean
   secret: boolean
@@ -115,7 +115,9 @@ const EN: Record<string, string> = {
   sourceExplicitFile: 'custom',
   sourceExplicitOther: 'external',
   sourceDefault: 'default',
-  groupSession: 'Session & model',
+  groupPrimaryModel: 'Primary model',
+  groupSecondaryModel: 'Secondary model',
+  groupSession: 'Session',
   groupSafety: 'Safety & network',
   groupTools: 'Tools',
   groupMemory: 'Memory & context',
@@ -155,7 +157,9 @@ const ZH: Record<string, string> = {
   sourceExplicitFile: '自定义',
   sourceExplicitOther: '外部',
   sourceDefault: '默认',
-  groupSession: '会话与模型',
+  groupPrimaryModel: '主模型',
+  groupSecondaryModel: '副模型',
+  groupSession: '会话',
   groupSafety: '安全与网络',
   groupTools: '工具',
   groupMemory: '记忆与上下文',
@@ -650,7 +654,12 @@ export function create(load: Load): { inject: string[]; apply: (ctx: PluginConte
         }
 
         const deviatedPaths = new Set(snap.selection.deviated)
+        // Model dials come first and by role — the two-model split of
+        // docs/PRESETS.md: the primary plans and reviews, the secondary
+        // executes — then the remaining session dials.
         const groups: { id: string; title: string }[] = [
+          { id: 'primary-model', title: t('groupPrimaryModel') },
+          { id: 'secondary-model', title: t('groupSecondaryModel') },
           { id: 'session', title: t('groupSession') },
           { id: 'safety', title: t('groupSafety') },
           { id: 'tools', title: t('groupTools') },

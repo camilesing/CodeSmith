@@ -74,6 +74,11 @@ pub enum KeyKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum KeyGroup {
+    /// The two-model split of `docs/PRESETS.md`: the primary plans and
+    /// reviews (main turn, plan / review children), the secondary executes.
+    /// Model dials are grouped by role, not by config slot.
+    PrimaryModel,
+    SecondaryModel,
     Session,
     Safety,
     Tools,
@@ -137,16 +142,30 @@ const FEATURE_KEYS: &[&str] = &[
 
 pub fn catalog() -> &'static [CatalogKey] {
     static CATALOG: &[CatalogKey] = keys! {
-        // -- session & model ------------------------------------------------
+        // -- models, by role ------------------------------------------------
+        // The primary plans and reviews; the secondary executes
+        // (`docs/PRESETS.md`, two-model split). `default_text_model` is the
+        // row for the main turn: `--model` / `CODESMITH_MODEL` / the project
+        // overlay all land there (`[providers.<p>].model` outranks it and
+        // belongs to the Models page). The legacy root `model` key is not
+        // cataloged — the running fold never reads it at user level (only the
+        // project overlay folds it); it stays visible in the file tree.
+        "default_text_model", KeyKind::String, PrimaryModel, false, false,
+        "Primary model", "主模型",
+        "Main-turn model id — plans and reviews; --model / CODESMITH_MODEL land here", "主循环模型 id——负责规划与审查；--model / CODESMITH_MODEL 折叠到此";
+        "subagents.awaiter_model", KeyKind::String, PrimaryModel, true, false,
+        "Planner model", "规划子代理模型",
+        "Model for plan sub-agents; a two-model preset keeps it on the primary", "plan 子代理所用的模型；双模型预设将其留在主模型";
+        "subagents.review_model", KeyKind::String, PrimaryModel, true, false,
+        "Reviewer model", "评审子代理模型",
+        "Model for review sub-agents; a two-model preset keeps it on the primary", "review 子代理所用的模型；双模型预设将其留在主模型";
+        "subagents.default_model", KeyKind::String, SecondaryModel, true, false,
+        "Secondary model", "副模型",
+        "Executing sub-agents (implementer / worker / verifier / explorer) without a role model — preset subagent_model", "未指定角色模型的执行类子代理（implementer / worker / verifier / explorer）所用模型——预设 subagent_model";
+        // -- session ---------------------------------------------------------
         "provider", KeyKind::String, Session, true, false,
         "Provider", "提供商",
         "Model provider the sessions run on", "会话使用的模型提供商";
-        "model", KeyKind::String, Session, false, false,
-        "Model", "模型",
-        "Main chat model id", "主对话模型 id";
-        "default_text_model", KeyKind::String, Session, false, false,
-        "Default text model", "默认文本模型",
-        "Fallback model id when none is selected", "未选择模型时的回退 id";
         "custom_provider", KeyKind::String, Session, false, false,
         "Custom provider", "自定义提供商",
         "Active custom provider id (overrides provider)", "生效的自定义提供商 id（优先于 provider）";
@@ -159,15 +178,6 @@ pub fn catalog() -> &'static [CatalogKey] {
         "max_subagents", KeyKind::Int, Session, true, false,
         "Max subagents", "子代理上限",
         "Maximum concurrent in-process subagents", "进程内子代理并发上限";
-        "subagents.default_model", KeyKind::String, Session, true, false,
-        "Sub-agent model", "子代理模型",
-        "Model for sub-agents without a role model (preset subagent_model)", "未指定角色模型的子代理所用的模型（预设 subagent_model）";
-        "subagents.review_model", KeyKind::String, Session, true, false,
-        "Reviewer model", "评审子代理模型",
-        "Model for review sub-agents; a two-model preset keeps it on the primary", "review 子代理所用的模型；双模型预设将其留在主模型";
-        "subagents.awaiter_model", KeyKind::String, Session, true, false,
-        "Planner model", "规划子代理模型",
-        "Model for plan sub-agents; a two-model preset keeps it on the primary", "plan 子代理所用的模型；双模型预设将其留在主模型";
         "auth_mode", KeyKind::String, Session, false, false,
         "Auth mode", "认证模式",
         "Credential auth mode", "凭据认证模式";
@@ -711,12 +721,7 @@ fn definition_baseline(definition: &PresetDefinitionToml, path: &str) -> Option<
 /// keys read at load time elsewhere (`ConfigToml` / headless flags; the
 /// app-server for the hook sink socket). Their snapshot value comes from the
 /// file itself.
-const NON_RUNTIME_KEYS: &[&str] = &[
-    "model",
-    "output_mode",
-    "log_level",
-    "hook_sinks.unix_socket_path",
-];
+const NON_RUNTIME_KEYS: &[&str] = &["output_mode", "log_level", "hook_sinks.unix_socket_path"];
 
 /// Effective value of a catalog path in the running (folded) config.
 /// `None` ⇒ key unset (`null` on the wire, `set: false`).
@@ -730,7 +735,6 @@ fn effective_value(config: &Config, path: &str) -> Option<Json> {
         "provider" => s(config.provider.as_deref()),
         "custom_provider" => s(config.custom_provider.as_deref()),
         "turn_executor" => s(config.turn_executor.as_deref()),
-        "model" => None, // NON_RUNTIME_KEYS: file-layer value
         "default_text_model" => s(config.default_text_model.as_deref()),
         "reasoning_effort" => s(config.reasoning_effort.as_deref()),
         "max_subagents" => config
@@ -1071,7 +1075,7 @@ fn snapshot_with(
         let file_value = doc_lookup_json(&doc, entry.path);
         let file_raw_present = file_value.is_some();
         let baseline = definition_baseline(&loaded.definition, entry.path);
-        // File-layer keys (model / output_mode / log_level) are not carried
+        // File-layer keys (output_mode / log_level) are not carried
         // by the folded Config — the file value *is* the effective one.
         let running = if NON_RUNTIME_KEYS.contains(&entry.path) {
             file_value.clone()
@@ -1455,7 +1459,14 @@ mod tests {
                     approval_policy: str_of("approval_policy"),
                     sandbox_mode: str_of("sandbox_mode"),
                     max_subagents: Some(if way { 7 } else { 5 }),
-                    model: str_of("model"),
+                    // The preset's primary overrides the main loop at launch
+                    // (main_root), not through `apply_to_config`; two
+                    // distinct ids exercise the plan/review fill.
+                    model: Some(if way {
+                        "x".to_string()
+                    } else {
+                        "y".to_string()
+                    }),
                     subagent_model: str_of("subagents.default_model"),
                     tools_progressive_disclosure: bool_of("tools.progressive_disclosure"),
                     features: Some(
