@@ -1718,21 +1718,40 @@ fn todos_projection(detail: &Value) -> Value {
             "todo" | "todo_write" | "checklist_write" => item
                 .pointer("/metadata/arguments")
                 .or_else(|| item.pointer("/metadata/input"))
-                .and_then(|args| args.get("todos")),
-            // Single-item mutations publish the resulting snapshot in their
-            // result metadata; folding it keeps the dock correct when the
-            // model uses the add/update aliases instead of a whole-list write.
+                .and_then(|args| args.get("todos"))
+                .cloned(),
+            // Single-item mutations publish the whole resulting list; folding
+            // it keeps the dock correct when the model uses the add/update
+            // aliases instead of a whole-list write.
             "todo_add" | "todo_update" | "checklist_add" | "checklist_update" => {
-                item.pointer("/metadata/task_updates/checklist/items")
+                checklist_update_items(item)
             }
             _ => continue,
         };
         let Some(todos) = todos else {
             continue;
         };
-        latest = normalize_todos(todos);
+        latest = normalize_todos(&todos);
     }
     latest.unwrap_or(Value::Null)
+}
+
+/// The whole list a settled `checklist_add`/`checklist_update` left behind.
+/// A live item carries it as result metadata; a replayed one does not —
+/// `GET /v1/threads/{id}` projects the saved session, which stores a tool
+/// result as text only — so the fallback is the snapshot JSON the tool prints
+/// after its one-line headline (`Updated todo #4 to completed`).
+/// Known limitation: that text is the tool's own shape, not a wire contract; a
+/// detail that no longer parses leaves the fold on the earlier whole-list
+/// write, exactly where it stood before this fallback existed.
+fn checklist_update_items(item: &Value) -> Option<Value> {
+    if let Some(items) = item.pointer("/metadata/task_updates/checklist/items") {
+        return Some(items.clone());
+    }
+    let output = item.get("detail").and_then(Value::as_str)?;
+    let (_, body) = output.split_once('\n')?;
+    let snapshot: Value = serde_json::from_str(body.trim()).ok()?;
+    snapshot.get("items").cloned()
 }
 
 /// Push a live `todos` frame the moment the model writes its list — the
@@ -2264,6 +2283,58 @@ mod tests {
             json!([
                 { "content": "a", "status": "completed" },
                 { "content": "b", "status": "in_progress" }
+            ])
+        );
+    }
+
+    /// Found in the desktop: a session whose last whole-list write left one
+    /// item in progress and one pending, then closed both with
+    /// `checklist_update`, kept showing "1 in progress · 1 pending" after
+    /// the turn settled. `GET /v1/threads/{id}` projects the saved session,
+    /// and the session stores a tool result as text only — the replayed item
+    /// has `arguments` and `detail`, never the live `task_updates`, so the
+    /// fold never saw the two completions.
+    #[test]
+    fn todos_fold_reads_single_item_updates_from_a_replayed_session() {
+        let snapshot = |four: &str, five: &str| {
+            format!(
+                "Updated todo #4 to completed\n{{\n  \"items\": [\n    {{\n      \"id\": 1,\n      \"content\": \"a\",\n      \"status\": \"completed\"\n    }},\n    {{\n      \"id\": 4,\n      \"content\": \"d\",\n      \"status\": \"{four}\"\n    }},\n    {{\n      \"id\": 5,\n      \"content\": \"e\",\n      \"status\": \"{five}\"\n    }}\n  ],\n  \"completion_pct\": 0,\n  \"in_progress_id\": null\n}}"
+            )
+        };
+        let detail = json!({
+            "items": [
+                // The runtime files a whole-list write as a file_change item.
+                { "kind": "file_change", "status": "completed",
+                  "summary": "checklist_write: Todo list updated (5 items, 60% complete) {",
+                  "detail": "Todo list updated (5 items, 60% complete)\n{}",
+                  "metadata": { "arguments": { "todos": [
+                      { "content": "a", "status": "completed" },
+                      { "content": "b", "status": "completed" },
+                      { "content": "c", "status": "completed" },
+                      { "content": "d", "status": "in_progress" },
+                      { "content": "e", "status": "pending" }
+                  ] } } },
+                // A failed update (unknown id) settles as failed and is skipped.
+                { "kind": "tool_call", "status": "failed",
+                  "summary": "checklist_update: Todo id 9 not found",
+                  "detail": "Todo id 9 not found",
+                  "metadata": { "arguments": { "id": 9, "status": "completed" } } },
+                { "kind": "tool_call", "status": "completed",
+                  "summary": "checklist_update: Updated todo #4 to completed {",
+                  "detail": snapshot("completed", "pending"),
+                  "metadata": { "arguments": { "id": 4, "status": "completed" } } },
+                { "kind": "tool_call", "status": "completed",
+                  "summary": "checklist_update: Updated todo #5 to completed {",
+                  "detail": snapshot("completed", "completed"),
+                  "metadata": { "arguments": { "id": 5, "status": "completed" } } },
+            ],
+        });
+        assert_eq!(
+            todos_projection(&detail),
+            json!([
+                { "content": "a", "status": "completed" },
+                { "content": "d", "status": "completed" },
+                { "content": "e", "status": "completed" }
             ])
         );
     }
