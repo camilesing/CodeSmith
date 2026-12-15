@@ -2876,7 +2876,7 @@
    "dir": "packages/client/ui-model-selection",
    "entry": "client.js",
    "files": {
-    "lib/client.js": "6751d70ece5a8795b4fdbbb91ff3d5e6ed0764470d884122c35e67dd4179494c",
+    "lib/client.js": "9f7d3b05ca4a096b13d27cc6f89ca5c4a5e4976f0aa3daf407882831fed7ba89",
     "lib/index.js": "4b6cb1b029b037117e82293a20111428c220fcaaea7c3b39ebcbde376d122318",
     "lib/types/client/ModelSelect.d.ts": "27200989a5fc05ca3e5e355b0abc900995db580edb5ceeff7d0e0c4cbeb5bc1e",
     "lib/types/client/ModelSelect.js": "55dc0609d4c9da41cbe92c798180207d96559ce521a4f0dc8198a764e37d9ba7",
@@ -2906,7 +2906,7 @@
     "locale/zh.json": "9e439d00d7c4936d7c618a2b9fc020e8132e36d5b3f8a7051a26b9e69451f01e",
     "package.json": "b97737e009438ccf023b766cc911defaf87c8080d62b795bb6024357c0bd2808",
     "src/client/ModelSelect.module.css": "8ede8058d7cb49740c0dc0522080d4ada588b4a29442f7c2212b94d6f2512170",
-    "src/client/ModelSelect.tsx": "1ad2f3874493b5d001c6a133224248246d395f7750f513e70266bfc4addafe86",
+    "src/client/ModelSelect.tsx": "a9465655adee0af46e2f51280e37dea3ae46baaf12e2a324150f699cf80b28de",
     "src/client/catalog.ts": "6b39483d065ac6c685d9abcb314667913db51170816d2c4ab3a99e78c63dcb0d",
     "src/client/directory.ts": "80dcece007f63af5c436295752fb695ee9586f93354a4a15549cfc213ede2cc3",
     "src/client/index.ts": "85f96c99402a47a0eeb9fee5c02d59ae9b41f7b80de122dd80397a24e816ba27",
@@ -2917,7 +2917,10 @@
     "src/css-modules.d.ts": "e28410d74a0d763364c04fa690c2ca2202ad3019c74f8f5205e8dc6cba69c02f",
     "src/index.ts": "0d807458fa27b632e400f7c81869f1ad1502adfed737925c2d44fe5cd16c06b3"
    },
-   "patched_files": [],
+   "patched_files": [
+    "lib/client.js",
+    "src/client/ModelSelect.tsx"
+   ],
    "plugin": true,
    "pruned_deps": [
     "devDependencies:@deepseek-ai/dsh-agent",

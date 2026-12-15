@@ -164,6 +164,12 @@ export function ModelSelect(
     lastActionRef.current = 'load'
     load()
   }
+  // The trigger names the session's model from the shared catalog, so
+  // the seat loads it on mount: a fresh session reads its resolved
+  // model instead of the 请选择模型 fallback until the menu is first
+  // opened. Failures surface on the store; the menu's retry strip
+  // owns them.
+  useEffect(() => { load() }, [load])
 
   useEffect(() => {
     if (!open) return

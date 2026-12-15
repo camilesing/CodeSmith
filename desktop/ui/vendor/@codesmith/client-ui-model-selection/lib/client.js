@@ -1236,6 +1236,9 @@ window.__ModuleLoader__.load({
 				load();
 			};
 			(0, react.useEffect)(() => {
+				load();
+			}, [load]);
+			(0, react.useEffect)(() => {
 				if (!open) return;
 				const closeOutside = (event) => {
 					if (rootRef.current?.contains(event.target) === true) return;

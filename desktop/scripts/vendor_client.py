@@ -427,6 +427,56 @@ VENDOR_PATCHES.extend(
     for steer, copy in _MODEL_REQUIRED_COPY
 )
 
+# The composer model seat loads the shared catalog on mount. The projection
+# already resolves a configured thread to its model, but the trigger's label
+# reads the catalog's choices — without a load, every fresh session showed
+# the 请选择模型 fallback until the menu was first opened.
+VENDOR_PATCHES.extend(
+    [
+        {
+            "package": "@deepseek-ai/dsh-client-ui-model-selection",
+            "files": ["src/client/ModelSelect.tsx"],
+            "find": (
+                "  const reload = (): void => {\n"
+                "    lastActionRef.current = 'load'\n"
+                "    load()\n"
+                "  }\n"
+            ),
+            "replace": (
+                "  const reload = (): void => {\n"
+                "    lastActionRef.current = 'load'\n"
+                "    load()\n"
+                "  }\n"
+                "  // The trigger names the session's model from the shared catalog, so\n"
+                "  // the seat loads it on mount: a fresh session reads its resolved\n"
+                "  // model instead of the 请选择模型 fallback until the menu is first\n"
+                "  // opened. Failures surface on the store; the menu's retry strip\n"
+                "  // owns them.\n"
+                "  useEffect(() => { load() }, [load])\n"
+            ),
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-model-selection",
+            "files": ["lib/client.js"],
+            "find": (
+                "\t\t\tconst reload = () => {\n"
+                "\t\t\t\tlastActionRef.current = \"load\";\n"
+                "\t\t\t\tload();\n"
+                "\t\t\t};\n"
+            ),
+            "replace": (
+                "\t\t\tconst reload = () => {\n"
+                "\t\t\t\tlastActionRef.current = \"load\";\n"
+                "\t\t\t\tload();\n"
+                "\t\t\t};\n"
+                "\t\t\t(0, react.useEffect)(() => {\n"
+                "\t\t\t\tload();\n"
+                "\t\t\t}, [load]);\n"
+            ),
+        },
+    ]
+)
+
 # The upstream feedback dialog tells the human the submission includes the
 # session log. CodeSmith stores feedback in a local sidecar and uploads
 # nothing, so every locale's hint says so instead.
