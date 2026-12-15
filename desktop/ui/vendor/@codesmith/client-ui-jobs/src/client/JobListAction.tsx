@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import type { JobsSnapshot, JobView, ObservedJob } from '@codesmith/api-job-controller/client'
 import type { SessionId } from '@codesmith/session/types'
 import {
-  IconChevronDownOutlineRegular, IconLayersOutlineRegular, IconStopFillRegular, MenuSurface, StateDot, TerminalBlock, Tooltip,
+  IconChevronDownOutlineRegular, IconLayersOutlineRegular, IconStopFillRegular, MarkdownText, MenuSurface, StateDot, Tooltip,
   useAnchoredPosition, useDismissOnOutsidePointer,
   type StateDotState, type TerminalBlockLabels,
 } from '@codesmith/client-ui-primitives'
@@ -202,6 +202,12 @@ function JobItem({ job, view, expanded, now, onToggle, kill, t }: {
   const detail = jobDetail(job)
   const observable = isObservable(job)
   const labels = useMemo(() => terminalLabels(t), [t])
+  // The output renders as Markdown; reuse the terminal copy pair and keep the
+  // footnote heading empty (this namespace has no footnotes string).
+  const markdownLabels = useMemo(
+    () => ({ code: { copyLabel: t('terminal.copy'), copiedLabel: t('terminal.copied') }, footnotes: '' }),
+    [t],
+  )
   const elapsed = live ? now - job.startedAt : (job.finishedAt ?? job.startedAt) - job.startedAt
   const duration = formatDuration(elapsed, t)
   const durationCell = (
@@ -303,18 +309,16 @@ function JobItem({ job, view, expanded, now, onToggle, kill, t }: {
             {view.error !== undefined
               ? <div className={`${css.notice} ${css.noticeError}`}>{t('output.error', { error: view.error })}</div>
               : null}
-            <TerminalBlock
-              command={job.label}
-              output={view.text}
-              running={live}
-              copyText={job.label}
-              // The row above the panel already carries the state dot.
-              runStateDot={false}
-              // The panel scrolls its output (a stylesheet height cap) instead
-              // of collapsing the middle.
-              maxLines={Number.POSITIVE_INFINITY}
-              labels={labels}
-            />
+            {/* The task's answer text is Markdown: it renders as a document in
+                the same 288px scroll region the terminal output used; timeline
+                log lines stay inline as plain text paragraphs. */}
+            {view.text === ''
+              ? <div className={css.notice}>{t('terminal.noOutput')}</div>
+              : (
+                <div style={{ maxHeight: 288, overflowY: 'auto' }}>
+                  <MarkdownText text={view.text} streaming={live} labels={markdownLabels} variant="compact" />
+                </div>
+              )}
           </div>
         )
         : null}

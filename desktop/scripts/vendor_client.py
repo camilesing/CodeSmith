@@ -345,6 +345,97 @@ VENDOR_PATCHES.extend(
     for find, replace in _FEEDBACK_HINTS
 )
 
+# Background-task panel: a CodeSmith task's answer text is Markdown, so the
+# expanded job panel renders it as a document (MarkdownText) instead of
+# terminal lines. Timeline log lines stay inline as plain paragraphs and an
+# empty output keeps the no-output note. Entries are per file because the find
+# strings differ between the TS source and the built bundle; brand-bearing
+# tokens are written in the upstream vocabulary so the rewriter lands on the
+# committed vendored text.
+VENDOR_PATCHES.extend(
+    [
+        {
+            "package": "@deepseek-ai/dsh-client-ui-jobs",
+            "files": ["src/client/JobListAction.tsx"],
+            "find": "  IconChevronDownOutlineRegular, IconLayersOutlineRegular, IconStopFillRegular, MenuSurface, StateDot, TerminalBlock, Tooltip,",
+            "replace": "  IconChevronDownOutlineRegular, IconLayersOutlineRegular, IconStopFillRegular, MarkdownText, MenuSurface, StateDot, Tooltip,",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-jobs",
+            "files": ["src/client/JobListAction.tsx"],
+            "find": "  const labels = useMemo(() => terminalLabels(t), [t])",
+            "replace": "  const labels = useMemo(() => terminalLabels(t), [t])\n"
+            "  // The output renders as Markdown; reuse the terminal copy pair and keep the\n"
+            "  // footnote heading empty (this namespace has no footnotes string).\n"
+            "  const markdownLabels = useMemo(\n"
+            "    () => ({ code: { copyLabel: t('terminal.copy'), copiedLabel: t('terminal.copied') }, footnotes: '' }),\n"
+            "    [t],\n"
+            "  )",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-jobs",
+            "files": ["src/client/JobListAction.tsx"],
+            "find": "            <TerminalBlock\n"
+            "              command={job.label}\n"
+            "              output={view.text}\n"
+            "              running={live}\n"
+            "              copyText={job.label}\n"
+            "              // The row above the panel already carries the state dot.\n"
+            "              runStateDot={false}\n"
+            "              // The panel scrolls its output (a stylesheet height cap) instead\n"
+            "              // of collapsing the middle.\n"
+            "              maxLines={Number.POSITIVE_INFINITY}\n"
+            "              labels={labels}\n"
+            "            />",
+            "replace": "            {/* The task's answer text is Markdown: it renders as a document in\n"
+            "                the same 288px scroll region the terminal output used; timeline\n"
+            "                log lines stay inline as plain text paragraphs. */}\n"
+            "            {view.text === ''\n"
+            "              ? <div className={css.notice}>{t('terminal.noOutput')}</div>\n"
+            "              : (\n"
+            "                <div style={{ maxHeight: 288, overflowY: 'auto' }}>\n"
+            "                  <MarkdownText text={view.text} streaming={live} labels={markdownLabels} variant=\"compact\" />\n"
+            "                </div>\n"
+            "              )}",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-jobs",
+            "files": ["lib/client.js"],
+            "find": "\t\t\tconst labels = (0, react.useMemo)(() => terminalLabels(t), [t]);",
+            "replace": "\t\t\tconst labels = (0, react.useMemo)(() => terminalLabels(t), [t]);\n"
+            "\t\t\tconst markdownLabels = (0, react.useMemo)(() => ({\n"
+            "\t\t\t\tcode: { copyLabel: t(\"terminal.copy\"), copiedLabel: t(\"terminal.copied\") },\n"
+            "\t\t\t\tfootnotes: \"\"\n"
+            "\t\t\t}), [t]);",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-jobs",
+            "files": ["lib/client.js"],
+            "find": "\t\t\t\t\t\t(0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.TerminalBlock, {\n"
+            "\t\t\t\t\t\t\tcommand: job.label,\n"
+            "\t\t\t\t\t\t\toutput: view.text,\n"
+            "\t\t\t\t\t\t\trunning: live,\n"
+            "\t\t\t\t\t\t\tcopyText: job.label,\n"
+            "\t\t\t\t\t\t\trunStateDot: false,\n"
+            "\t\t\t\t\t\t\tmaxLines: Number.POSITIVE_INFINITY,\n"
+            "\t\t\t\t\t\t\tlabels\n"
+            "\t\t\t\t\t\t})",
+            "replace": "\t\t\t\t\t\tview.text === \"\" ? (0, react_jsx_runtime.jsx)(\"div\", {\n"
+            "\t\t\t\t\t\t\tclassName: JobListAction_module_css_default.notice,\n"
+            "\t\t\t\t\t\t\tchildren: t(\"terminal.noOutput\")\n"
+            "\t\t\t\t\t\t}) : (0, react_jsx_runtime.jsx)(\"div\", {\n"
+            "\t\t\t\t\t\t\tstyle: { maxHeight: 288, overflowY: \"auto\" },\n"
+            "\t\t\t\t\t\t\tchildren: (0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.MarkdownText, {\n"
+            "\t\t\t\t\t\t\t\ttext: view.text,\n"
+            "\t\t\t\t\t\t\t\tstreaming: live,\n"
+            "\t\t\t\t\t\t\t\tlabels: markdownLabels,\n"
+            "\t\t\t\t\t\t\t\tvariant: \"compact\"\n"
+            "\t\t\t\t\t\t\t})\n"
+            "\t\t\t\t\t\t})",
+        },
+    ]
+)
+
 
 def build_rewrites(checkout: Path) -> list[tuple[str, str]]:
     """The ordered (regex, replacement) table — most specific forms first."""

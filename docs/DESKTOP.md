@@ -71,8 +71,8 @@ local upstream checkout (located via `--upstream` or the
 `CODESMITH_DESKTOP_UPSTREAM` environment variable) and then applies,
 in order:
 
-1. **VENDOR_PATCHES** — exact-string product-copy patches (fail loud if the
-   upstream string disappeared).
+1. **VENDOR_PATCHES** — exact-string product patches: product copy and small
+   behavior deltas (fail loud if the upstream string disappeared).
 2. **REWRITES** — a mechanical, order-dependent table applied to every
    vendored text file: the upstream package scope → `@codesmith/*`, bundler
    identifiers, upstream globals → `__CODESMITH_*`, upstream env names →
@@ -253,7 +253,13 @@ Known limitations of the current implementation:
   running, completed, failed, canceled → killed. A task with no linked
   thread belongs to no session, so no roster lists it. `progress` is the
   latest `tool_progress` timeline entry (a shell checkpoint);
-  `outputLimitBytes` has no runtime source and stays absent.
+  `outputLimitBytes` has no runtime source and stays absent. The expanded
+  panel renders the output as Markdown (the chat renderer's `MarkdownText`,
+  applied through a `VENDOR_PATCHES` entry on `client-ui-jobs`): answer text
+  becomes a document inside the same 288px scroll region, timeline log lines
+  stay inline as plain paragraphs, and an empty output keeps the no-output
+  note. A `VENDOR_PATCHES` behavior patch records the same change for the
+  next vendor refresh.
 - The changes-review tab and changed-files card (`client-ui-deliverables`)
   are served from the thread's durable tool items: `write_file` and
   `edit_file` return a unified diff as the call's result, and `apply_patch`

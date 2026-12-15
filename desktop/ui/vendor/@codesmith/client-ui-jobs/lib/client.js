@@ -186,6 +186,10 @@ window.__ModuleLoader__.load({
 			const detail = jobDetail(job);
 			const observable = isObservable(job);
 			const labels = (0, react.useMemo)(() => terminalLabels(t), [t]);
+			const markdownLabels = (0, react.useMemo)(() => ({
+				code: { copyLabel: t("terminal.copy"), copiedLabel: t("terminal.copied") },
+				footnotes: ""
+			}), [t]);
 			const duration = formatDuration(live ? now - job.startedAt : (job.finishedAt ?? job.startedAt) - job.startedAt, t);
 			const durationCell = (0, react_jsx_runtime.jsx)("span", {
 				className: JobListAction_module_css_default.duration,
@@ -296,14 +300,17 @@ window.__ModuleLoader__.load({
 							className: `${JobListAction_module_css_default.notice} ${JobListAction_module_css_default.noticeError}`,
 							children: t("output.error", { error: view.error })
 						}) : null,
-						(0, react_jsx_runtime.jsx)(_codesmith_client_ui_primitives.TerminalBlock, {
-							command: job.label,
-							output: view.text,
-							running: live,
-							copyText: job.label,
-							runStateDot: false,
-							maxLines: Number.POSITIVE_INFINITY,
-							labels
+						view.text === "" ? (0, react_jsx_runtime.jsx)("div", {
+							className: JobListAction_module_css_default.notice,
+							children: t("terminal.noOutput")
+						}) : (0, react_jsx_runtime.jsx)("div", {
+							style: { maxHeight: 288, overflowY: "auto" },
+							children: (0, react_jsx_runtime.jsx)(_codesmith_client_ui_primitives.MarkdownText, {
+								text: view.text,
+								streaming: live,
+								labels: markdownLabels,
+								variant: "compact"
+							})
 						})
 					]
 				}) : null]

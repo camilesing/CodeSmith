@@ -61,8 +61,8 @@ CLI 与 serve 进程同时恢复同一对话时以最后写入者为准。
 `CODESMITH_DESKTOP_UPSTREAM` 环境变量定位）拷贝已构建的客户端闭包，
 依次应用：
 
-1. **VENDOR_PATCHES**——精确字符串的产品文案补丁（上游字符串消失即
-   fail-loud）。
+1. **VENDOR_PATCHES**——精确字符串的产品补丁：产品文案与小幅行为差异
+  （上游字符串消失即 fail-loud）。
 2. **REWRITES**——作用于每个 vendored 文本文件的机械改写表（顺序敏感）：
    上游包作用域 → `@codesmith/*`、bundler 标识符、上游全局 →
    `__CODESMITH_*`、上游环境变量名 → `CODESMITH_*`、产品文案，以及小写
@@ -212,7 +212,11 @@ fail-loud 并附构建指引；`[desktop] enabled = false` 显式退出。被拉
   queued/running → running、completed、failed、canceled → killed。无关联
   线程的任务不属于任何会话，名册不列出。`progress` 取最近的
   `tool_progress` timeline 条目（shell 检查点）；`outputLimitBytes`
-  没有运行时可报来源，保持缺席。
+  没有运行时可报来源，保持缺席。展开面板把输出按 Markdown 渲染
+  （聊天渲染器 `MarkdownText`，经 `client-ui-jobs` 上的 `VENDOR_PATCHES`
+  条目落地）：回答文本成为文档（同一 288px 滚动区域），timeline 的
+  log 行保持纯文本段落，空输出仍显示无输出提示。同一改动以行为补丁
+  条目记录，供下次 vendor 刷新复现。
 - 改动审查标签页与轮尾改动文件卡（`client-ui-deliverables`）由线程的持久
   化工具条目供数：`write_file`、`edit_file` 把 unified diff 作为调用结果
   返回，`apply_patch` 返回 JSON 摘要、请求的 hunks 留在调用自身的 `patch`

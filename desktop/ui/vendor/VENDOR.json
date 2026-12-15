@@ -2662,7 +2662,7 @@
    "dir": "packages/client/ui-jobs",
    "entry": "client.js",
    "files": {
-    "lib/client.js": "cdf29c52ea684c91068ce3be1cef25d2e6ff18b600bf14c124781d9bc0084690",
+    "lib/client.js": "9726ff0ad5b87ef44c2c2bd50521d042ab67d5e523788779860e50caa40bfb9b",
     "lib/index.js": "c8f2f548f66be247fab0ae2ab67626d23ec44c7f11bb8498025d6c09614241c9",
     "lib/types/client/JobListAction.d.ts": "02e6eaf6ec23decf18109082223d5fb9dc5145c1871ee3b319a95026edfb629e",
     "lib/types/client/JobListAction.js": "4ca501a29c55539cd5ebb9922f097c73d18368eecd3d6b431d2e93702e50d39a",
@@ -2682,20 +2682,24 @@
     "locale/zh.json": "e6888436282432d71e7922fb2ac60b57029c4166422f8e7aa420bce8866d77ef",
     "package.json": "e2fdda7c64cf8aa6f1f456147bf8e59b7dde94ff6ee4caa281c774b3783b53bc",
     "src/client/JobListAction.module.css": "e3b8be01cd70126e775913c9dee087bc16cc9c47a8e4a473ae2c240ac8958a15",
-    "src/client/JobListAction.tsx": "8e13cb5f304ce0bd11f0794e5a2ed0072164e49538ace67bdcd1f9b3224852fc",
+    "src/client/JobListAction.tsx": "5bd3d2f68e988ae2e63f39ff681dbd1e0837d4ab6befac51d3cc6d3c4004102e",
     "src/client/index.ts": "b294bfd627d2b03ff6383556b1846357fed6e08ceb79a3276b50750402241f7d",
     "src/client/locales.ts": "9e04ddcf708ce56c5ca716e380bee3ecd76f8ab7264a3d46b143495b01c04992",
     "src/css-modules.d.ts": "d4395f8ef04ea16601b9b84979df7de5af4ccfeb7b094c510f1442f3d8d5785a",
     "src/index.ts": "4fc1122d46a70c86afe690c9ef08d47d1f0ef8b9d0ec67f4ea28d5900d5a7bcf"
    },
-   "patched_files": [],
+   "patched_files": [
+    "lib/client.js",
+    "lib/client.js",
+    "src/client/JobListAction.tsx"
+   ],
    "plugin": true,
    "pruned_deps": [
     "devDependencies:@deepseek-ai/dsh-client-test-runtime",
     "devDependencies:@deepseek-ai/dsh-jobs",
     "devDependencies:@deepseek-ai/dsh-session"
    ],
-   "rewritten": 65,
+   "rewritten": 66,
    "upstream": "@deepseek-ai/dsh-client-ui-jobs"
   },
   "@codesmith/client-ui-layout": {
