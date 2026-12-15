@@ -3077,7 +3077,7 @@
    "dir": "packages/client/ui-plan",
    "entry": "client.js",
    "files": {
-    "lib/client.js": "32f802e9f1bfd6682a6724658dcd64ad6cdc203034224fa94a50d9b4a0a74859",
+    "lib/client.js": "cdcd6001273c6a2644c4bfed2b6797f0a8b1e11627464337114a86258d39c0ae",
     "lib/index.js": "d229b9708275e5928c1018f0a42429c8a06412e8169a7d1e71606ea27735fd1a",
     "lib/types/client/PlanCard.d.ts": "f68c5efb219d2b98c86129542262550070f10a39582d41cc4b3bd11362b3572c",
     "lib/types/client/PlanCard.js": "67a2b2c0b2e521eb04c9500c0cf390695b97ad074b96e4e20d0b87222e44fa53",
@@ -3118,7 +3118,7 @@
     "src/client/PlanPreview.module.css": "6ce106328454e28d1a924f3863d5f53f0622cd7fd92b005df34fe66aeadb54b2",
     "src/client/PlanPreview.tsx": "cb03f89becef304d62a5d5a9fa872ce581181ac18592312a7fe2c0ee551ef266",
     "src/client/failure-line.ts": "759ad83f6a2103b68c636660fee36b7a7b2f2af877c43037ecf30147bbc6b793",
-    "src/client/index.ts": "ce9080d0daa28acaf8212982a70d82ef5bdfb591a39436f45b678727c066e4df",
+    "src/client/index.ts": "70eece438461c5b9dcb595653bc89c9c5ff93414161aab624de0e0fa8fffa172",
     "src/client/locales.ts": "a10cf85bceb28d20caea2fdc6f39b0d509f2f2cfb76228e42111f8ceded19040",
     "src/client/plan-definition.ts": "eb8a607e5552daebe50923a5637bee10afccf48070f02f332de6ac965788f608",
     "src/client/plan-resource.ts": "c9a971f2846325cb20e9ade33882a9f8dfad45d4b4e262b0ed6f48685154226d",
@@ -3128,7 +3128,10 @@
     "src/css-modules.d.ts": "d4395f8ef04ea16601b9b84979df7de5af4ccfeb7b094c510f1442f3d8d5785a",
     "src/index.ts": "5ec550f38a9c62cff602755916cb6c880ab4b3ee162f8676cb1f49931673488e"
    },
-   "patched_files": [],
+   "patched_files": [
+    "lib/client.js",
+    "src/client/index.ts"
+   ],
    "plugin": true,
    "pruned_deps": [
     "devDependencies:@deepseek-ai/dsh-client-test-runtime",

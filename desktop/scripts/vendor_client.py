@@ -247,6 +247,55 @@ VENDOR_PATCHES: list[dict[str, str]] = [
             "/open-in-app/icon`"
         ),
     },
+    # CodeSmith: the composer's plan chip duplicates the permission selector.
+    # The read-only preset IS plan mode on the host (thread mode `plan`), so
+    # the selector already shows that state and switching it is the exit; the
+    # chip rendered only inside that same state and added a second control
+    # for it. Drop its seat registration; the chat cards and the sidebar
+    # preview are untouched.
+    {
+        "package": "@deepseek-ai/dsh-client-ui-plan",
+        "files": ["src/client/index.ts"],
+        "find": "import { PlanChip } from './PlanModeControl.tsx'\n",
+        "replace": "",
+    },
+    {
+        "package": "@deepseek-ai/dsh-client-ui-plan",
+        "files": ["src/client/index.ts"],
+        "find": (
+            "\n  ctx.slots.inject('conversation.input.plan', () => ctx.slots.register({\n"
+            "    name: 'conversation.input.plan',\n"
+            "    locale: NS,\n"
+            "    inject: (sessionId: SessionId): PlanChipInjected => ({\n"
+            "      // Failure strings stay English (error-surface policy: not localized).\n"
+            "      exitPlanMode: async () => {\n"
+            "        const result = await ctx.remote.commands.execute(sessionId, '/plan off', [])\n"
+            "        if (!result.ok) return `${result.error.message} (${result.error.code})`\n"
+            "        if (result.value === undefined) return 'unknown command: /plan off'\n"
+            "        return null\n"
+            "      },\n"
+            "    }),\n"
+            "  }, PlanChip))"
+        ),
+        "replace": "",
+    },
+    {
+        "package": "@deepseek-ai/dsh-client-ui-plan",
+        "files": ["lib/client.js"],
+        "find": (
+            "\n\t\t\tctx.slots.inject(\"conversation.input.plan\", () => ctx.slots.register({\n"
+            "\t\t\t\tname: \"conversation.input.plan\",\n"
+            "\t\t\t\tlocale: NS,\n"
+            "\t\t\t\tinject: (sessionId) => ({ exitPlanMode: async () => {\n"
+            "\t\t\t\t\tconst result = await ctx.remote.commands.execute(sessionId, \"/plan off\", []);\n"
+            "\t\t\t\t\tif (!result.ok) return `${result.error.message} (${result.error.code})`;\n"
+            "\t\t\t\t\tif (result.value === void 0) return \"unknown command: /plan off\";\n"
+            "\t\t\t\t\treturn null;\n"
+            "\t\t\t\t} })\n"
+            "\t\t\t}, PlanChip));"
+        ),
+        "replace": "",
+    },
 ]
 
 # The upstream feedback dialog tells the human the submission includes the

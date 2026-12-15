@@ -817,16 +817,6 @@ window.__ModuleLoader__.load({
 				name: "sidebar.right.pane.tab.title",
 				key: previewId
 			}, PlanTitle));
-			ctx.slots.inject("conversation.input.plan", () => ctx.slots.register({
-				name: "conversation.input.plan",
-				locale: NS,
-				inject: (sessionId) => ({ exitPlanMode: async () => {
-					const result = await ctx.remote.commands.execute(sessionId, "/plan off", []);
-					if (!result.ok) return `${result.error.message} (${result.error.code})`;
-					if (result.value === void 0) return "unknown command: /plan off";
-					return null;
-				} })
-			}, PlanChip));
 		}
 		//#endregion
 		exports.apply = apply;

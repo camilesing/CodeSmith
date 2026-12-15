@@ -24,7 +24,6 @@ import { planResourceProvider } from './plan-resource.ts'
 import { planAddress, parsePlanAddress } from './plan.ts'
 import { isReviewPreviewAddress, reviewPreviewAddress } from './review-preview.ts'
 import { createPlanReviewStore } from './review-store.ts'
-import { PlanChip } from './PlanModeControl.tsx'
 import { en, ja, es, fr, de, ru, pt, zh, type PlanKey } from './locales.ts'
 
 export type { PlanKey } from './locales.ts'
@@ -113,17 +112,4 @@ export function apply(ctx: ClientContext): void {
     name: 'sidebar.right.pane.tab.title', key: previewId,
   }, PlanTitle))
 
-  ctx.slots.inject('conversation.input.plan', () => ctx.slots.register({
-    name: 'conversation.input.plan',
-    locale: NS,
-    inject: (sessionId: SessionId): PlanChipInjected => ({
-      // Failure strings stay English (error-surface policy: not localized).
-      exitPlanMode: async () => {
-        const result = await ctx.remote.commands.execute(sessionId, '/plan off', [])
-        if (!result.ok) return `${result.error.message} (${result.error.code})`
-        if (result.value === undefined) return 'unknown command: /plan off'
-        return null
-      },
-    }),
-  }, PlanChip))
 }
