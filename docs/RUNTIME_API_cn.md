@@ -452,6 +452,11 @@ flush 也有同样的窗口。
   在非交互式运行时路径中被自动批准，shell 安全检查
   以自动批准模式运行，并且派生的子代理继承该设置。
 - 省略时，`auto_approve` 默认为 `false`。
+- 工具调用命中工作区之外的路径时不会一到即拒：运行时发出
+  `approval.required`（携带请求的 `path`），并挂起 turn 直到客户端通过
+  `POST /v1/approvals/{id}` 作答。开启 `auto_approve` 或 `trust_mode` 时
+  直接放行该路径；否则等待决定。`remember: true` 会把该路径写入工作区
+  信任列表（`/trust add` 的存储）；不带它的允许仅在当前进程内放行。
 
 ### SSE 事件流
 

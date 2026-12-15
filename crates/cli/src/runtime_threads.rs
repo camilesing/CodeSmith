@@ -1674,6 +1674,100 @@ impl RuntimeThreadManager {
         }
     }
 
+    /// Persist an external path the user answered `remember` to a
+    /// `PathAccessRequired` prompt: the workspace trust list `/trust add`
+    /// writes. Off the runtime thread — the write takes the settings file
+    /// lock and rewrites `workspace-trust.json`. A failure is logged; the
+    /// in-process grant from the answer still covers this turn.
+    async fn remember_external_path(&self, thread_id: &str, path: &Path) {
+        let store = Arc::clone(&self.store);
+        let thread_id = thread_id.to_string();
+        let grant = path.to_path_buf();
+        let path_text = path.display().to_string();
+        let stored = tokio::task::spawn_blocking(move || {
+            let workspace = store.load_thread(&thread_id)?.workspace;
+            crate::workspace_trust::add(&workspace, &grant)
+        })
+        .await;
+        match stored {
+            Ok(Ok(stored)) => {
+                tracing::info!(
+                    target: "codesmith_runtime_threads",
+                    "trusted external path for this workspace: {}",
+                    stored.display()
+                );
+            }
+            Ok(Err(err)) => {
+                tracing::warn!(
+                    target: "codesmith_runtime_threads",
+                    "failed to persist external path trust for {path_text}: {err:#}"
+                );
+            }
+            Err(err) => {
+                tracing::warn!(
+                    target: "codesmith_runtime_threads",
+                    "failed to persist external path trust for {path_text}: {err}"
+                );
+            }
+        }
+    }
+
+    /// Park an approval request on the external decision channel until a
+    /// client answers `POST /v1/approvals/{id}`, the wait is interrupted, or
+    /// the decision times out. Emits `approval.decided` / `approval.timeout`;
+    /// returns `None` when the wait ended without a client decision (channel
+    /// dropped or timeout) — the caller denies the call.
+    async fn await_external_approval(
+        &self,
+        thread_id: &str,
+        turn_id: &str,
+        id: &str,
+    ) -> Option<ExternalApprovalDecision> {
+        let rx = self.register_pending_approval(id, turn_id);
+        match tokio::time::timeout(APPROVAL_DECISION_TIMEOUT, rx).await {
+            Ok(Ok(decision)) => {
+                let (label, remember) = match &decision {
+                    ExternalApprovalDecision::Allow { remember } => ("allow", *remember),
+                    ExternalApprovalDecision::Deny { remember } => ("deny", *remember),
+                };
+                self.emit_event(
+                    thread_id,
+                    Some(turn_id),
+                    None,
+                    "approval.decided",
+                    json!({
+                        "approval_id": id,
+                        "decision": label,
+                        "remember": remember,
+                    }),
+                )
+                .await
+                .ok();
+                Some(decision)
+            }
+            Ok(Err(_recv_err)) => {
+                self.cancel_pending_approval(id);
+                None
+            }
+            Err(_timeout) => {
+                self.cancel_pending_approval(id);
+                self.emit_event(
+                    thread_id,
+                    Some(turn_id),
+                    None,
+                    "approval.timeout",
+                    json!({
+                        "approval_id": id,
+                        "timeout_secs": APPROVAL_DECISION_TIMEOUT.as_secs(),
+                    }),
+                )
+                .await
+                .ok();
+                None
+            }
+        }
+    }
+
     #[must_use]
     pub fn subscribe_events(&self) -> broadcast::Receiver<RuntimeEventRecord> {
         self.event_tx.subscribe()
@@ -4550,6 +4644,7 @@ impl RuntimeThreadManager {
                 // waiting — the same answer `monitor_turn` gives when the
                 // claim vanished under it.
                 (EngineEvent::ApprovalRequired { id, .. }, None)
+                | (EngineEvent::PathAccessRequired { id, .. }, None)
                 | (EngineEvent::ElevationRequired { tool_id: id, .. }, None) => {
                     let _ = engine.deny_tool_call(id).await;
                 }
@@ -5217,35 +5312,79 @@ impl RuntimeThreadManager {
                     tool_name,
                     path,
                 } => {
-                    // The HTTP host has no prompt loop and no persisted grant
-                    // endpoint, so the decided-on-arrival rule applies: an
-                    // auto-approved or trusted turn gets the path, anything
-                    // else refuses it (the call then fails its own path check,
-                    // as before this event existed).
+                    // Surface the path as a normal approval request: clients
+                    // answer it through POST /v1/approvals/{id} like any other
+                    // approval, instead of the runtime refusing on arrival.
+                    let path_text = path.display().to_string();
+                    let description = format!(
+                        "Allow {tool_name} to access a path outside the workspace: {path_text}"
+                    );
                     self.emit_event(
                         &thread_id,
                         Some(&turn_id),
                         None,
-                        "path_access.required",
+                        "approval.required",
                         json!({
                             "id": id,
                             "approval_id": id,
                             "tool_name": tool_name,
-                            "path": path.display().to_string(),
+                            "description": description,
+                            "path": path_text,
                         }),
                     )
                     .await?;
 
-                    let granted = self
-                        .active_turn_flags(&thread_id, &turn_id)
+                    let Some((auto_approve, trust_mode)) =
+                        self.active_turn_flags(&thread_id, &turn_id).await
+                    else {
+                        self.emit_event(
+                            &thread_id,
+                            Some(&turn_id),
+                            None,
+                            "approval.decided",
+                            json!({
+                                "approval_id": id,
+                                "decision": "deny",
+                                "remember": false,
+                            }),
+                        )
                         .await
-                        .is_some_and(|(auto_approve, trust_mode)| auto_approve || trust_mode);
-                    if granted {
-                        let _ = engine.approve_tool_call(id).await;
-                    } else {
+                        .ok();
                         let _ = engine.deny_tool_call(id).await;
+                        continue;
+                    };
+                    if auto_approve || trust_mode {
+                        self.emit_event(
+                            &thread_id,
+                            Some(&turn_id),
+                            None,
+                            "approval.decided",
+                            json!({
+                                "approval_id": id,
+                                "decision": "allow",
+                                "remember": false,
+                            }),
+                        )
+                        .await
+                        .ok();
+                        let _ = engine.approve_tool_call(id).await;
+                        continue;
                     }
-                    continue;
+
+                    match self
+                        .await_external_approval(&thread_id, &turn_id, &id)
+                        .await
+                    {
+                        Some(ExternalApprovalDecision::Allow { remember }) => {
+                            if remember {
+                                self.remember_external_path(&thread_id, &path).await;
+                            }
+                            let _ = engine.approve_tool_call(id).await;
+                        }
+                        Some(ExternalApprovalDecision::Deny { .. }) | None => {
+                            let _ = engine.deny_tool_call(id).await;
+                        }
+                    }
                 }
                 EngineEvent::ApprovalRequired {
                     id,
@@ -5289,61 +5428,17 @@ impl RuntimeThreadManager {
                         continue;
                     }
 
-                    let rx = self.register_pending_approval(&id, &turn_id);
-                    match tokio::time::timeout(APPROVAL_DECISION_TIMEOUT, rx).await {
-                        Ok(Ok(ExternalApprovalDecision::Allow { remember })) => {
+                    match self
+                        .await_external_approval(&thread_id, &turn_id, &id)
+                        .await
+                    {
+                        Some(ExternalApprovalDecision::Allow { remember }) => {
                             if remember {
                                 self.remember_thread_auto_approve(&thread_id).await;
                             }
-                            self.emit_event(
-                                &thread_id,
-                                Some(&turn_id),
-                                None,
-                                "approval.decided",
-                                json!({
-                                    "approval_id": id,
-                                    "decision": "allow",
-                                    "remember": remember,
-                                }),
-                            )
-                            .await
-                            .ok();
                             let _ = engine.approve_tool_call(id).await;
                         }
-                        Ok(Ok(ExternalApprovalDecision::Deny { remember })) => {
-                            self.emit_event(
-                                &thread_id,
-                                Some(&turn_id),
-                                None,
-                                "approval.decided",
-                                json!({
-                                    "approval_id": id,
-                                    "decision": "deny",
-                                    "remember": remember,
-                                }),
-                            )
-                            .await
-                            .ok();
-                            let _ = engine.deny_tool_call(id).await;
-                        }
-                        Ok(Err(_recv_err)) => {
-                            self.cancel_pending_approval(&id);
-                            let _ = engine.deny_tool_call(id).await;
-                        }
-                        Err(_timeout) => {
-                            self.cancel_pending_approval(&id);
-                            self.emit_event(
-                                &thread_id,
-                                Some(&turn_id),
-                                None,
-                                "approval.timeout",
-                                json!({
-                                    "approval_id": id,
-                                    "timeout_secs": APPROVAL_DECISION_TIMEOUT.as_secs(),
-                                }),
-                            )
-                            .await
-                            .ok();
+                        Some(ExternalApprovalDecision::Deny { .. }) | None => {
                             let _ = engine.deny_tool_call(id).await;
                         }
                     }
@@ -9725,6 +9820,231 @@ pub(crate) mod tests {
                 reported_model: None,
                 failed_attempts: Vec::new(),
             })
+            .await?;
+        Ok(())
+    }
+
+    /// A file tool outside the workspace in the read-only preset asks the
+    /// client through the approval channel instead of being denied on arrival:
+    /// allow grants the path, a later deny still refuses it.
+    #[tokio::test]
+    async fn path_access_required_awaits_external_decision() -> Result<()> {
+        let manager = test_manager(test_runtime_dir())?;
+        let thread = manager
+            .create_thread(CreateThreadRequest {
+                mode: Some("plan".to_string()),
+                ..create_request(None)
+            })
+            .await?;
+        let mut harness = install_mock_engine(&manager, &thread.id).await;
+        let _turn = manager
+            .start_turn(
+                &thread.id,
+                start_request("read a file outside the workspace"),
+            )
+            .await?;
+        assert!(matches!(
+            harness.rx_op.recv().await,
+            Some(Op::SendMessage { .. })
+        ));
+
+        let outside = std::env::temp_dir().join("datapoly_export_improve.md");
+        harness
+            .tx_event
+            .send(EngineEvent::PathAccessRequired {
+                id: "tool_path_allow".to_string(),
+                tool_name: "read_file".to_string(),
+                path: outside.clone(),
+            })
+            .await?;
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline && manager.pending_approvals_count() == 0 {
+            sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(manager.pending_approvals_count(), 1);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), harness.recv_approval_event())
+                .await
+                .is_err(),
+            "the path request must wait for the client, not decide on arrival"
+        );
+
+        let events = manager.events_since(&thread.id, None)?;
+        let request = events
+            .iter()
+            .rev()
+            .find(|event| event.event == "approval.required")
+            .context("missing approval.required event for the out-of-workspace path")?;
+        assert_eq!(
+            request.payload.get("tool_name").and_then(Value::as_str),
+            Some("read_file")
+        );
+        assert_eq!(
+            request.payload.get("path").and_then(Value::as_str),
+            Some(outside.display().to_string().as_str())
+        );
+        assert!(
+            request
+                .payload
+                .get("description")
+                .and_then(Value::as_str)
+                .is_some_and(|text| text.contains(&outside.display().to_string()))
+        );
+
+        assert!(manager.deliver_external_approval(
+            "tool_path_allow",
+            ExternalApprovalDecision::Allow { remember: false },
+        ));
+        assert_eq!(
+            harness.recv_approval_event().await,
+            Some(MockApprovalEvent::Approved {
+                id: "tool_path_allow".to_string(),
+            })
+        );
+        assert_eq!(manager.pending_approvals_count(), 0);
+
+        harness
+            .tx_event
+            .send(EngineEvent::PathAccessRequired {
+                id: "tool_path_deny".to_string(),
+                tool_name: "read_file".to_string(),
+                path: outside.clone(),
+            })
+            .await?;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline && manager.pending_approvals_count() == 0 {
+            sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(manager.pending_approvals_count(), 1);
+        assert!(manager.deliver_external_approval(
+            "tool_path_deny",
+            ExternalApprovalDecision::Deny { remember: false },
+        ));
+        assert_eq!(
+            harness.recv_approval_event().await,
+            Some(MockApprovalEvent::Denied {
+                id: "tool_path_deny".to_string(),
+            })
+        );
+
+        harness
+            .tx_event
+            .send(turn_complete(TurnOutcomeStatus::Completed))
+            .await?;
+        Ok(())
+    }
+
+    /// `remember: true` on a path-access answer persists the path in the
+    /// workspace trust list (`/trust add`'s store) without flipping the whole
+    /// thread to auto-approve.
+    #[tokio::test]
+    async fn path_access_remember_persists_workspace_trust() -> Result<()> {
+        let _home = ScratchHome::mount();
+        let manager = test_manager(test_runtime_dir())?;
+        let workspace =
+            std::env::temp_dir().join(format!("codesmith-path-workspace-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&workspace)?;
+        let thread = manager
+            .create_thread(CreateThreadRequest {
+                workspace: Some(workspace.clone()),
+                mode: Some("plan".to_string()),
+                ..create_request(None)
+            })
+            .await?;
+        let mut harness = install_mock_engine(&manager, &thread.id).await;
+        let _turn = manager
+            .start_turn(&thread.id, start_request("read outside the workspace"))
+            .await?;
+        assert!(matches!(
+            harness.rx_op.recv().await,
+            Some(Op::SendMessage { .. })
+        ));
+
+        let outside = std::env::temp_dir().join(format!("codesmith-outside-{}.md", Uuid::new_v4()));
+        std::fs::write(&outside, "notes")?;
+        harness
+            .tx_event
+            .send(EngineEvent::PathAccessRequired {
+                id: "tool_path_remember".to_string(),
+                tool_name: "read_file".to_string(),
+                path: outside.clone(),
+            })
+            .await?;
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline && manager.pending_approvals_count() == 0 {
+            sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(manager.pending_approvals_count(), 1);
+        assert!(manager.deliver_external_approval(
+            "tool_path_remember",
+            ExternalApprovalDecision::Allow { remember: true },
+        ));
+        assert_eq!(
+            harness.recv_approval_event().await,
+            Some(MockApprovalEvent::Approved {
+                id: "tool_path_remember".to_string(),
+            })
+        );
+        assert!(
+            crate::workspace_trust::WorkspaceTrust::load_for(&workspace).permits(&outside),
+            "remember must persist the path in the workspace trust list"
+        );
+        assert!(
+            !manager.store.load_thread(&thread.id)?.auto_approve,
+            "a remembered path must not flip the whole thread to auto-approve"
+        );
+
+        harness
+            .tx_event
+            .send(turn_complete(TurnOutcomeStatus::Completed))
+            .await?;
+        Ok(())
+    }
+
+    /// With the thread's `auto_approve` on (threads that are not
+    /// `trust_mode`), a path request is granted without parking, and its
+    /// decision is journaled so clients retire any approval card.
+    #[tokio::test]
+    async fn path_access_auto_approve_grants_without_waiting() -> Result<()> {
+        let manager = test_manager(test_runtime_dir())?;
+        let thread = manager.create_thread(create_request(Some(true))).await?;
+        let mut harness = install_mock_engine(&manager, &thread.id).await;
+        let _turn = manager
+            .start_turn(&thread.id, start_request("read outside the workspace"))
+            .await?;
+        assert!(matches!(
+            harness.rx_op.recv().await,
+            Some(Op::SendMessage { .. })
+        ));
+
+        harness
+            .tx_event
+            .send(EngineEvent::PathAccessRequired {
+                id: "tool_path_auto".to_string(),
+                tool_name: "read_file".to_string(),
+                path: std::env::temp_dir().join("auto-allowed.md"),
+            })
+            .await?;
+        assert_eq!(
+            harness.recv_approval_event().await,
+            Some(MockApprovalEvent::Approved {
+                id: "tool_path_auto".to_string(),
+            })
+        );
+        assert_eq!(manager.pending_approvals_count(), 0);
+
+        let events = manager.events_since(&thread.id, None)?;
+        assert!(events.iter().any(|event| {
+            event.event == "approval.decided"
+                && event.payload.get("approval_id").and_then(Value::as_str)
+                    == Some("tool_path_auto")
+                && event.payload.get("decision").and_then(Value::as_str) == Some("allow")
+        }));
+
+        harness
+            .tx_event
+            .send(turn_complete(TurnOutcomeStatus::Completed))
             .await?;
         Ok(())
     }
