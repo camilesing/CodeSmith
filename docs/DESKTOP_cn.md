@@ -92,6 +92,16 @@ python3 desktop/scripts/check_brand.py
 
 LICENSE 原样拷贝；MIT 声明与署名保留在 `ui/vendor/THIRD_PARTY_NOTICES.md`。
 
+## 应用图标
+
+`desktop/src-tauri/icons/` 存放品牌徽标：`icon.png`（1024×1024，运行时/dev
+使用的源）与 `icon.icns`（打包的 macOS 应用，由该 PNG 经 `icon.iconset` +
+`iconutil` 生成）。打包的 `.app` 从 bundle 取图标；dev 运行（`codesmith ui`、
+裸 `cargo run`）是未打包的二进制，否则 Dock 只会显示通用可执行图标，因此
+`set_dock_icon`（`src-tauri/src/lib.rs`）在启动时经 AppKit 用内嵌 PNG 设置
+图标——直接使用 tauri 已带入锁文件的 `objc2` / `objc2-app-kit` /
+`objc2-foundation` 绑定。它软失败：资产损坏只记日志并保留默认图标。
+
 ## 构建与运行
 
 依赖：Rust（仓库 toolchain）、Node + pnpm、已构建的 `codesmith` 二进制

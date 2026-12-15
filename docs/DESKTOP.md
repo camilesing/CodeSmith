@@ -108,6 +108,18 @@ python3 desktop/scripts/check_brand.py
 LICENSE texts are copied verbatim; the MIT notice and required attribution
 live in `ui/vendor/THIRD_PARTY_NOTICES.md`.
 
+## App icon
+
+`desktop/src-tauri/icons/` carries the brand mark: `icon.png` (1024×1024,
+the runtime/dev source) and `icon.icns` (the bundled macOS app, generated
+from the PNG via an `icon.iconset` + `iconutil`). A bundled `.app` gets the
+icon from the bundle; a dev run (`codesmith ui`, bare `cargo run`) is an
+unbundled binary that would otherwise show the generic executable icon, so
+`set_dock_icon` (`src-tauri/src/lib.rs`) sets it from the embedded PNG at
+startup via AppKit — the `objc2` / `objc2-app-kit` / `objc2-foundation`
+bindings tauri already pulls into the lock, used directly. It soft-fails:
+a broken asset logs and keeps the default icon.
+
 ## Build and run
 
 Requirements: Rust (repo toolchain), Node + pnpm, and a built `codesmith`

@@ -17,6 +17,33 @@ use tauri::Manager;
 
 use host::{serve_bridge, HostState};
 
+/// The macOS Dock icon for dev runs (`codesmith ui`, bare `cargo run`): an
+/// unbundled binary otherwise shows the generic executable icon. The packed
+/// `.app` carries `icons/icon.icns` and shows it anyway, so re-setting the
+/// same art at startup is harmless there. Soft-fail: a broken icon asset
+/// must not take the shell down.
+#[cfg(target_os = "macos")]
+fn set_dock_icon() {
+    use objc2::AnyThread;
+    use objc2_app_kit::{NSApplication, NSImage};
+    use objc2_foundation::NSData;
+
+    let png = include_bytes!("../icons/icon.png");
+    // Safety: pointer/length FFI over the embedded bytes.
+    let data = unsafe { NSData::dataWithBytes_length(png.as_ptr().cast(), png.len()) };
+    let Some(marker) = objc2::MainThreadMarker::new() else {
+        eprintln!("codesmith desktop: setup off the main thread; Dock icon not set");
+        return;
+    };
+    let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) else {
+        eprintln!("codesmith desktop: icons/icon.png did not decode; Dock keeps the default icon");
+        return;
+    };
+    // Safety: the tauri setup hook runs on the main thread, which
+    // sharedApplication requires.
+    unsafe { NSApplication::sharedApplication(marker).setApplicationIconImage(Some(&image)) };
+}
+
 /// Bridge port; overridable for parallel dev instances.
 const BRIDGE_PORT: u16 = 1421;
 
@@ -42,6 +69,8 @@ pub fn run() {
         // dialog plugin's folder chooser; the bridge holds the AppHandle.
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
+            #[cfg(target_os = "macos")]
+            set_dock_icon();
             let codesmith_path = std::env::var_os("CODESMITH_DESKTOP_CODESMITH").map(PathBuf::from);
             let port = match bridge_port(
                 std::env::var("CODESMITH_DESKTOP_BRIDGE_PORT")

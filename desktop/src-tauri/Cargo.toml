@@ -48,6 +48,14 @@ toml_edit = { version = "0.23", features = ["serde"] }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# The dev-run Dock icon (set_dock_icon in lib.rs): the AppKit bindings tauri
+# already pulls into the lock, used directly — same 0.3.x versions, so no new
+# crates enter the lock.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { version = "0.6.3", default-features = false }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSApplication", "NSImage"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSData"] }
+
 [dev-dependencies]
 # Drives the stream mux from a real WebSocket client in the transport tests.
 # The same version axum's ws feature already locks, so no new crates resolve.
