@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
-use crate::models::Tool;
+use crate::models::{Tool, Usage};
 
 /// Supported application modes.
 ///
@@ -131,6 +131,11 @@ pub struct SessionState {
     pub total_cache_miss_tokens: u64,
     pub total_output_tokens: u64,
     pub turn_cache_history: VecDeque<TurnCacheRecord>,
+    /// Per completed turn's provider usage, in completion order — the ledger
+    /// the saved session carries (`SessionMetadata::turn_usages`) so whole-
+    /// session token and cache accounting reads back after a resume. Adopted
+    /// from the loaded session by `adopt_session_counters`; cleared by `/new`.
+    pub turn_usages: Vec<Usage>,
     /// Tool catalog from the most recent model request.
     ///
     /// `/cache inspect` uses this to inspect the same tool schema bytes
@@ -161,6 +166,7 @@ impl Default for SessionState {
             total_cache_miss_tokens: 0,
             total_output_tokens: 0,
             turn_cache_history: VecDeque::new(),
+            turn_usages: Vec::new(),
             last_tool_catalog: None,
             last_base_url: None,
         }

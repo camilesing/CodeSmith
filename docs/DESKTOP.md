@@ -901,6 +901,16 @@ Known limitations of the current implementation:
   `GET /v1/models`'s per-model `context_window` estimate (absent when the
   runtime can't estimate one — the meter then stays hidden); CodeSmith
   reports no cache-write bucket, so that row never appears.
+- The usage pill's whole-log total and the context meter's prompt size read
+  the saved session's per-turn usage ledger (`metadata.turn_usages` on
+  `~/.codesmith/sessions/*.json`: one provider sample appended at every
+  write-back — REPL, runtime, ACP — carried on the thread detail as
+  `turn_usages`), because turns projected from the transcript carry no
+  `usage` of their own; a thread with no session file yet (nothing written
+  back) sums its runtime turns' usage instead. Known limitations: turns
+  completed before the ledger existed contribute nothing (the session kept
+  only their combined `total_tokens`), and a turn whose session write-back
+  failed is not counted either (its usage never reaches the ledger).
 - User questions have no HTTP cancel route, so an unanswered question
   waterfall waits for the runtime's own deadline; question requests carry no
   tool call id, so the composer card renders without the countdown claim.

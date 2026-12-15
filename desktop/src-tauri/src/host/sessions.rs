@@ -1110,7 +1110,7 @@ fn queue_edit_text(action: &Value) -> Result<String, OpError> {
                 return Err(OpError {
                     code: "session/attachment-invalid",
                     message: "QUEUE_EDIT_NON_TEXT: queue edits accept text content only".into(),
-                })
+                });
             }
         }
     }
@@ -1509,10 +1509,57 @@ fn session_title(detail: &Value) -> Value {
         .map_or(Value::Null, Value::String)
 }
 
-/// The latest completed turn's provider-reported prompt size — the
-/// occupancy the context meter divides by the window.
-fn context_pressure(detail: &Value) -> Option<u64> {
+/// The provider-reported prompt size of one usage sample. The cache buckets
+/// sit inside `input_tokens` for OpenAI-compatible providers (the runtime's
+/// own convention), so adding them counted the cached share twice — found in
+/// the desktop: a half-full context read as full. Anthropic reports them on
+/// top of a smaller `input_tokens`: a bucket set larger than the total is
+/// that shape.
+fn prompt_tokens_of(usage: &Value) -> u64 {
+    let tokens = |key: &str| usage.get(key).and_then(Value::as_u64).unwrap_or(0);
+    let input = tokens("input_tokens");
+    let cached = tokens("prompt_cache_hit_tokens") + tokens("prompt_cache_miss_tokens");
+    if cached <= input {
+        input
+    } else {
+        input + cached
+    }
+}
+
+/// The saved session's per-turn usage ledger (`turn_usages`), the samples
+/// whole-log accounting reads. The transcript's turns carry no `usage` once
+/// written back to the session, and the runtime turn records a ledger-less
+/// detail would sum are cleaned up over time, so a ledger with entries is the
+/// source; empty (a session written before the ledger existed, or a
+/// runtime-only thread with no session file), the turns' own usage answers.
+fn usage_samples(detail: &Value) -> Vec<&Value> {
+    let ledger: Vec<&Value> = detail
+        .get("turn_usages")
+        .and_then(Value::as_array)
+        .map(|ledger| ledger.iter().collect())
+        .unwrap_or_default();
+    if !ledger.is_empty() {
+        return ledger;
+    }
     detail
+        .get("turns")
+        .and_then(Value::as_array)
+        .map(|turns| {
+            turns
+                .iter()
+                .filter_map(|turn| turn.get("usage"))
+                .filter(|usage| !usage.is_null())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The latest completed turn's provider-reported prompt size — the
+/// occupancy the context meter divides by the window. A running turn reports
+/// none, so the latest sample answers: the runtime turns' usage while any
+/// carries one, else the session ledger's last entry.
+fn context_pressure(detail: &Value) -> Option<u64> {
+    let from_turns = detail
         .get("turns")
         .and_then(Value::as_array)
         .and_then(|turns| {
@@ -1520,38 +1567,27 @@ fn context_pressure(detail: &Value) -> Option<u64> {
                 .iter()
                 .rev()
                 .find_map(|turn| turn.get("usage").filter(|usage| !usage.is_null()))
-        })
-        .map(|usage| {
-            let tokens = |key: &str| usage.get(key).and_then(Value::as_u64).unwrap_or(0);
-            let input = tokens("input_tokens");
-            let cached = tokens("prompt_cache_hit_tokens") + tokens("prompt_cache_miss_tokens");
-            // The cache buckets sit inside `input_tokens` for OpenAI-compatible
-            // providers (the runtime's own convention), so adding them counted
-            // the cached share twice — found in the desktop: a half-full context
-            // read as full. Anthropic reports them on top of a smaller
-            // `input_tokens`: a bucket set larger than the total is that shape.
-            if cached <= input {
-                input
-            } else {
-                input + cached
-            }
-        })
+        });
+    let from_ledger = detail
+        .get("turn_usages")
+        .and_then(Value::as_array)
+        .and_then(|ledger| ledger.last());
+    from_turns.or(from_ledger).map(prompt_tokens_of)
 }
 
 /// Whole-log token accounting (the client's `tokenUsage` projection): the
-/// three prompt-side billing buckets plus output, summed over every turn that
-/// reported usage. CodeSmith's providers report no cache-write bucket, so it
-/// stays 0 (the client renders that row only when non-zero).
+/// three prompt-side billing buckets plus output over the session's usage
+/// samples (see `usage_samples`). CodeSmith's providers report no cache-write
+/// bucket, so it stays 0 (the client renders that row only when non-zero).
+/// Known limitation: turns completed before the ledger existed contribute
+/// nothing — the session kept only their combined `total_tokens`.
 fn token_usage_projection(detail: &Value) -> Option<Value> {
-    let turns = detail.get("turns")?.as_array()?;
+    let samples = usage_samples(detail);
+    let billed = !samples.is_empty();
     let mut uncached = 0u64;
     let mut output = 0u64;
     let mut cache_read = 0u64;
-    let mut any = false;
-    for turn in turns {
-        let Some(usage) = turn.get("usage").filter(|usage| !usage.is_null()) else {
-            continue;
-        };
+    for usage in samples {
         let count = |key: &str| usage.get(key).and_then(Value::as_u64).unwrap_or(0);
         let input = count("input_tokens");
         let hit = count("prompt_cache_hit_tokens");
@@ -1561,9 +1597,8 @@ fn token_usage_projection(detail: &Value) -> Option<Value> {
         uncached += miss.unwrap_or_else(|| input.saturating_sub(hit));
         cache_read += hit;
         output += count("output_tokens");
-        any = true;
     }
-    any.then(|| {
+    billed.then(|| {
         json!({
             "uncachedInputTokens": uncached,
             "outputTokens": output,
@@ -2361,6 +2396,79 @@ mod tests {
         assert_eq!(
             permissions_projection("coordinator")["currentValue"],
             "custom"
+        );
+    }
+
+    #[test]
+    fn token_usage_reads_the_session_ledger_then_falls_back_to_turns() {
+        // A session-projected detail: the turn carries no usage, the ledger
+        // does. The second sample's cache buckets exceed its input total (the
+        // Anthropic shape), so nothing of it is billed uncached.
+        let projected = json!({
+            "turns": [{ "id": "turn_sr_a_0", "usage": null }],
+            "turn_usages": [
+                { "input_tokens": 1000, "output_tokens": 50, "prompt_cache_hit_tokens": 800 },
+                { "input_tokens": 0, "output_tokens": 20, "prompt_cache_hit_tokens": 400 },
+            ],
+        });
+        assert_eq!(
+            token_usage_projection(&projected),
+            Some(json!({
+                "uncachedInputTokens": 200,
+                "outputTokens": 70,
+                "cacheReadTokens": 1200,
+                "cacheWriteTokens": 0,
+            }))
+        );
+        // The ledger stands alone: a detail without turns still accounts.
+        let ledger_only = json!({ "turn_usages": [{ "input_tokens": 3, "output_tokens": 1 }] });
+        assert_eq!(
+            token_usage_projection(&ledger_only).unwrap()["outputTokens"],
+            1
+        );
+        // A runtime-only detail (no session file yet) sums its turns' usage;
+        // an explicit miss count wins over the derived share.
+        let runtime_only = json!({ "turns": [
+            { "usage": null },
+            { "usage": { "input_tokens": 300, "output_tokens": 7, "prompt_cache_hit_tokens": 100, "prompt_cache_miss_tokens": 150 } },
+        ]});
+        assert_eq!(
+            token_usage_projection(&runtime_only),
+            Some(json!({
+                "uncachedInputTokens": 150,
+                "outputTokens": 7,
+                "cacheReadTokens": 100,
+                "cacheWriteTokens": 0,
+            }))
+        );
+        // Nothing billed anywhere: the pill stays absent rather than zero.
+        assert_eq!(
+            token_usage_projection(&json!({ "turns": [{ "usage": null }], "turn_usages": [] })),
+            None
+        );
+        assert_eq!(token_usage_projection(&json!({})), None);
+    }
+
+    #[test]
+    fn context_pressure_falls_back_to_the_ledgers_latest_sample() {
+        let ledger = json!({
+            "turns": [{ "usage": null }],
+            "turn_usages": [
+                { "input_tokens": 1000, "prompt_cache_hit_tokens": 800 },
+                { "input_tokens": 0, "prompt_cache_hit_tokens": 400 },
+            ],
+        });
+        // Buckets larger than the input total are reported on top of it.
+        assert_eq!(context_pressure(&ledger), Some(400));
+        // A runtime turn's own usage still wins over the ledger.
+        let live = json!({
+            "turns": [{ "usage": { "input_tokens": 900, "prompt_cache_hit_tokens": 600 } }],
+            "turn_usages": [{ "input_tokens": 10 }],
+        });
+        assert_eq!(context_pressure(&live), Some(900));
+        assert_eq!(
+            context_pressure(&json!({ "turns": [{ "usage": null }] })),
+            None
         );
     }
 

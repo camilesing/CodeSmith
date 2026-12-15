@@ -701,6 +701,13 @@ fail-loud 并附构建指引；`[desktop] enabled = false` 显式退出。被拉
   的 `contextWindow` 提供，来自 `GET /v1/models` 的逐模型
   `context_window` 估计（运行时估不出时省略——表随之保持隐藏）；
   CodeSmith 不上报缓存写桶，该行永不出现。
+- 用量 pill 的全量 token 与上下文表的提示规模读会话文件的逐轮用量账本
+  （`~/.codesmith/sessions/*.json` 的 `metadata.turn_usages`：每次写回
+  ——REPL、runtime、ACP——追加一条 provider 样本，随线程 detail 的
+  `turn_usages` 带出），因为从转录投影出的轮次自身不带 `usage`；
+  尚无会话文件（从未写回）的线程改为其 runtime 轮次 usage 之和。已知
+  限制：账本存在之前完成的轮次不计入（会话只保留了合并的
+  `total_tokens`）；会话写回失败的轮次同样不计入（其用量进不了账本）。
 - 用户问题没有 HTTP 取消路由，未作答的问题 waterfall 等运行时自身的
   截止时间；问题请求不带工具调用 id，输入框的问题卡不渲染倒计时。
 - `$events` waterfall 遵循上游 gateway 契约：每条流有自己的

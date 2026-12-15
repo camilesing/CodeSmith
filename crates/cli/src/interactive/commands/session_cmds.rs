@@ -44,6 +44,7 @@ fn sync_cost_to_metadata(
     metadata.cost.displayed_cost_high_water_usd = state.session.displayed_cost_high_water;
     metadata.cost.displayed_cost_high_water_cny = state.session.displayed_cost_high_water_cny;
     metadata.cumulative_turn_secs = state.cumulative_turn_duration.as_secs();
+    metadata.turn_usages = state.session.turn_usages.clone();
 }
 
 fn build_saved_session(state: &ReplState) -> codesmith_session::store::SavedSession {
@@ -282,6 +283,7 @@ pub async fn new_session(state: &mut ReplState, arg: Option<&str>) {
     state.approvals.clear();
     state.context_references.clear();
     state.cumulative_turn_duration = Default::default();
+    state.session.turn_usages.clear();
     state.current_session_id = Some(new_id.clone());
     send_session_op(
         state,
@@ -970,6 +972,7 @@ mod tests {
                 parent_session_id: None,
                 forked_from_message_count: None,
                 cumulative_turn_secs: 0,
+                turn_usages: Vec::new(),
             },
             messages: Vec::new(),
             system_prompt: None,

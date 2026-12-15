@@ -863,6 +863,9 @@ impl ReplState {
     pub fn adopt_session_counters(&mut self, metadata: &codesmith_session::store::SessionMetadata) {
         self.session.total_tokens = metadata.total_tokens;
         self.session.total_conversation_tokens = metadata.total_tokens;
+        // The usage ledger is the one breakdown that survives a reload — it
+        // is what the saved session's whole-log accounting reads back.
+        self.session.turn_usages = metadata.turn_usages.clone();
         self.session.total_input_tokens = 0;
         self.session.total_cache_hit_tokens = 0;
         self.session.total_cache_miss_tokens = 0;
@@ -1439,6 +1442,7 @@ mod restore_tests {
                 parent_session_id: None,
                 forked_from_message_count: None,
                 cumulative_turn_secs: 0,
+                turn_usages: Vec::new(),
             },
             messages,
             system_prompt: None,
@@ -1506,6 +1510,12 @@ mod restore_tests {
                     parent_session_id: None,
                     forked_from_message_count: None,
                     cumulative_turn_secs: 0,
+                    turn_usages: vec![crate::models::Usage {
+                        input_tokens: 40,
+                        output_tokens: 2,
+                        prompt_cache_hit_tokens: Some(30),
+                        ..Default::default()
+                    }],
                 },
                 messages,
                 system_prompt: None,
@@ -1541,6 +1551,10 @@ mod restore_tests {
         state.session.total_tokens = 10;
         state.session.total_input_tokens = 8;
         state.session.session_cost = 1.0;
+        state
+            .session
+            .turn_usages
+            .push(crate::models::Usage::default());
         state.cumulative_turn_duration = std::time::Duration::from_secs(90);
 
         // Engine-less, the resume stops at its engine step; the counters are
@@ -1554,6 +1568,15 @@ mod restore_tests {
         assert_eq!(
             state.session.total_input_tokens, 0,
             "the breakdown starts over"
+        );
+        assert_eq!(
+            state.session.turn_usages.len(),
+            1,
+            "the usage ledger is the adopted session's, not the previous one's"
+        );
+        assert_eq!(
+            state.session.turn_usages[0].prompt_cache_hit_tokens,
+            Some(30)
         );
         assert_eq!(state.session.session_cost, 0.0, "cost accrues per runtime");
         assert_eq!(state.cumulative_turn_duration, std::time::Duration::ZERO);

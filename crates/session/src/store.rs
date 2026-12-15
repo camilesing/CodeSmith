@@ -49,7 +49,7 @@
 //! `TOOL_NOT_STARTED` stays reserved for a future dispatch ledger.
 
 use crate::artifacts::ArtifactRecord;
-use crate::models::{ContentBlock, Message, SystemPrompt};
+use crate::models::{ContentBlock, Message, SystemPrompt, Usage};
 
 use crate::primitives::write_atomic;
 use chrono::{DateTime, Utc};
@@ -394,6 +394,14 @@ pub struct SessionMetadata {
     /// (#2038).
     #[serde(default)]
     pub cumulative_turn_secs: u64,
+    /// Per completed turn's provider usage, appended at every write-back
+    /// (REPL, runtime, ACP) in completion order — the transcript's messages
+    /// carry no usage, so this ledger is where whole-session token and cache
+    /// accounting reads back (the desktop's usage pill and context meter).
+    /// Empty on sessions written before the field existed: those turns
+    /// contribute nothing, since only the combined `total_tokens` was kept.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub turn_usages: Vec<Usage>,
 }
 
 /// Cost and high-water-mark fields persisted with each session.
@@ -1340,6 +1348,7 @@ pub fn create_saved_session_with_id_and_mode(
             parent_session_id: None,
             forked_from_message_count: None,
             cumulative_turn_secs: 0,
+            turn_usages: Vec::new(),
         },
         messages: messages.to_vec(),
         system_prompt: system_prompt_to_string(system_prompt),
@@ -1754,6 +1763,7 @@ mod tests {
                 parent_session_id: None,
                 forked_from_message_count: None,
                 cumulative_turn_secs: 0,
+                turn_usages: Vec::new(),
             },
             system_prompt: None,
             context_references: Vec::new(),
@@ -1793,6 +1803,7 @@ mod tests {
                 parent_session_id: None,
                 forked_from_message_count: None,
                 cumulative_turn_secs: 0,
+                turn_usages: Vec::new(),
             },
             system_prompt: None,
             context_references: Vec::new(),

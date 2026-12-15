@@ -1259,6 +1259,13 @@ pub struct ThreadDetail {
     /// the top level so clients read one shape, like `turns` and `items`).
     pub queue: Vec<QueuedItemRecord>,
     pub latest_seq: u64,
+    /// The saved session's per-turn usage ledger (`SessionMetadata::turn_usages`),
+    /// carried whole so a client sums whole-log token and cache totals — turns
+    /// projected from the transcript carry no `usage` of their own. Empty for a
+    /// runtime-only thread (no session file) and for sessions written before the
+    /// ledger existed; such details answer only the per-turn `usage` sum.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub turn_usages: Vec<Usage>,
 }
 
 /// Aggregation key for `aggregate_usage`. Whalescale#261 / #564.
@@ -2253,6 +2260,7 @@ impl RuntimeThreadManager {
             items,
             queue,
             latest_seq,
+            turn_usages: Vec::new(),
         })
     }
 
@@ -2807,7 +2815,9 @@ impl RuntimeThreadManager {
         thread: &ThreadRecord,
         messages: &[Message],
         system_prompt: Option<&SystemPrompt>,
-        turn_tokens: u64,
+        // The settled turn's provider usage: its token count joins `total_tokens`
+        // and the whole sample joins the session's usage ledger.
+        turn_usage: Option<&Usage>,
         reported_model: Option<&str>,
     ) -> Result<()> {
         let Some(store) = self.sessions.clone() else {
@@ -2819,6 +2829,10 @@ impl RuntimeThreadManager {
         let thread = thread.clone();
         let messages = messages.to_vec();
         let system_prompt = system_prompt.cloned();
+        let turn_usage = turn_usage.cloned();
+        let turn_tokens = turn_usage.as_ref().map_or(0, |usage| {
+            u64::from(usage.input_tokens) + u64::from(usage.output_tokens)
+        });
         let reported_model = reported_model.map(str::to_string);
         tokio::task::spawn_blocking(move || -> std::io::Result<()> {
             let mut saved = match store.load_session(&thread.id) {
@@ -2860,6 +2874,9 @@ impl RuntimeThreadManager {
                 }
                 Err(err) => return Err(err),
             };
+            if let Some(usage) = turn_usage {
+                saved.metadata.turn_usages.push(usage);
+            }
             saved.metadata.model = thread.model.clone();
             saved.metadata.mode = Some(thread.mode.clone());
             saved.metadata.workspace = thread.workspace.clone();
@@ -3134,6 +3151,7 @@ pub fn project_saved_session_detail(
         items,
         queue,
         latest_seq,
+        turn_usages: session.metadata.turn_usages.clone(),
     }
 }
 
@@ -5762,15 +5780,12 @@ impl RuntimeThreadManager {
             if let Some((messages, system_prompt)) = transcript.as_ref() {
                 match self.get_thread(&thread_id).await {
                     Ok(thread) => {
-                        let turn_tokens = turn.usage.as_ref().map_or(0, |usage| {
-                            u64::from(usage.input_tokens) + u64::from(usage.output_tokens)
-                        });
                         if let Err(err) = self
                             .persist_session_snapshot(
                                 &thread,
                                 messages,
                                 system_prompt.as_ref(),
-                                turn_tokens,
+                                turn.usage.as_ref(),
                                 turn.model.as_deref(),
                             )
                             .await
@@ -6592,12 +6607,28 @@ pub(crate) mod tests {
             }],
         };
         let first = vec![text("user", "hello"), text("assistant", "hi")];
+        let first_usage = Usage {
+            input_tokens: 10,
+            output_tokens: 2,
+            ..Usage::default()
+        };
         manager
-            .persist_session_snapshot(&thread, &first, None, 12, Some("test-model"))
+            .persist_session_snapshot(
+                &thread,
+                &first,
+                None,
+                Some(&first_usage),
+                Some("test-model"),
+            )
             .await?;
         let saved = store.load_session(&thread.id)?;
         assert_eq!(saved.messages.len(), 2);
         assert_eq!(saved.metadata.total_tokens, 12);
+        assert_eq!(
+            saved.metadata.turn_usages,
+            vec![first_usage.clone()],
+            "the first write-back opens the ledger"
+        );
         assert_eq!(saved.metadata.title, "UI chat");
         assert_eq!(saved.metadata.workspace, PathBuf::from("/tmp/ui-workspace"));
         assert_eq!(saved.metadata.mode.as_deref(), Some("agent"));
@@ -6608,12 +6639,34 @@ pub(crate) mod tests {
             text("user", "more"),
             text("assistant", "sure"),
         ];
+        let second_usage = Usage {
+            input_tokens: 5,
+            output_tokens: 3,
+            prompt_cache_hit_tokens: Some(4),
+            ..Usage::default()
+        };
         manager
-            .persist_session_snapshot(&thread, &second, None, 8, Some("test-model"))
+            .persist_session_snapshot(
+                &thread,
+                &second,
+                None,
+                Some(&second_usage),
+                Some("test-model"),
+            )
             .await?;
         let saved = store.load_session(&thread.id)?;
         assert_eq!(saved.messages.len(), 4);
         assert_eq!(saved.metadata.total_tokens, 20, "token totals accumulate");
+        assert_eq!(
+            saved.metadata.turn_usages,
+            vec![first_usage, second_usage],
+            "each write-back appends its turn's sample to the ledger"
+        );
+        // The detail projection carries the ledger whole, so a client sums
+        // whole-log usage the transcript-only turns cannot show.
+        let projected = project_saved_session_detail(&saved, None);
+        assert_eq!(projected.turn_usages.len(), 2);
+        assert!(projected.turns.iter().all(|turn| turn.usage.is_none()));
         assert_eq!(saved.metadata.created_at, thread.created_at);
         Ok(())
     }

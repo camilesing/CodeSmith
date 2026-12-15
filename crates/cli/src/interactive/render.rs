@@ -1952,6 +1952,7 @@ fn saved_session_from_state(state: &ReplState) -> Option<codesmith_session::stor
     session.metadata.cost.subagent_cost_usd = state.session.subagent_cost;
     session.metadata.cost.subagent_cost_cny = state.session.subagent_cost_cny;
     session.metadata.cumulative_turn_secs = state.cumulative_turn_duration.as_secs();
+    session.metadata.turn_usages = state.session.turn_usages.clone();
     // Keep the persisted record in agreement with state: the `MessageStart`
     // model name alongside the requested id.
     session.metadata.reported_model = state.reported_model.clone();
@@ -2064,6 +2065,7 @@ fn apply_turn_accounting(
     state.cumulative_turn_duration = state.cumulative_turn_duration.saturating_add(turn_elapsed);
 
     let turn_tokens = u64::from(usage.input_tokens) + u64::from(usage.output_tokens);
+    state.session.turn_usages.push(usage.clone());
     state.session.total_tokens = state.session.total_tokens.saturating_add(turn_tokens);
     state.session.total_conversation_tokens = state
         .session

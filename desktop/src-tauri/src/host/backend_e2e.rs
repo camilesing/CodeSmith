@@ -433,11 +433,57 @@ async fn chat_turn_settles_and_replays_identically_across_a_bridge_restart() {
     let session = create_session(&client, &base, &workspace).await;
     send_prompt(&client, &base, &session, "say the thing").await;
 
-    let detail = wait_settled(&client, &process, &session, 30).await;
+    let mut detail = wait_settled(&client, &process, &session, 30).await;
     assert_eq!(
         detail.pointer("/turns/0/status"),
         Some(&json!("completed")),
         "turn status: {detail}"
+    );
+
+    // The settled turn's usage reached the saved session's ledger. The
+    // write-back runs after `save_turn` stamped the status, so poll briefly;
+    // the detail is then projected from the transcript — the turn carries no
+    // `usage` of its own, the ledger alongside carries the sample — and the
+    // bridge's whole-log `tokenUsage` projection sums that ledger.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while detail["turn_usages"]
+        .as_array()
+        .is_none_or(|ledger| ledger.is_empty())
+    {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the write-back did not reach the session ledger: {detail}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        detail = runtime_get(&client, &process, &format!("/v1/threads/{session}")).await;
+    }
+    assert!(
+        detail.pointer("/turns/0/usage").is_none(),
+        "a session-projected turn carries no usage: {detail}"
+    );
+    let sample = detail["turn_usages"][0].clone();
+    let projections = rpc(
+        &client,
+        &base,
+        "session/projections",
+        json!({ "sessionId": session }),
+    )
+    .await;
+    let usage = &projections["value"]["values"]["tokenUsage"];
+    let count = |key: &str| sample[key].as_u64().unwrap_or(0);
+    let hit = count("prompt_cache_hit_tokens");
+    let uncached = sample["prompt_cache_miss_tokens"]
+        .as_u64()
+        .unwrap_or_else(|| count("input_tokens").saturating_sub(hit));
+    assert_eq!(
+        usage,
+        &json!({
+            "uncachedInputTokens": uncached,
+            "outputTokens": count("output_tokens"),
+            "cacheReadTokens": hit,
+            "cacheWriteTokens": 0,
+        }),
+        "the usage pill reads the session ledger: {projections}"
     );
 
     // The replayed journal carries the scripted answer verbatim.

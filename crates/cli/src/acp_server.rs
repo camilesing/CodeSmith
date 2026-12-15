@@ -95,7 +95,7 @@ use crate::core::engine::{
 };
 use crate::core::events::{Event, TurnOutcomeStatus};
 use crate::media::EncodedAttachment;
-use crate::models::{ContentBlock, Message, SystemPrompt};
+use crate::models::{ContentBlock, Message, SystemPrompt, Usage};
 use crate::prompts::PromptAppendSource;
 use crate::settings::Settings;
 use codesmith_agent_runtime::ops::Op;
@@ -220,8 +220,9 @@ pub async fn run_acp_server(config: Config, model: String) -> Result<()> {
 struct PromptOutcome {
     status: TurnOutcomeStatus,
     error: Option<String>,
-    /// Input + output tokens of the completed turn.
-    tokens: u64,
+    /// The completed turn's provider usage (input + output is its token
+    /// count); persisted whole into the session's usage ledger.
+    usage: Usage,
 }
 
 struct AcpServer {
@@ -1295,7 +1296,7 @@ where
             return Ok(PromptOutcome {
                 status: TurnOutcomeStatus::Interrupted,
                 error: None,
-                tokens: 0,
+                usage: Usage::default(),
             });
         }
         {
@@ -1355,7 +1356,7 @@ where
             return Ok(PromptOutcome {
                 status: TurnOutcomeStatus::Interrupted,
                 error: None,
-                tokens: 0,
+                usage: Usage::default(),
             });
         }
         if let Err(err) = engine
@@ -1402,7 +1403,7 @@ where
             return Ok(PromptOutcome {
                 status: TurnOutcomeStatus::Interrupted,
                 error: None,
-                tokens: 0,
+                usage: Usage::default(),
             });
         }
         // Deadline: cancel the engine, free OUR slot, answer interrupted.
@@ -1412,7 +1413,7 @@ where
             return Ok(PromptOutcome {
                 status: TurnOutcomeStatus::Interrupted,
                 error: Some("turn exceeded the 1h wall-clock deadline".to_string()),
-                tokens: 0,
+                usage: Usage::default(),
             });
         }
     };
@@ -1434,6 +1435,9 @@ where
             ),
         }
     };
+    // The `move` closure would otherwise take `outcome` itself; only its
+    // usage is the write-back's.
+    let outcome_usage = outcome.usage.clone();
     let persist = if history.is_empty() {
         Ok(())
     } else {
@@ -1445,7 +1449,7 @@ where
                 &workspace,
                 &store_model,
                 &history[..],
-                outcome.tokens,
+                &outcome_usage,
                 system_prompt.as_ref(),
             )
         })
@@ -2007,7 +2011,7 @@ async fn pump_events<W>(
                 let outcome = PromptOutcome {
                     status,
                     error,
-                    tokens: u64::from(usage.input_tokens) + u64::from(usage.output_tokens),
+                    usage,
                 };
                 {
                     let mut sessions = lock_sessions(&shared.sessions);
@@ -2065,7 +2069,7 @@ async fn pump_events<W>(
                     let _ = pending.send(PromptOutcome {
                         status: TurnOutcomeStatus::Completed,
                         error: None,
-                        tokens: 0,
+                        usage: Usage::default(),
                     });
                 }
             }
@@ -2106,7 +2110,7 @@ async fn pump_events<W>(
                     let _ = pending.send(PromptOutcome {
                         status: TurnOutcomeStatus::Failed,
                         error: Some(message),
-                        tokens: 0,
+                        usage: Usage::default(),
                     });
                 }
             }
@@ -2228,10 +2232,11 @@ fn persist_turn(
     workspace: &Path,
     model: &str,
     messages: &[Message],
-    turn_tokens: u64,
+    turn_usage: &Usage,
     system_prompt: Option<&SystemPrompt>,
 ) -> std::io::Result<()> {
-    let saved = match store.load_session(session_id) {
+    let turn_tokens = u64::from(turn_usage.input_tokens) + u64::from(turn_usage.output_tokens);
+    let mut saved = match store.load_session(session_id) {
         Ok(existing) => {
             let total = existing.metadata.total_tokens.saturating_add(turn_tokens);
             update_session(existing, messages, total, None)
@@ -2249,6 +2254,7 @@ fn persist_turn(
         }
         Err(err) => return Err(err),
     };
+    saved.metadata.turn_usages.push(turn_usage.clone());
     store.save_session(&saved).map(|_| ())
 }
 
@@ -3104,7 +3110,11 @@ mod tests {
             &cwd,
             "test-model",
             &first_turn,
-            42,
+            &Usage {
+                input_tokens: 40,
+                output_tokens: 2,
+                ..Usage::default()
+            },
             Some(&SystemPrompt::Text("acp prompt".to_string())),
         )
         .unwrap();
@@ -3152,9 +3162,32 @@ mod tests {
             text("user", "again"),
             text("assistant", "yo"),
         ];
-        persist_turn(&store, "acp-1", &cwd, "test-model", &second_turn, 8, None).unwrap();
+        persist_turn(
+            &store,
+            "acp-1",
+            &cwd,
+            "test-model",
+            &second_turn,
+            &Usage {
+                input_tokens: 6,
+                output_tokens: 2,
+                prompt_cache_hit_tokens: Some(4),
+                ..Usage::default()
+            },
+            None,
+        )
+        .unwrap();
         let saved = store.load_session("acp-1").unwrap();
         assert_eq!(saved.metadata.total_tokens, 50);
+        assert_eq!(
+            saved.metadata.turn_usages.len(),
+            2,
+            "each write-back appends its turn's usage"
+        );
+        assert_eq!(
+            saved.metadata.turn_usages[1].prompt_cache_hit_tokens,
+            Some(4)
+        );
         assert_eq!(saved.metadata.message_count, 4);
         assert_eq!(saved.metadata.mode.as_deref(), Some("acp"));
         assert_eq!(saved.system_prompt.as_deref(), Some("acp prompt"));
@@ -3181,7 +3214,19 @@ mod tests {
             text("user", "from acp"),
             text("assistant", "ok"),
         ];
-        persist_turn(&store, "repl-1", &cwd, "test-model", &next_turn, 5, None).unwrap();
+        persist_turn(
+            &store,
+            "repl-1",
+            &cwd,
+            "test-model",
+            &next_turn,
+            &Usage {
+                input_tokens: 5,
+                ..Usage::default()
+            },
+            None,
+        )
+        .unwrap();
 
         let after = store.load_session("repl-1").unwrap();
         assert_eq!(after.system_prompt.as_deref(), Some("repl prompt"));
@@ -3782,7 +3827,10 @@ mod tests {
             &cwd,
             "test-model",
             &[text("user", "hi"), text("assistant", "yo")],
-            3,
+            &Usage {
+                input_tokens: 3,
+                ..Usage::default()
+            },
             None,
         )
         .unwrap();
@@ -3829,7 +3877,10 @@ mod tests {
             &cwd,
             "test-model",
             &[text("user", "hi"), text("assistant", "yo")],
-            3,
+            &Usage {
+                input_tokens: 3,
+                ..Usage::default()
+            },
             None,
         )
         .unwrap();
@@ -4455,7 +4506,7 @@ mod tests {
             &PromptOutcome {
                 status: TurnOutcomeStatus::Completed,
                 error: None,
-                tokens: 0,
+                usage: Usage::default(),
             },
         )
         .await
@@ -4472,7 +4523,10 @@ mod tests {
                 &PromptOutcome {
                     status,
                     error: None,
-                    tokens: 7,
+                    usage: Usage {
+                        input_tokens: 7,
+                        ..Usage::default()
+                    },
                 },
             )
             .await
@@ -4490,7 +4544,7 @@ mod tests {
             &PromptOutcome {
                 status: TurnOutcomeStatus::Failed,
                 error: Some("rate limited".to_string()),
-                tokens: 0,
+                usage: Usage::default(),
             },
         )
         .await

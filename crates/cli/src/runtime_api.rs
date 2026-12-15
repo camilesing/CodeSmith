@@ -3296,6 +3296,7 @@ mod tests {
                 parent_session_id: None,
                 forked_from_message_count: None,
                 cumulative_turn_secs: 0,
+                turn_usages: Vec::new(),
             },
             messages: vec![crate::models::Message {
                 role: "assistant".to_string(),
