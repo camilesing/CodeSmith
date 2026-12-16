@@ -6,9 +6,13 @@
 //! reachable by any other preset or `[desktop] enabled = false`.
 //!
 //! `codesmith ui` (the `Ui` subcommand, `codes ui` through the alias) is the
-//! developer entry: from inside a checkout it starts the dev stack — vite on
-//! :1420 (spawned unless something already serves there) plus the Tauri
-//! shell in the foreground — so one command replaces the two-terminal dance.
+//! developer entry: from inside a checkout it starts the Tauri shell in the
+//! foreground, so one command replaces the two-terminal dance. By default the
+//! shell embeds the built `desktop/ui/dist` and runs in release (cargo
+//! feature `tauri/custom-protocol`) — no vite, no esbuild, five processes
+//! instead of eight. `--dev` starts the dev stack instead: vite on :1420
+//! (spawned unless something already serves there) plus the debug shell
+//! loading from it, for frontend work.
 //!
 //! Known limitations: the decision reads the *resolved* preset name, so an
 //! `all` selection whose explicit keys deviate (reported as `diy`) still
@@ -17,7 +21,11 @@
 //! checks file existence only, not that the file is the right binary. The
 //! `ui` subcommand is checkout-scoped — an installed app still opens via
 //! preset `all` — and its :1420 readiness check is a bare TCP probe, so
-//! another listener on the port is reused as if it were vite.
+//! another listener on the port is reused as if it were vite. Its bundled
+//! mode notices a rebuilt dist only through `dist/index.html`'s mtime against
+//! the shell binary in the default target directory: a `CARGO_TARGET_DIR` /
+//! `build.target-dir` redirect disables the check, and a dist changed without
+//! `index.html` being rewritten is served stale until the shell recompiles.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -145,7 +153,7 @@ pub fn maybe_launch_desktop(preset: &str, config: &Config) -> Result<()> {
     }
 }
 
-// === `codesmith ui` — the dev-stack launcher ===============================
+// === `codesmith ui` — the shell launcher ====================================
 
 /// The dev stack's vite port (desktop/ui/vite.config.ts `server.port`; the
 /// Tauri shell's `devUrl` points here too).
@@ -178,31 +186,117 @@ async fn port_serving(port: u16) -> bool {
         .is_ok()
 }
 
-/// `codesmith ui` — start the desktop dev stack from the enclosing checkout
-/// and stay in the foreground: vite on :1420 (spawned unless something
-/// already serves there — the two-terminal habit keeps working), then the
-/// Tauri shell, which spawns its own `codesmith serve --http` backend. The
-/// backend binary is `[desktop] codesmith_path`, else this very binary (the
-/// same precedence the preset-`all` launch uses). A vite process this
+/// Extra `cargo run` arguments per mode. Bundled mode turns on the `tauri`
+/// crate's `custom-protocol` feature — the one switch its build script reads
+/// (`dev = !custom_protocol`; the debug/release profile plays no part) to
+/// stop loading `devUrl` and embed `frontendDist` instead — and builds
+/// release: the shell is not what a daily debug loop rebuilds, the backend
+/// is. Dev mode adds nothing: the debug shell loads from vite.
+fn shell_cargo_args(dev: bool) -> Vec<&'static str> {
+    if dev {
+        Vec::new()
+    } else {
+        vec!["--release", "--features", "tauri/custom-protocol"]
+    }
+}
+
+/// Where bundled mode's shell lands: cargo's default target directory of the
+/// standalone `desktop/src-tauri` crate.
+fn shell_release_binary(repo: &Path) -> PathBuf {
+    repo.join("desktop")
+        .join("src-tauri")
+        .join("target")
+        .join("release")
+        .join("codesmith-desktop")
+}
+
+async fn mtime(path: &Path) -> Option<std::time::SystemTime> {
+    tokio::fs::metadata(path).await.ok()?.modified().ok()
+}
+
+/// Make sure `desktop/ui/dist` exists and that the shell about to run embeds
+/// the current one.
+///
+/// tauri-build emits no `rerun-if-changed` for `frontendDist` and the shell
+/// embeds it at macro expansion, so a rebuilt dist on its own leaves a
+/// compiled shell serving the old UI. `vite build` rewrites `index.html`
+/// every run: its mtime against the shell binary's decides. A newer dist
+/// means a stale shell — `cargo clean -p` that one crate (the tauri
+/// dependency build stays cached) so the `cargo run` that follows recompiles
+/// it. A missing dist is built first; a missing shell is simply compiled.
+async fn prepare_bundled_dist(ui_dir: &Path, repo: &Path) -> Result<()> {
+    let index = ui_dir.join("dist").join("index.html");
+    if mtime(&index).await.is_none() {
+        println!("codesmith ui: desktop/ui/dist is missing — pnpm build first");
+        ensure_node_modules(ui_dir).await?;
+        pnpm(ui_dir, &["build"]).await?;
+    }
+    let shell = shell_release_binary(repo);
+    match (mtime(&index).await, mtime(&shell).await) {
+        (Some(dist), Some(binary)) if dist > binary => {
+            println!(
+                "codesmith ui: desktop/ui/dist is newer than the shell — recompiling the shell to re-embed it"
+            );
+            let manifest = repo.join("desktop").join("src-tauri").join("Cargo.toml");
+            let clean = tokio::process::Command::new("cargo")
+                .args([
+                    "clean",
+                    "-p",
+                    "codesmith-desktop",
+                    "--release",
+                    "--manifest-path",
+                ])
+                .arg(&manifest)
+                .stdin(Stdio::null())
+                .status()
+                .await
+                .with_context(|| {
+                    format!("cargo clean -p codesmith-desktop {}", manifest.display())
+                })?;
+            if !clean.success() {
+                bail!("cargo clean -p codesmith-desktop failed with {clean}");
+            }
+        }
+        (_, None) => {
+            println!("codesmith ui: no release shell yet — the first build takes a few minutes")
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// `codesmith ui` — start the desktop shell from the enclosing checkout and
+/// stay in the foreground. The backend binary is `[desktop] codesmith_path`,
+/// else this very binary (the same precedence the preset-`all` launch uses).
+///
+/// Bundled (default): the shell embeds `desktop/ui/dist` (see
+/// `prepare_bundled_dist`) and cargo runs it in release with
+/// `tauri/custom-protocol`; nothing serves :1420. `--dev`: vite on :1420
+/// (spawned unless something already serves there — the two-terminal habit
+/// keeps working) plus the debug shell loading from it. A vite process this
 /// command started is killed when the shell exits; one it reused is left
-/// alone. Ctrl-C in the terminal reaches all three (they share the
-/// foreground process group).
-pub async fn run_dev_ui(config: &Config) -> Result<()> {
+/// alone. Ctrl-C in the terminal reaches everything spawned here (they share
+/// the foreground process group).
+pub async fn run_ui(config: &Config, dev: bool) -> Result<()> {
     let cwd = std::env::current_dir().context("read the current directory")?;
     let repo = find_repo_root(cwd).with_context(|| {
-        "codesmith ui runs the desktop dev stack and needs a CodeSmith checkout \
+        "codesmith ui runs the desktop shell and needs a CodeSmith checkout \
          (it looks for desktop/src-tauri walking up from the current directory). \
          Run it from inside the repository, or see docs/DESKTOP.md; an \
          installed app opens with preset `all` instead."
     })?;
     let ui_dir = repo.join("desktop").join("ui");
 
-    let mut vite = if port_serving(DEV_UI_PORT).await {
-        println!("codesmith ui: :{DEV_UI_PORT} already serving — reusing it");
-        None
+    let mut vite = None;
+    if dev {
+        if port_serving(DEV_UI_PORT).await {
+            println!("codesmith ui: :{DEV_UI_PORT} already serving — reusing it");
+        } else {
+            vite = Some(start_vite(&ui_dir).await?);
+        }
     } else {
-        Some(start_vite(&ui_dir).await?)
-    };
+        prepare_bundled_dist(&ui_dir, &repo).await?;
+    }
 
     let codesmith_path = config
         .desktop
@@ -212,8 +306,9 @@ pub async fn run_dev_ui(config: &Config) -> Result<()> {
         .or_else(|| std::env::current_exe().ok())
         .context("resolve the codesmith binary for the desktop backend")?;
     let tauri_manifest = repo.join("desktop").join("src-tauri").join("Cargo.toml");
+    let mode = if dev { "dev" } else { "bundled" };
     println!(
-        "codesmith ui: starting the desktop shell (backend {})",
+        "codesmith ui: starting the desktop shell ({mode}; backend {})",
         codesmith_path.display()
     );
     // Foreground with inherited stdio: the shell's and backend's logs belong
@@ -222,6 +317,7 @@ pub async fn run_dev_ui(config: &Config) -> Result<()> {
         .arg("run")
         .arg("--manifest-path")
         .arg(&tauri_manifest)
+        .args(shell_cargo_args(dev))
         .env("CODESMITH_DESKTOP_CODESMITH", &codesmith_path)
         .status()
         .await
@@ -236,6 +332,41 @@ pub async fn run_dev_ui(config: &Config) -> Result<()> {
     Ok(())
 }
 
+/// `pnpm install` when `desktop/ui` has no node_modules — every pnpm entry
+/// point used here (`run stage`, `build`, vite itself) needs them.
+async fn ensure_node_modules(ui_dir: &Path) -> Result<()> {
+    if ui_dir
+        .join("node_modules")
+        .join(".bin")
+        .join("vite")
+        .exists()
+    {
+        return Ok(());
+    }
+    println!("codesmith ui: desktop/ui has no node_modules — pnpm install first");
+    pnpm(ui_dir, &["install"]).await
+}
+
+/// `pnpm --dir <ui_dir> <args…>` to completion, stdin closed; a non-zero
+/// exit fails loud with the desktop docs as the pointer.
+async fn pnpm(ui_dir: &Path, args: &[&str]) -> Result<()> {
+    let status = tokio::process::Command::new("pnpm")
+        .arg("--dir")
+        .arg(ui_dir)
+        .args(args)
+        .stdin(Stdio::null())
+        .status()
+        .await
+        .with_context(|| format!("pnpm {} in {}", args.join(" "), ui_dir.display()))?;
+    if !status.success() {
+        bail!(
+            "pnpm {} failed with {status} — see docs/DESKTOP.md",
+            args.join(" ")
+        );
+    }
+    Ok(())
+}
+
 /// Run the two halves of `desktop/ui`'s `dev` script — `pnpm run stage`,
 /// then vite — (installing first when node_modules is absent) and wait until
 /// :1420 answers or the child dies.
@@ -246,37 +377,8 @@ pub async fn run_dev_ui(config: &Config) -> Result<()> {
 /// vite's entry; it resolves because vite is a direct dependency of
 /// `desktop/ui` (pnpm exposes only direct dependencies at that depth).
 async fn start_vite(ui_dir: &Path) -> Result<tokio::process::Child> {
-    if !ui_dir
-        .join("node_modules")
-        .join(".bin")
-        .join("vite")
-        .exists()
-    {
-        println!("codesmith ui: desktop/ui has no node_modules — pnpm install first");
-        let install = tokio::process::Command::new("pnpm")
-            .arg("--dir")
-            .arg(ui_dir)
-            .arg("install")
-            .stdin(Stdio::null())
-            .status()
-            .await
-            .with_context(|| format!("pnpm install in {}", ui_dir.display()))?;
-        if !install.success() {
-            bail!("pnpm install failed with {install} — see docs/DESKTOP.md");
-        }
-    }
-    let stage = tokio::process::Command::new("pnpm")
-        .arg("--dir")
-        .arg(ui_dir)
-        .arg("run")
-        .arg("stage")
-        .stdin(Stdio::null())
-        .status()
-        .await
-        .with_context(|| format!("pnpm run stage in {}", ui_dir.display()))?;
-    if !stage.success() {
-        bail!("pnpm run stage failed with {stage} — see docs/DESKTOP.md");
-    }
+    ensure_node_modules(ui_dir).await?;
+    pnpm(ui_dir, &["run", "stage"]).await?;
     // kill_on_drop is the secondary cleanup for unusual exit paths; the
     // normal one is the explicit start_kill after the shell exits.
     let mut child = tokio::process::Command::new("node")
@@ -369,6 +471,18 @@ mod tests {
             }
             other => panic!("expected Fail, got {other:?}"),
         }
+    }
+
+    /// The agreed default: `codes ui` embeds the built dist — no vite, no
+    /// esbuild — which is the tauri `custom-protocol` feature and a release
+    /// profile; `--dev` is the only way back to the dev stack.
+    #[test]
+    fn bundled_is_the_default_and_dev_is_opt_in() {
+        assert_eq!(
+            shell_cargo_args(false),
+            vec!["--release", "--features", "tauri/custom-protocol"]
+        );
+        assert!(shell_cargo_args(true).is_empty());
     }
 
     #[test]

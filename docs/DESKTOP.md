@@ -127,13 +127,17 @@ a broken asset logs and keeps the default icon.
 Requirements: Rust (repo toolchain), Node + pnpm, and a built `codesmith`
 binary (`cargo build -p codesmith-cli`).
 
-One command from anywhere inside the checkout runs the dev stack (steps 2–3
-below; reuses a vite already serving on :1420, installs first when
-node_modules is missing, and defaults the backend to the `codesmith` that
-ran it — `[desktop] codesmith_path` overrides):
+One command from anywhere inside the checkout runs the shell (step 3b below:
+the UI embedded from `desktop/ui/dist`, built first when missing and the
+shell recompiled when a newer dist outdates it; release profile, five
+processes, no vite; defaults the backend to the `codesmith` that ran it —
+`[desktop] codesmith_path` overrides). `--dev` runs the full dev stack
+instead (steps 2–3; reuses a vite already serving on :1420, installs first
+when node_modules is missing):
 
 ```sh
 codesmith ui        # or: codes ui
+codesmith ui --dev  # vite + debug shell
 ```
 
 ```sh
@@ -148,6 +152,11 @@ cd desktop/ui && pnpm install && pnpm dev        # vite on :1420
 # 3. desktop shell (bridge on :1421, spawns codesmith serve --http)
 CODESMITH_DESKTOP_CODESMITH=<repo>/target/debug/codesmith \
   cargo run --manifest-path desktop/src-tauri/Cargo.toml
+# 3b. the same shell with the built dist embedded — no vite (what
+#     `codesmith ui` runs by default); `tauri/custom-protocol` is the switch
+#     that makes Tauri embed frontendDist instead of loading devUrl
+CODESMITH_DESKTOP_CODESMITH=<repo>/target/debug/codesmith \
+  cargo run --release --manifest-path desktop/src-tauri/Cargo.toml --features tauri/custom-protocol
 # release bundle (what preset=all looks for)
 cargo tauri build --manifest-path desktop/src-tauri/Cargo.toml
 ```

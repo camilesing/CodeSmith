@@ -25,7 +25,7 @@ codesmith fork <SESSION_ID>                       # fork a saved session into a 
 codesmith serve --http                            # HTTP/SSE API server
 codesmith serve --mobile                          # LAN mobile control page; token-gated by default
 codesmith serve --acp                             # ACP stdio adapter for Zed/custom agents
-codesmith ui                                      # 从本 checkout 拉起桌面开发栈（vite + 壳；也可 `codes ui`）
+codesmith ui                                      # 从本 checkout 拉起桌面壳，内嵌已构建 UI（无 vite）；`--dev` 走 vite；也可 `codes ui`
 codesmith pr <N>                                  # fetch PR and pre-seed review prompt
 codesmith mcp list                                # list configured MCP servers
 codesmith mcp validate                            # validate MCP config/connectivity
@@ -259,9 +259,12 @@ REPL。找不到应用时启动 fail-loud，错误信息带构建指引（在 `d
 平台安装位置。
 
 `codesmith ui`（或 `codes ui`）是同一 UI 的开发者入口：在 checkout 内
-执行，拉起开发栈——:1420 上的 vite（已有服务在听则复用）加前台 Tauri
-壳——壳按上述方式自行 spawn 后端。已安装应用仍走 preset `all`；`ui`
-需要 checkout。
+执行，前台拉起 Tauri 壳——壳按上述方式自行 spawn 后端。默认壳内嵌已构建
+的 `desktop/ui/dist`（`pnpm --dir desktop/ui build` 刷新；缺失时先构建，
+dist 比壳新时重编壳）并以 release 运行——不起 vite、不起 esbuild，进程数
+从 8 降到 5。`codesmith ui --dev` 改走开发栈：:1420 上的 vite（已有服务
+在听则复用）加从它加载的 debug 壳，供改前端用。已安装应用仍走 preset
+`all`；`ui` 需要 checkout。
 
 ## 模型选择
 

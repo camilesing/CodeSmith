@@ -108,12 +108,15 @@ LICENSE 原样拷贝；MIT 声明与署名保留在 `ui/vendor/THIRD_PARTY_NOTIC
 依赖：Rust（仓库 toolchain）、Node + pnpm、已构建的 `codesmith` 二进制
 （`cargo build -p codesmith-cli`）。
 
-在 checkout 内任意位置一条命令拉起开发栈（即下面的 2–3 步；:1420 已有
-vite 在听则复用、缺 node_modules 时先 install、后端默认用执行命令的
-`codesmith` 本体——`[desktop] codesmith_path` 可覆盖）：
+在 checkout 内任意位置一条命令拉起桌面壳（即下面的 3b 步：壳内嵌
+`desktop/ui/dist`——缺失时先构建、dist 比壳新时重编壳；release 运行，5 个
+进程、不起 vite；后端默认用执行命令的 `codesmith` 本体——`[desktop]
+codesmith_path` 可覆盖）。`--dev` 改走完整开发栈（即下面的 2–3 步；:1420
+已有 vite 在听则复用、缺 node_modules 时先 install）：
 
 ```sh
 codesmith ui        # 或：codes ui
+codesmith ui --dev  # vite + debug 壳
 ```
 
 ```sh
@@ -127,6 +130,10 @@ cd desktop/ui && pnpm install && pnpm dev        # vite :1420
 # 3. 桌面壳（桥 :1421，自行 spawn codesmith serve --http）
 CODESMITH_DESKTOP_CODESMITH=<repo>/target/debug/codesmith \
   cargo run --manifest-path desktop/src-tauri/Cargo.toml
+# 3b. 同一个壳，内嵌已构建的 dist——不起 vite（\`codesmith ui\` 默认跑的就是
+#     这条）；\`tauri/custom-protocol\` 是让 Tauri 改嵌 frontendDist、不再加载 devUrl 的开关
+CODESMITH_DESKTOP_CODESMITH=<repo>/target/debug/codesmith \
+  cargo run --release --manifest-path desktop/src-tauri/Cargo.toml --features tauri/custom-protocol
 # 发布包（preset=all 查找的目标）
 cargo tauri build --manifest-path desktop/src-tauri/Cargo.toml
 ```

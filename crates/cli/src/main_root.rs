@@ -218,10 +218,15 @@ The command prints the completion script to stdout; redirect it to a path your s
     Dashboard,
     /// Create default AGENTS.md in current directory
     Init,
-    /// Start the desktop dev stack from this checkout: vite on :1420
-    /// (started if not already serving) plus the Tauri shell in the
-    /// foreground. `codes ui` through the alias.
-    Ui,
+    /// Start the desktop shell from this checkout with the bundled UI
+    /// (desktop/ui/dist, built when missing; no vite). `--dev` runs the dev
+    /// stack instead: vite on :1420 plus the shell loading from it. `codes ui`
+    /// through the alias.
+    Ui {
+        /// Dev stack: vite on :1420 plus the debug shell, HMR included
+        #[arg(long)]
+        dev: bool,
+    },
     /// Save a DeepSeek API key to the shared user config
     Login {
         /// API key to store (otherwise read from stdin)
@@ -1348,9 +1353,9 @@ pub(crate) async fn real_main() -> Result<()> {
                     unreachable!("server mode count checked above")
                 }
             }
-            Commands::Ui => {
+            Commands::Ui { dev } => {
                 let config = load_config_from_cli(&cli)?;
-                crate::desktop::run_dev_ui(&config).await
+                crate::desktop::run_ui(&config, dev).await
             }
             Commands::Resume { session_id, last } => {
                 let config = load_config_from_cli(&cli)?;
