@@ -2127,6 +2127,12 @@ pub fn load_project_config(workspace: &Path) -> Option<ConfigToml> {
     if path.exists()
         && let Ok(raw) = fs::read_to_string(&path)
     {
+        // A file naming a model key under both spellings parses (the current
+        // name wins), as the user-level file does.
+        let (raw, former) = resolve_former_model_keys(&raw);
+        for warning in &former {
+            tracing::warn!(target: "codesmith::config", path = %path.display(), "{warning}");
+        }
         return toml::from_str(&raw).ok();
     }
     None
