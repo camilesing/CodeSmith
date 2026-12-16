@@ -558,8 +558,12 @@ Known limitations of the current implementation:
   Registrations persist at
   `~/.codesmith/desktop/workspaces.json` (atomic rename; a corrupt file logs
   and degrades to the default workspace). The bridge cwd is the implicit
-  default workspace (id `codesmith-default`); `rename`, `delete`,
-  `insertBefore`, and the per-workspace session order persist. Sessions group
+  default workspace (id `codesmith-default`); every other registration
+  draws a fresh `ws_<16 hex>` id at `create` — never a digest of the path,
+  because the vendored client forgets an id it has seen deleted and a
+  re-adopted directory under its old id stayed invisible until a reload;
+  `rename`, `delete`, `insertBefore`, and the per-workspace session order
+  persist. Sessions group
   by the runtime thread's own `workspace` path, not by creation order:
   `session/create` accepts `{workspaceId}` (or `{cwd}`) and posts it to
   `/v1/threads`; a reused blank is returned only while it has no turns. A

@@ -2817,6 +2817,22 @@ mod tests {
         .await;
         assert_eq!(deleted["value"]["deleted"], true, "{deleted}");
 
+        // Re-adopting the deleted directory is a new row under a new id: the
+        // vendored client forgets an id it has seen deleted, so the old id
+        // would come back invisible (found in the desktop).
+        let readopted = dispatch(
+            &host,
+            "workspace/create",
+            &json!({ "args": { "request": { "path": workspace } } }),
+        )
+        .await;
+        assert_eq!(readopted["value"]["created"], true, "{readopted}");
+        assert_ne!(
+            readopted["value"]["workspace"]["workspaceId"],
+            json!(workspace_id),
+            "a deleted workspace id is never reused"
+        );
+
         let list = dispatch(&host, "session/list", &json!({})).await;
         let row = &list["value"]["items"][0];
         assert_eq!(row["formatStatus"], "current", "{list}");

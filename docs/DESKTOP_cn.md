@@ -441,8 +441,10 @@ fail-loud 并附构建指引；`[desktop] enabled = false` 显式退出。被拉
   同一组目录流槽位、同时打开两套对话框。注册表持久化在
   `~/.codesmith/desktop/workspaces.json`（原子 rename；损坏文件记录日志并
   回落到默认工作区）。桥进程 cwd 是隐式默认工作区（id
-  `codesmith-default`）；`rename`、`delete`、`insertBefore` 与逐工作区会话
-  顺序均持久化。会话按运行时线程自身的 `workspace` 路径分组，而非创建
+  `codesmith-default`）；其余注册在 `create` 时取一个全新的
+  `ws_<16 hex>` id——绝不是路径摘要：vendored 客户端会忘掉它见过被删除的
+  id，同一目录在旧 id 下重新采纳会一直不可见直到刷新；`rename`、
+  `delete`、`insertBefore` 与逐工作区会话顺序均持久化。会话按运行时线程自身的 `workspace` 路径分组，而非创建
   顺序：`session/create` 接受 `{workspaceId}`（或 `{cwd}`）并传给
   `/v1/threads`；被复用的空白会话仅在没有 turn 时返回。删除工作区会保留
   目录与会话日志，其会话落到客户端的 Ungrouped 桶。`directoryPicker/pick`

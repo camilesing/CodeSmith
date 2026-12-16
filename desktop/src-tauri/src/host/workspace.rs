@@ -33,8 +33,10 @@
 //! - `create {path}` → `{workspace, created}`; `rename {workspaceId, title}`
 //!   → `{workspace}`; `delete {workspaceId}` → `{deleted:true}`;
 //!   `insertBefore {workspaceId, beforeWorkspaceId?}` → `{workspaceIds}`.
-//!   The directory must be absolute, existing, and a directory. Mutations
-//!   echo the complete `workspace/follow` baseline as a `replace` increment.
+//!   The directory must be absolute, existing, and a directory. A
+//!   registration draws its id at `create` and an id is never reused (the
+//!   vendored client forgets an id it has seen deleted). Mutations echo the
+//!   complete `workspace/follow` baseline as a `replace` increment.
 //! - `insertSessionBefore {workspaceId, sessionId, beforeSessionId?}` → the
 //!   updated workspace view; an unknown workspace → `workspace/not-found`,
 //!   an unknown session or anchor → `workspace/move-invalid`.
@@ -324,27 +326,19 @@ fn paths_match(left: &Path, right: &Path) -> bool {
     normalize_path(left) == normalize_path(right)
 }
 
-/// One stable id per directory path: the bridge's default cwd keeps the
-/// historical id (so a client's persisted selection survives), everything
-/// else is a short FNV-1a digest of the canonical path.
+/// A fresh id per registration. The bridge's default cwd keeps the historical
+/// id (so a client's persisted selection survives); everything else draws a
+/// random `ws_<16 hex>` — the registry is the id's home, never the path.
+/// Found in the desktop: a path-derived id came back after the directory was
+/// deleted and re-adopted in one client lifetime, and the vendored model
+/// drops any id it has seen deleted ("Host Workspace ids are never reused"),
+/// so the row stayed invisible until a reload.
 fn workspace_id_for(path: &Path, default_path: &Path) -> String {
     if paths_match(path, default_path) {
         super::DEFAULT_WORKSPACE_ID.to_string()
     } else {
-        format!(
-            "ws_{:016x}",
-            fnv1a(normalize_path(path).to_string_lossy().as_bytes())
-        )
+        format!("ws_{}", &uuid::Uuid::new_v4().simple().to_string()[..16])
     }
-}
-
-fn fnv1a(bytes: &[u8]) -> u64 {
-    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
-    for byte in bytes {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    hash
 }
 
 fn workspace_title(path: &Path) -> String {
@@ -1064,7 +1058,7 @@ mod tests {
     }
 
     #[test]
-    fn workspace_ids_keep_the_legacy_default_and_hash_custom_paths() {
+    fn workspace_ids_keep_the_legacy_default_and_never_reuse_a_custom_one() {
         let cwd = PathBuf::from("/work/project");
         assert_eq!(
             workspace_id_for(&cwd, &cwd),
@@ -1078,12 +1072,16 @@ mod tests {
         let custom = PathBuf::from("/work/other");
         let id = workspace_id_for(&custom, &cwd);
         assert!(id.starts_with("ws_"));
-        assert_eq!(
+        assert_eq!(id.len(), "ws_".len() + 16, "{id}");
+        // The vendored client drops an id it has seen deleted, so a
+        // directory removed and re-adopted must come back under a new id —
+        // the path hash came back under the old one and the row was
+        // invisible until a reload.
+        assert_ne!(
             id,
             workspace_id_for(&custom, &cwd),
-            "the id is a pure function of the path"
+            "every registration draws a fresh id"
         );
-        assert_ne!(id, workspace_id_for(&PathBuf::from("/work/third"), &cwd));
     }
 
     #[test]
