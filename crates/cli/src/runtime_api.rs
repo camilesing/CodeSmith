@@ -1254,7 +1254,7 @@ async fn list_threads_summary(
     if search.is_none()
         && let Some(store) = state.state_index.as_ref()
     {
-        let (sessions, mtime_ok) = session_file_stamps(&state).await;
+        let (sessions, mtime_ok) = summary_file_stamps(&state).await;
         let store = store.clone();
         let stamps = sessions.clone();
         let fresh_store = store.clone();
@@ -1321,39 +1321,54 @@ async fn list_threads_summary(
     Ok(Json(rows))
 }
 
-/// Every session file's `(id, mtime)`, plus whether every stamp could be
-/// read (a directory that cannot be listed is not fresh — the file scan
-/// runs and reports the real error).
-async fn session_file_stamps(state: &RuntimeApiState) -> (Vec<(String, i64)>, bool) {
-    let store = state.sessions.clone();
+/// Every `(id, mtime)` a summary row reads: the session files, and the
+/// runtime's thread and turn records — a thread created, renamed or archived,
+/// or a turn starting, writes one of those and no session file, so stamps
+/// over the sessions alone never saw a new thread until its first turn
+/// completed. Plus whether every stamp could be read (a directory that
+/// cannot be listed is not fresh — the file scan runs and reports the real
+/// error).
+async fn summary_file_stamps(state: &RuntimeApiState) -> (Vec<(String, i64)>, bool) {
+    let mut dirs = vec![state.sessions.sessions_dir().to_path_buf()];
+    dirs.extend(state.runtime_threads.store().summary_stamp_dirs());
     tokio::task::spawn_blocking(move || {
-        let dir = store.sessions_dir().to_path_buf();
         let mut stamps = Vec::new();
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            return (stamps, false);
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().is_none_or(|ext| ext != "json") {
-                continue;
-            }
-            let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
-                continue;
-            };
-            let Ok(meta) = entry.metadata() else {
-                return (stamps, false);
-            };
-            let mtime = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map_or(0, |d| d.as_secs() as i64);
-            stamps.push((stem.to_string(), mtime));
+        let mut ok = true;
+        for dir in dirs {
+            ok &= stamp_json_dir(&dir, &mut stamps);
         }
-        (stamps, true)
+        (stamps, ok)
     })
     .await
     .unwrap_or((Vec::new(), false))
+}
+
+/// `(stem, mtime)` in whole seconds of every `.json` file directly under
+/// `dir`; `false` when the directory cannot be listed or a file's metadata
+/// cannot be read.
+fn stamp_json_dir(dir: &std::path::Path, stamps: &mut Vec<(String, i64)>) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().is_none_or(|ext| ext != "json") {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+            continue;
+        };
+        let Ok(meta) = entry.metadata() else {
+            return false;
+        };
+        let mtime = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0, |d| d.as_secs() as i64);
+        stamps.push((stem.to_string(), mtime));
+    }
+    true
 }
 
 /// Rewrite the index from freshly built summaries. Sessions are grouped by
@@ -5214,9 +5229,11 @@ mod tests {
     /// The index is rebuilt by whichever listing found it stale, so it must
     /// hold every row, archived included: an `archived_only` rebuild used to
     /// write an archived-only index, and the next default listing — finding
-    /// it fresh — answered empty.
+    /// it fresh — answered empty. And a thread created after the reconcile
+    /// must be listed: only session files were stamped, so a runtime-only
+    /// thread (no session file yet) never invalidated the index.
     #[tokio::test]
-    async fn summary_index_answers_every_filter_whatever_filter_rebuilt_it() -> Result<()> {
+    async fn summary_index_answers_every_filter_and_sees_a_new_thread() -> Result<()> {
         /// The listing's ids as a set: order is the client's concern.
         async fn summary_ids(
             state: &RuntimeApiState,
@@ -5292,7 +5309,8 @@ mod tests {
             state.sessions.save_session(&session)?;
         }
         let past = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000);
-        let stamped = vec![sessions_dir];
+        let mut stamped = vec![sessions_dir];
+        stamped.extend(state.runtime_threads.store().summary_stamp_dirs());
         for dir in stamped {
             for entry in fs::read_dir(&dir)? {
                 let path = entry?.path();
@@ -5312,7 +5330,7 @@ mod tests {
         );
         // …and the next default listing finds it fresh: it must still see the
         // active thread, not the archived-only set the rebuild wrote.
-        let (stamps, stamped_ok) = session_file_stamps(&state).await;
+        let (stamps, stamped_ok) = summary_file_stamps(&state).await;
         assert!(
             stamped_ok
                 && state
@@ -5329,6 +5347,13 @@ mod tests {
         assert_eq!(
             summary_ids(&state, &include_archived).await?,
             std::collections::BTreeSet::from([active.id.clone(), archived.id.clone()])
+        );
+        // A thread created since the reconcile is a runtime record alone: it
+        // must invalidate the index and be listed.
+        let created = state.runtime_threads.create_thread(new_thread()).await?;
+        assert_eq!(
+            summary_ids(&state, &default_filter).await?,
+            std::collections::BTreeSet::from([active.id.clone(), created.id.clone()])
         );
         Ok(())
     }

@@ -498,6 +498,13 @@ impl RuntimeThreadStore {
         Ok(self.thread_path(thread_id)?.exists())
     }
 
+    /// The record directories a summary row reads: thread records and turn
+    /// records (items and events never change one). Freshness stamps.
+    #[must_use]
+    pub fn summary_stamp_dirs(&self) -> [PathBuf; 2] {
+        [self.threads_dir.clone(), self.turns_dir.clone()]
+    }
+
     pub fn save_turn(&self, turn: &TurnRecord) -> Result<()> {
         validated_record_id(&turn.thread_id, "thread id")?;
         write_json_atomic(&self.turn_path(&turn.id)?, turn)
@@ -1778,6 +1785,13 @@ impl RuntimeThreadManager {
     #[must_use]
     pub fn subscribe_events(&self) -> broadcast::Receiver<RuntimeEventRecord> {
         self.event_tx.subscribe()
+    }
+
+    /// The runtime's file store — its record directories feed the summary
+    /// list's freshness stamps (`runtime_api::summary_file_stamps`).
+    #[must_use]
+    pub fn store(&self) -> &RuntimeThreadStore {
+        &self.store
     }
 
     async fn emit_event(
