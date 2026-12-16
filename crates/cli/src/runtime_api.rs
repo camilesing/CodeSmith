@@ -1298,6 +1298,10 @@ async fn list_threads_summary(
         }
     }
 
+    // The watermark is the scan's start, not its end: a record written while
+    // the scan ran is at or after it and reads as newer, never as already
+    // indexed (see `reconcile_workspace_index`).
+    let scan_started = chrono::Utc::now().timestamp();
     let built = build_thread_summaries_from_files(
         &state,
         ThreadSummaryBuild {
@@ -1311,7 +1315,7 @@ async fn list_threads_summary(
     // untruncated list; the response is the client's page.
     if search.is_none()
         && let Some(store) = state.state_index.as_ref()
-        && let Err(err) = reconcile_workspace_index(store, &built)
+        && let Err(err) = reconcile_workspace_index(store, &built, scan_started)
     {
         tracing::warn!(%err, "workspace index reconcile skipped");
     }
@@ -1359,16 +1363,18 @@ async fn session_file_stamps(state: &RuntimeApiState) -> (Vec<(String, i64)>, bo
 /// their workspace (a runtime row without one falls under the file path
 /// the session metadata names); each group keeps the most recent
 /// `RECENT_SESSIONS_PER_WORKSPACE` rows, and the whole set is replaced.
+/// `indexed_at` is the scan's start (whole seconds) — the watermark the
+/// freshness check compares record mtimes against.
 fn reconcile_workspace_index(
     store: &codesmith_state::StateStore,
     rows: &[ThreadSummary],
+    indexed_at: i64,
 ) -> anyhow::Result<()> {
     use std::collections::HashMap;
     let mut by_ws: HashMap<PathBuf, Vec<&ThreadSummary>> = HashMap::new();
     for row in rows {
         by_ws.entry(row.workspace.clone()).or_default().push(row);
     }
-    let indexed_at = chrono::Utc::now().timestamp();
     let workspaces: Vec<codesmith_state::IndexedWorkspace> = by_ws
         .into_iter()
         .map(|(workspace, mut sessions)| {

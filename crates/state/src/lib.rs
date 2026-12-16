@@ -1361,12 +1361,14 @@ impl StateStore {
         ))
     }
 
-    /// Whether the index can still answer the hot list. Fresh means:
-    /// every indexed session still exists on disk with an mtime no newer
-    /// than the last reconcile, and no session file is newer than it either
-    /// (a new or edited session could enter a workspace's recent five).
-    /// Sessions on disk that the index does not carry are fine — the index
-    /// keeps only each workspace's recent rows, by design.
+    /// Whether the index can still answer the hot list. Fresh means: every
+    /// indexed session still exists on disk, and no record is newer than the
+    /// last reconcile — `indexed_at` is the scan's start in whole seconds,
+    /// so a record with an mtime in that same second counts as newer (it may
+    /// have been written after the scan read it). A new or edited record
+    /// could enter a workspace's recent five. Records on disk that the index
+    /// does not carry are fine — the index keeps only each workspace's
+    /// recent rows, by design.
     pub fn workspace_index_is_fresh(&self, sessions: &[(String, i64)]) -> Result<bool> {
         let conn = self.conn()?;
         let indexed_at: Option<i64> = conn
@@ -1377,9 +1379,11 @@ impl StateStore {
         let Some(indexed_at) = indexed_at else {
             return Ok(false);
         };
-        // Any file written after the last reconcile may change a recent
-        // five — one whole-list check, before the per-row lookups.
-        if sessions.iter().any(|(_, mtime)| *mtime > indexed_at) {
+        // Any record written at or after the scan began may change a recent
+        // five — one whole-list check, before the per-row lookups. `>=`: a
+        // record stamped in the scan's own second may postdate the scan's
+        // read of it (second-granular mtimes cannot order the two).
+        if sessions.iter().any(|(_, mtime)| *mtime >= indexed_at) {
             return Ok(false);
         }
         // Every indexed row must still exist (a deleted session would
@@ -1405,6 +1409,8 @@ pub struct IndexedWorkspace {
     pub session_count: usize,
     /// Unix microseconds of the most recently updated session in this workspace.
     pub last_session_updated_at: i64,
+    /// Unix seconds of the scan's start that wrote this row (see
+    /// [`StateStore::workspace_index_is_fresh`]).
     pub indexed_at: i64,
     /// The most recent `RECENT_SESSIONS_PER_WORKSPACE` sessions, newest first.
     pub recent_sessions: Vec<IndexedSession>,
@@ -1648,6 +1654,12 @@ mod tests {
                 .workspace_index_is_fresh(&[("s1".to_string(), 1_001)])
                 .expect("stale"),
             "a session file newer than the index forces a rebuild"
+        );
+        assert!(
+            !store
+                .workspace_index_is_fresh(&[("s1".to_string(), 1_000), ("s2".to_string(), 1_000)])
+                .expect("stale"),
+            "a record stamped in the index's own second may postdate the scan — rebuild"
         );
         assert!(
             store
