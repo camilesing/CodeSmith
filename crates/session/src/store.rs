@@ -1540,10 +1540,13 @@ pub fn truncate_id(id: &str) -> &str {
 
 /// Strip a leading `<turn_meta>...</turn_meta>` block from saved user text.
 ///
-/// Older sessions can have turn metadata prefixed to the first user message.
-/// The session picker and generated session titles should show the user's
-/// prompt, not the cache/debug envelope.
-fn extract_user_prompt(raw: &str) -> &str {
+/// The engine frames every prompt with the block (date, cwd, working set —
+/// `engine::turn_meta`) as the first content block of the stored user message,
+/// and older sessions carry it inline in the first text block. It is
+/// model-facing context the user never typed, so everything that shows a
+/// prompt to a person — session titles, the session picker, and the runtime's
+/// thread-detail replay of a saved session — reads user text through here.
+pub fn extract_user_prompt(raw: &str) -> &str {
     let trimmed = raw.trim_start();
     let Some(after_open) = trimmed.strip_prefix("<turn_meta>") else {
         return trimmed;

@@ -66,7 +66,7 @@ use codesmith_agent_runtime::tool_state::goal::{
 };
 use codesmith_session::store::{
     FileSessionStore, SavedSession, SessionMetadata, create_saved_session_with_id_and_mode,
-    update_session,
+    extract_user_prompt, update_session,
 };
 
 mod subagent_journal;
@@ -3176,7 +3176,15 @@ fn prompt_text(message: &Message) -> Option<String> {
         .content
         .iter()
         .filter_map(|block| match block {
-            ContentBlock::Text { text, .. } if !text.trim().is_empty() => Some(text.as_str()),
+            ContentBlock::Text { text, .. } => {
+                // The engine stores a prompt as [`<turn_meta>` envelope, text]
+                // (older sessions: the envelope inline in the text). The envelope
+                // is model-facing context the user never typed; strip it the way
+                // `derive_title` does, so a client replaying the turn sees what
+                // the live `user/message` carried — the user's input alone.
+                let prompt = extract_user_prompt(text);
+                (!prompt.is_empty()).then_some(prompt)
+            }
             _ => None,
         })
         .collect::<Vec<_>>()
@@ -6581,6 +6589,82 @@ pub(crate) mod tests {
         assert_eq!(
             detail.thread.latest_turn_id,
             detail.turns.last().map(|t| t.id.clone())
+        );
+    }
+
+    /// The engine frames every prompt as [`<turn_meta>` envelope, prompt text]
+    /// (`engine::turn_meta`): the envelope is model-facing context the user
+    /// never typed. The live `user/message` carries the raw input, so a replay
+    /// that showed the envelope read as the message changing after a reload
+    /// (desktop: `thr_a5795570`, the working-set block above the prompt).
+    #[test]
+    fn saved_session_projection_strips_the_turn_meta_envelope() {
+        let envelope = "<turn_meta>\nCurrent local date: 2026-12-16\nWorking directory: /tmp/projected\n</turn_meta>";
+        let messages = vec![
+            Message {
+                role: "user".to_string(),
+                content: vec![
+                    ContentBlock::Text {
+                        text: envelope.to_string(),
+                        cache_control: None,
+                    },
+                    ContentBlock::Text {
+                        text: "fix it".to_string(),
+                        cache_control: None,
+                    },
+                ],
+            },
+            Message {
+                role: "assistant".to_string(),
+                content: vec![ContentBlock::Text {
+                    text: "done".to_string(),
+                    cache_control: None,
+                }],
+            },
+            // Older sessions carry the envelope inline in the first text block.
+            Message {
+                role: "user".to_string(),
+                content: vec![ContentBlock::Text {
+                    text: format!("{envelope}\nagain"),
+                    cache_control: None,
+                }],
+            },
+            Message {
+                role: "assistant".to_string(),
+                content: vec![ContentBlock::Text {
+                    text: "bye".to_string(),
+                    cache_control: None,
+                }],
+            },
+        ];
+        let session = codesmith_session::store::create_saved_session_with_id_and_mode(
+            "sess_meta".to_string(),
+            &messages,
+            "test-model",
+            std::path::Path::new("/tmp/projected"),
+            0,
+            None,
+            Some("agent"),
+        );
+        let detail = project_saved_session_detail(&session, None);
+        let prompts: Vec<&str> = detail
+            .items
+            .iter()
+            .filter(|item| item.kind == TurnItemKind::UserMessage)
+            .filter_map(|item| item.detail.as_deref())
+            .collect();
+        assert_eq!(prompts, vec!["fix it", "again"]);
+        assert!(
+            detail
+                .turns
+                .iter()
+                .all(|turn| !turn.input_summary.contains("turn_meta")),
+            "the turn summaries name the prompt, not the envelope: {:?}",
+            detail
+                .turns
+                .iter()
+                .map(|t| &t.input_summary)
+                .collect::<Vec<_>>()
         );
     }
 
