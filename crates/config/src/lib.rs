@@ -2517,12 +2517,14 @@ pub fn resolve_former_model_keys(raw: &str) -> (String, Vec<String>) {
             target.remove(former);
             changed = true;
             warnings.push(format!(
-                "config.toml names both `{at}{at_sep}{current}` and its former name                  `{former}` — `{current}` wins; remove `{former}`",
+                "config.toml names both `{at}{at_sep}{current}` and its former name \
+                 `{former}` — `{current}` wins; remove `{former}`",
                 at_sep = if at.is_empty() { "" } else { "." }
             ));
         } else {
             warnings.push(format!(
-                "config.toml: `{at}{at_sep}{former}` is `{current}`'s former name — still read;                  rename the key",
+                "config.toml: `{at}{at_sep}{former}` is `{current}`'s former name — \
+                 still read; rename the key",
                 at_sep = if at.is_empty() { "" } else { "." }
             ));
         }
