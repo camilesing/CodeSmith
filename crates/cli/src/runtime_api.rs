@@ -2066,7 +2066,14 @@ fn catalog_store(state: &RuntimeApiState) -> Result<Arc<codesmith_state::StateSt
 }
 
 /// Whether `provider` may carry catalog rows: a builtin provider slug (exact
-/// spelling) or a declared `[[providers.custom]]` id.
+/// spelling) or a `[[providers.custom]]` id the running fold knows — or one
+/// config.toml declares now. The Models page writes a new route's declaration
+/// to config.toml before it asks the backend to catalog it (desktop
+/// `settings.rs` `provider_mutate`), and the backend's `Config` is a
+/// load-time snapshot: without the file, a brand-new custom route's first
+/// catalog write was refused until a restart. Known limitation: the file
+/// settles the declaration only — serving the route still takes a restart,
+/// as every provider edit does.
 fn route_is_catalogable(config: &Config, provider: &str) -> bool {
     codesmith_config::ProviderKind::ALL
         .iter()
@@ -2075,6 +2082,14 @@ fn route_is_catalogable(config: &Config, provider: &str) -> bool {
             .providers
             .as_ref()
             .is_some_and(|providers| providers.custom.iter().any(|entry| entry.id == provider))
+        || codesmith_config::ConfigStore::load(None).is_ok_and(|store| {
+            store
+                .config
+                .providers
+                .custom
+                .iter()
+                .any(|entry| entry.id == provider)
+        })
 }
 
 /// `GET /v1/models/catalog` — the whole available-models catalog, providers
@@ -5228,10 +5243,11 @@ mod tests {
                 .is_empty()
         );
 
-        // An undeclared route is refused before the store is touched.
+        // An undeclared route — one neither the running fold nor config.toml
+        // names — is refused before the store is touched.
         let undeclared = replace_models_catalog(
             State(state.clone()),
-            Path("acme".to_string()),
+            Path(format!("acme-{}", Uuid::new_v4())),
             Json(vec![row("acme-1", None, None)]),
         )
         .await;
