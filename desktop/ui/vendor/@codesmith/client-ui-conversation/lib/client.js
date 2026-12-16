@@ -20882,14 +20882,14 @@ window.__ModuleLoader__.load({
 							const last = index === ancestry.length - 1;
 							const title = last ? (0, react_jsx_runtime.jsx)("span", {
 								className: clsx(ConversationRoot_module_css_default.crumb, ConversationRoot_module_css_default.crumbCurrent),
-								children: summary.displayTitle
+								children: summary.id
 							}) : (0, react_jsx_runtime.jsx)("button", {
 								type: "button",
 								className: ConversationRoot_module_css_default.crumb,
 								onClick: () => {
 									open(summary.id);
 								},
-								children: summary.displayTitle
+								children: summary.id
 							});
 							const lineage = last || summary.subagent;
 							const lineageOwner = {

@@ -544,9 +544,12 @@ fail-loud 并附构建指引；`[desktop] enabled = false` 显式退出。被拉
   的 composer 保持只读，并拒绝子会话 cancel 路由；continuable 后台子会话经
   `subagents/prompt` 续写。
   子会话面包屑带返回直接父会话的控件
-  （`conversation.session.header.lineage`），catalog 不是单向门。它与工单板
-  保持独立（见上），并使用 vendored primitives 与图标——不引入
-  第二份 React，也不复制上游品牌资产。子线程从 `session/list` 过滤，
+  （`conversation.session.header.lineage`），catalog 不是单向门。面包屑
+  文案本身是 session id——`client-ui-conversation` 上的一条
+  `VENDOR_PATCHES` 把 vendored 的 `displayTitle`（持久标题，否则项目目录
+  名）换成 id，头部与日志指向同一个线程；侧栏行与重命名/归档提示仍保留
+  标题。它与工单板保持独立（见上），并使用 vendored primitives 与
+  图标——不引入第二份 React，也不复制上游品牌资产。子线程从 `session/list` 过滤，
   catalog 是唯一顶层入口。替换语义：重启把运行中的子会话标为
   `interrupted` 并保留转写，不存在续跑。已知限制：assistant 文本按每次
   落定的模型响应记录，不按流式 delta（mid-step 重连看到的是上一个完成

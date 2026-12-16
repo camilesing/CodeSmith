@@ -1336,6 +1336,30 @@ VENDOR_PATCHES.extend(
     ]
 )
 
+# The Session header's breadcrumb names the thread by its id, not by its
+# title. Upstream renders `displayTitle` there (durable title, else the
+# project directory basename, else the id), so an untitled session read as
+# its working directory and a titled one as its first prompt — the founder
+# wants the id the logs and `session/list` name. Only the crumb text moves:
+# the sidebar row, the rename/archive prompts, and the context-menu trigger
+# keep `displayTitle`; the no-ancestry fallback already printed the id.
+VENDOR_PATCHES.extend(
+    [
+        {
+            "package": "@deepseek-ai/dsh-client-ui-conversation",
+            "files": ["src/client/skeleton/ConversationSession.tsx"],
+            "find": "{summary.displayTitle}",
+            "replace": "{summary.id}",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-conversation",
+            "files": ["lib/client.js"],
+            "find": "children: summary.displayTitle\n",
+            "replace": "children: summary.id\n",
+        },
+    ]
+)
+
 
 def build_rewrites(checkout: Path) -> list[tuple[str, str]]:
     """The ordered (regex, replacement) table — most specific forms first."""

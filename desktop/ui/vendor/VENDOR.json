@@ -1825,7 +1825,7 @@
    "dir": "packages/client/ui-conversation",
    "entry": "client.js",
    "files": {
-    "lib/client.js": "31a4ecea3b2776c615b75b118df25ba3b6d3de458be766dee1d98262aa81449e",
+    "lib/client.js": "feaa13e48bd75d1adbc8105c57cc7c08eeeb0f586e4fa1800e71b1846cf7435b",
     "lib/index.js": "623169b91535ce69a9ca8dca188db719c687bb6cb76916ce972f34af2dd17c91",
     "lib/types/client/apply.d.ts": "c94571d74a916fe5883f840d4db3bc3ce439dedade1a4c1cb113868ef497939c",
     "lib/types/client/apply.js": "1084f267f5cabd947667953cced01a984e511b55cc26385fe1d728f29fc9bb65",
@@ -2076,7 +2076,7 @@
     "src/client/skeleton/ConversationPanel.tsx": "32afb71c9de0f4bca8d968143e60007c9ff744d2cf41098495310ec1905c05d4",
     "src/client/skeleton/ConversationRoot.module.css": "ae126ccd3187f0a17f36af81268299e6f1cda3ad97c7c7aabf5dad6e82ce4c35",
     "src/client/skeleton/ConversationRoot.tsx": "e423e43755ae1d23e0be314410bc71bdeafae5010a261f511527b486b5b8c3fa",
-    "src/client/skeleton/ConversationSession.tsx": "48023924f6ae0c144e61c0b2605ecb1e6c6c0718f3598e159a032bfb9f05e0a6",
+    "src/client/skeleton/ConversationSession.tsx": "16ef298a6c3e011a64196c4ae73f2c0c44b9f947c3e68a28155eeef6ffd48ae1",
     "src/client/skeleton/ConversationWidthControls.tsx": "2da26d7edc226ff378488b6127bbd683373c6db9c1bce745657aee15d899a2e1",
     "src/client/skeleton/DefaultConversationViews.tsx": "c4d76f4860134df110df58963778669a37ebbc1a4f42b1acf165b20304db2e01",
     "src/client/skeleton/EmptyHero.tsx": "f9fe2229a9ff1e7792c5a775aa9ecbd52974ae132fad40ac53885f46892b9ebe",
@@ -2143,7 +2143,9 @@
     "src/client/locales.ts",
     "src/client/locales.ts",
     "src/client/locales.ts",
-    "src/client/locales.ts"
+    "src/client/locales.ts",
+    "src/client/skeleton/ConversationSession.tsx",
+    "lib/client.js"
    ],
    "plugin": true,
    "pruned_deps": [

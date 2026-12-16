@@ -691,9 +691,13 @@ Known limitations of the current implementation:
   one-shot composer read-only and refuses the child-session cancel route,
   while a continuable background child routes through `subagents/prompt`. The child breadcrumb gets a back control to
   the immediate parent (`conversation.session.header.lineage`), so the
-  catalog is not a one-way door. It stays a separate header action from the
-  ticket board (see above), and uses the vendored primitives and icons — no
-  second React and no upstream brand assets. Child threads are filtered from
+  catalog is not a one-way door. The crumb text itself is the session id — a
+  `VENDOR_PATCHES` entry on `client-ui-conversation` swaps the vendored
+  `displayTitle` (durable title, else the project basename) for the id, so
+  the header names the thread the logs do; the sidebar row and the
+  rename/archive prompts keep the title. It stays a separate header action
+  from the ticket board (see above), and uses the vendored primitives and
+  icons — no second React and no upstream brand assets. Child threads are filtered from
   `session/list`; the catalog is the only top-level entry point. Replacement
   semantics: restart marks a running child `interrupted` and keeps its
   transcript; there is no resume. Known limitations: assistant text is

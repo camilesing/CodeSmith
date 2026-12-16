@@ -158,7 +158,7 @@ export function ConversationSessionHeader({
                   const title = last
                     ? (
                       <span className={clsx(css.crumb, css.crumbCurrent)}>
-                        {summary.displayTitle}
+                        {summary.id}
                       </span>
                     )
                     : (
@@ -167,7 +167,7 @@ export function ConversationSessionHeader({
                         className={css.crumb}
                         onClick={() => { open(summary.id) }}
                       >
-                        {summary.displayTitle}
+                        {summary.id}
                       </button>
                     )
                   const lineage = last || summary.subagent
