@@ -12,7 +12,11 @@
 //! feature `tauri/custom-protocol`) — no vite, no esbuild, five processes
 //! instead of eight. `--dev` starts the dev stack instead: vite on :1420
 //! (spawned unless something already serves there) plus the debug shell
-//! loading from it, for frontend work.
+//! loading from it, for frontend work. The command is single-instance: both
+//! modes take one advisory lock at `<codesmith home>/desktop/ui.lock` and
+//! hold it for the whole run, so a second `codes ui` refuses up front
+//! instead of opening a shell that spawns a backend and then dies on the
+//! bridge's :1421 bind.
 //!
 //! Known limitations: the decision reads the *resolved* preset name, so an
 //! `all` selection whose explicit keys deviate (reported as `diy`) still
@@ -21,17 +25,22 @@
 //! checks file existence only, not that the file is the right binary. The
 //! `ui` subcommand is checkout-scoped — an installed app still opens via
 //! preset `all` — and its :1420 readiness check is a bare TCP probe, so
-//! another listener on the port is reused as if it were vite. Its bundled
-//! mode notices a rebuilt dist only through `dist/index.html`'s mtime against
-//! the shell binary in the default target directory: a `CARGO_TARGET_DIR` /
-//! `build.target-dir` redirect disables the check, and a dist changed without
-//! `index.html` being rewritten is served stale until the shell recompiles.
+//! another listener on the port is reused as if it were vite. Its
+//! single-instance guard covers this CLI entry only: the installed app
+//! (preset `all`), a bare `cargo run` in `desktop/src-tauri`, or a second
+//! `CODESMITH_HOME` take no lock here and still collide on the bridge port.
+//! Its bundled mode notices a rebuilt dist only through `dist/index.html`'s
+//! mtime against the shell binary in the default target directory: a
+//! `CARGO_TARGET_DIR` / `build.target-dir` redirect disables the check, and a
+//! dist changed without `index.html` being rewritten is served stale until
+//! the shell recompiles.
 
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 
 use crate::config::Config;
 
@@ -98,14 +107,46 @@ pub fn resolve_desktop_launch(
 }
 
 /// The user-scoped install slot: `$CODESMITH_HOME/desktop/codesmith-desktop`.
+/// No resolvable home (`CODESMITH_HOME` unset, no `$HOME`) leaves a relative
+/// candidate: `is_file` rejects it and the launch fails loud with the
+/// candidates listed.
 fn codesmith_home_app() -> PathBuf {
-    let home = std::env::var_os("CODESMITH_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            let home = std::env::var_os("HOME").unwrap_or_default();
-            PathBuf::from(home).join(".codesmith")
-        });
-    home.join("desktop").join("codesmith-desktop")
+    codesmith_config::codesmith_home()
+        .unwrap_or_default()
+        .join("desktop")
+        .join("codesmith-desktop")
+}
+
+/// The `codesmith ui` single-instance lock: `<codesmith home>/desktop/ui.lock`,
+/// beside the shell's own state files.
+fn ui_lock_path() -> Result<PathBuf> {
+    Ok(codesmith_config::codesmith_home()?
+        .join("desktop")
+        .join("ui.lock"))
+}
+
+/// Open the single-instance lock file and wrap it; the caller takes
+/// `try_write` and holds the guard for the whole run. An OS advisory lock
+/// (fd-lock, the settings lock's primitive): the kernel releases it when the
+/// holder dies, so a shell killed outright leaves no stale lock to refuse the
+/// next launch. Contention surfaces as `ErrorKind::WouldBlock`.
+async fn open_ui_lock(path: &Path) -> Result<fd_lock::RwLock<std::fs::File>> {
+    if let Some(parent) = path.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .with_context(|| format!("create the desktop lock directory {}", parent.display()))?;
+    }
+    let file = tokio::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(path)
+        .await
+        .with_context(|| format!("open the `codesmith ui` lock {}", path.display()))?
+        .into_std()
+        .await;
+    Ok(fd_lock::RwLock::new(file))
 }
 
 /// Start the desktop app and exit the CLI.
@@ -278,6 +319,21 @@ async fn prepare_bundled_dist(ui_dir: &Path, repo: &Path) -> Result<()> {
 /// alone. Ctrl-C in the terminal reaches everything spawned here (they share
 /// the foreground process group).
 pub async fn run_ui(config: &Config, dev: bool) -> Result<()> {
+    // Single-instance, taken before any build or vite work: a second
+    // `codes ui` (either mode) refuses here instead of opening a shell that
+    // spawns a backend and then dies on the bridge port. Held to the end of
+    // the run — the guard unlocks on drop, and a process that dies any other
+    // way has the kernel release the lock.
+    let lock_path = ui_lock_path()?;
+    let mut lock = open_ui_lock(&lock_path).await?;
+    let _held = lock.try_write().map_err(|err| match err.kind() {
+        ErrorKind::WouldBlock => anyhow!(
+            "another `codesmith ui` is already running — the desktop shell is single-instance \
+             (lock {}); switch to that window or quit it first",
+            lock_path.display()
+        ),
+        _ => anyhow::Error::new(err).context(format!("lock {}", lock_path.display())),
+    })?;
     let cwd = std::env::current_dir().context("read the current directory")?;
     let repo = find_repo_root(cwd).with_context(|| {
         "codesmith ui runs the desktop shell and needs a CodeSmith checkout \
@@ -483,6 +539,31 @@ mod tests {
             vec!["--release", "--features", "tauri/custom-protocol"]
         );
         assert!(shell_cargo_args(true).is_empty());
+    }
+
+    /// `codes ui` is single-instance: a second opener of the lock file is
+    /// refused with the contention kind `run_ui` reports as "already
+    /// running", and the lock leaves with its holder — a shell killed outright
+    /// must not leave a stale lock that refuses the next launch.
+    #[tokio::test]
+    async fn the_ui_lock_admits_one_holder_and_leaves_with_it() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = tmp.path().join("desktop").join("ui.lock");
+        let mut first = open_ui_lock(&path).await.expect("open the lock");
+        let held = first.try_write().expect("the first holder takes the lock");
+        let mut second = open_ui_lock(&path).await.expect("open the lock again");
+        let refused = second
+            .try_write()
+            .expect_err("a second holder is refused while the first lives");
+        assert_eq!(refused.kind(), ErrorKind::WouldBlock);
+        drop(held);
+        drop(first);
+        let mut third = open_ui_lock(&path)
+            .await
+            .expect("open the lock after release");
+        let _free = third
+            .try_write()
+            .expect("the lock is free again once its holder is gone");
     }
 
     #[test]

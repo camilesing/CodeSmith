@@ -140,6 +140,12 @@ codesmith ui        # or: codes ui
 codesmith ui --dev  # vite + debug shell
 ```
 
+Both commands are single-instance — one run at a time across the two modes
+(an advisory lock at `$CODESMITH_HOME/desktop/ui.lock`); a second launch
+refuses instead of opening a second shell. The guard is the `ui` entry's
+only: a bare `cargo run` below or the installed app is not covered, and two
+shells still collide on the :1421 bridge port.
+
 ```sh
 # 1. vendor — only after the upstream client moves. ui/public/plugins (the
 #    staged bundles) is gitignored; `pnpm dev` and `pnpm build` re-stage it

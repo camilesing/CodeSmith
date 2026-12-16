@@ -119,6 +119,11 @@ codesmith ui        # 或：codes ui
 codesmith ui --dev  # vite + debug 壳
 ```
 
+两条命令都是单实例的——两种模式同时只跑一个（advisory 锁在
+`$CODESMITH_HOME/desktop/ui.lock`），第二次拉起直接报错退出，不会再开第二个
+壳。守卫只在 `ui` 入口：下面裸跑 `cargo run` 或已安装应用不受它约束，两个壳
+仍会在 :1421 桥端口上相撞。
+
 ```sh
 # 1. vendor——仅在上游客户端更新后执行。ui/public/plugins（暂存的 bundle）
 #    是 gitignore 的；`pnpm dev` 和 `pnpm build` 每次运行都会重新暂存它和

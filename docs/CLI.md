@@ -333,8 +333,12 @@ when missing, and the shell is recompiled when a newer dist outdates it) and
 runs in release — no vite, no esbuild, five processes instead of eight.
 `codesmith ui --dev` starts the dev stack instead: vite on :1420 (spawned
 unless something already serves there) plus the debug shell loading from it,
-for frontend work. An installed app still opens via preset `all`; `ui`
-needs the checkout.
+for frontend work. `ui` is single-instance — one run at a time across both
+modes (an advisory lock at `$CODESMITH_HOME/desktop/ui.lock`, released when
+the process ends): a second `codes ui` refuses with "another `codesmith ui`
+is already running" instead of opening a shell that would die on the bridge
+port. An installed app still opens via preset `all`; `ui` needs the
+checkout.
 
 ## Model selection
 

@@ -263,7 +263,10 @@ REPL。找不到应用时启动 fail-loud，错误信息带构建指引（在 `d
 的 `desktop/ui/dist`（`pnpm --dir desktop/ui build` 刷新；缺失时先构建，
 dist 比壳新时重编壳）并以 release 运行——不起 vite、不起 esbuild，进程数
 从 8 降到 5。`codesmith ui --dev` 改走开发栈：:1420 上的 vite（已有服务
-在听则复用）加从它加载的 debug 壳，供改前端用。已安装应用仍走 preset
+在听则复用）加从它加载的 debug 壳，供改前端用。`ui` 是单实例的——两种模式
+共用一把 advisory 锁（`$CODESMITH_HOME/desktop/ui.lock`，进程结束即释放），
+第二个 `codes ui` 直接报错退出（"another `codesmith ui` is already
+running"），不会再开一个抢不到桥端口而退出的壳。已安装应用仍走 preset
 `all`；`ui` 需要 checkout。
 
 ## 模型选择
