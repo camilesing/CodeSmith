@@ -1493,7 +1493,7 @@ mod tests {
                     max_subagents: Some(if way { 7 } else { 5 }),
                     // The preset's primary overrides the main loop at launch
                     // (main_root), not through `apply_to_config`; two
-                    // distinct ids exercise the plan/review fill.
+                    // distinct ids keep the tiers' baselines apart.
                     model: Some(if way {
                         "x".to_string()
                     } else {
