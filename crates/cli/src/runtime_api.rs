@@ -63,7 +63,7 @@ pub struct RuntimeApiState {
     /// Shared session store (opened once; the per-endpoint
     /// `FileSessionStore::new` reopened the directory on every request).
     sessions: std::sync::Arc<codesmith_session::store::FileSessionStore>,
-    /// The desktop hot-list index (`~/.codesmith/code_smith.db`): workspaces and
+    /// The desktop hot-list index (`~/.codesmith/state.db`): workspaces and
     /// each one's recent sessions, so `/v1/threads/summary` answers from
     /// SQLite instead of rescanning every session and runtime file. Derived
     /// data — the files stay authoritative, and the index is rebuilt whenever
@@ -2060,7 +2060,7 @@ struct CatalogRow {
 fn catalog_store(state: &RuntimeApiState) -> Result<Arc<codesmith_state::StateStore>, ApiError> {
     state.state_store.clone().ok_or_else(|| {
         ApiError::unavailable(
-            "the available-models catalog lives in ~/.codesmith/code_smith.db, which this process could not open",
+            "the available-models catalog lives in ~/.codesmith/state.db, which this process could not open",
         )
     })
 }
@@ -5209,7 +5209,7 @@ mod tests {
         let sessions_dir = root.join("sessions");
         let mut state = direct_state(root.clone(), sessions_dir).await?;
         state.state_store = Some(Arc::new(codesmith_state::StateStore::open(Some(
-            root.join("code_smith.db"),
+            root.join("state.db"),
         ))?));
         let row =
             |model_id: &str, display_name: Option<&str>, context_window: Option<i64>| CatalogRow {
@@ -5571,7 +5571,7 @@ mod tests {
         let sessions_dir = root.join("sessions");
         let mut state = direct_state(root.clone(), sessions_dir.clone()).await?;
         state.state_store = Some(Arc::new(codesmith_state::StateStore::open(Some(
-            root.join("code_smith.db"),
+            root.join("state.db"),
         ))?));
         let new_thread = || CreateThreadRequest {
             model: None,

@@ -820,7 +820,7 @@ pub struct Config {
     /// enforcement starts as a warning).
     #[serde(skip)]
     pub unknown_keys: Vec<String>,
-    /// The available-models catalog (`~/.codesmith/code_smith.db`, written by
+    /// The available-models catalog (`~/.codesmith/state.db`, written by
     /// the desktop Models page) as it stood when the process attached it
     /// ([`load_available_models`](Self::load_available_models)) — a load-time
     /// snapshot like the provider tables, never read from the file itself.

@@ -86,7 +86,7 @@ Actions:
 its state files under `$CODESMITH_HOME` (default `~/.codesmith/`). `--config`
 selects the config file only — it does not move the state:
 
-- `~/.codesmith/code_smith.db` — the thread and job store, and the available-models catalog
+- `~/.codesmith/state.db` — the thread and job store, and the available-models catalog
 - `~/.codesmith/events.jsonl` — the hook event log
 
 The database was named `state.db` before the available-models catalog
@@ -102,7 +102,7 @@ Symptoms:
 - A `warning: app-server ...` line at startup names a file that was not moved
 
 Checks:
-1. `ls -la ~/.codesmith/code_smith.db* ~/.codesmith/events.jsonl`
+1. `ls -la ~/.codesmith/state.db* ~/.codesmith/events.jsonl`
 2. Look for the old copies: next to the `--config` file, or in `.codesmith/`
    under the directory the app server was launched from
 
