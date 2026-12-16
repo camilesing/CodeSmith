@@ -41,7 +41,7 @@ struct NamespaceSpec {
     defaults: Value,
 }
 
-const THEME_SCHEMA: &str = r#"{"uid":29,"refs":{"2":{"type":"const","meta":{"required":true},"value":"light"},"4":{"type":"const","meta":{"required":true},"value":"dark"},"6":{"type":"const","meta":{"required":true},"value":"system"},"7":{"type":"union","meta":{"default":"system"},"list":[2,4,6,30,31]},"12":{"type":"number","meta":{"step":1,"min":10,"max":22,"default":14}},"17":{"type":"number","meta":{"step":1,"min":10,"max":16,"default":11}},"22":{"type":"number","meta":{"step":1,"min":10,"max":20,"default":13}},"24":{"type":"string","meta":{"default":""}},"26":{"type":"string","meta":{"default":""}},"28":{"type":"string","meta":{"default":""}},"29":{"type":"object","meta":{"default":{}},"dict":{"preference":7,"fontSize":12,"codeFontSize":17,"terminalFontSize":22,"textFontFamily":24,"codeFontFamily":26,"terminalFontFamily":28}},"30":{"type":"const","meta":{"required":true},"value":"catppuccin-mocha"},"31":{"type":"const","meta":{"required":true},"value":"solarized-light"}}"#;
+const THEME_SCHEMA: &str = r#"{"uid":29,"refs":{"2":{"type":"const","meta":{"required":true},"value":"light"},"4":{"type":"const","meta":{"required":true},"value":"dark"},"6":{"type":"const","meta":{"required":true},"value":"system"},"7":{"type":"union","meta":{"default":"system"},"list":[2,4,6,30,31]},"12":{"type":"number","meta":{"step":1,"min":10,"max":22,"default":14}},"17":{"type":"number","meta":{"step":1,"min":10,"max":16,"default":11}},"22":{"type":"number","meta":{"step":1,"min":10,"max":20,"default":13}},"24":{"type":"string","meta":{"default":""}},"26":{"type":"string","meta":{"default":""}},"28":{"type":"string","meta":{"default":""}},"29":{"type":"object","meta":{"default":{}},"dict":{"preference":7,"fontSize":12,"codeFontSize":17,"terminalFontSize":22,"textFontFamily":24,"codeFontFamily":26,"terminalFontFamily":28}},"30":{"type":"const","meta":{"required":true},"value":"catppuccin-mocha"},"31":{"type":"const","meta":{"required":true},"value":"solarized-light"}}}"#;
 const CONVERSATION_SCHEMA: &str = r#"{"uid":27,"refs":{"23":{"type":"const","meta":{"required":true},"value":"queue"},"25":{"type":"const","meta":{"required":true},"value":"steer"},"26":{"type":"union","meta":{"default":"queue"},"list":[23,25]},"27":{"type":"object","meta":{"default":{}},"dict":{"busyEnter":26}}}}"#;
 const CHAT_SCHEMA: &str = r#"{"uid":68,"refs":{"32":{"type":"const","meta":{"required":true},"value":"completion"},"34":{"type":"const","meta":{"required":true},"value":"next-input"},"35":{"type":"union","meta":{"default":"completion"},"list":[32,34]},"38":{"type":"const","meta":{"required":true},"value":"all"},"40":{"type":"const","meta":{"required":true},"value":"final"},"41":{"type":"union","meta":{"default":"all"},"list":[38,40]},"44":{"type":"const","meta":{"required":true},"value":"sidebar"},"46":{"type":"const","meta":{"required":true},"value":"new-tab"},"47":{"type":"union","meta":{"default":"sidebar"},"list":[44,46]},"50":{"type":"const","meta":{"required":true},"value":"compact"},"52":{"type":"const","meta":{"required":true},"value":"detailed"},"53":{"type":"union","meta":{"default":"detailed"},"list":[50,52]},"56":{"type":"const","meta":{"required":true},"value":"compact"},"58":{"type":"const","meta":{"required":true},"value":"standard"},"60":{"type":"const","meta":{"required":true},"value":"detailed"},"62":{"type":"const","meta":{"required":true},"value":"verbose"},"64":{"type":"const","meta":{"required":true},"value":"normal"},"66":{"type":"const","meta":{"required":true},"value":"expanded"},"67":{"type":"union","meta":{"loose":true},"list":[56,58,60,62,64,66]},"68":{"type":"object","meta":{"default":{}},"dict":{"collapseTiming":35,"foldedReplies":41,"linkOpening":47,"performanceUsage":53,"transcriptView":67}}}}"#;
 /// The vendored settings-general plugin's own runtime namespace — upstream
@@ -634,25 +634,52 @@ mod tests {
     }
 
     /// The theme envelope must list every built-in preference of the vendored
-    /// `theme-settings.ts`: the client validates its writes against the envelope
-    /// the bridge serves, so a theme the registry accepts but this union omits
-    /// is refused on the bridge path and the row snaps back.
+    /// `theme-settings.ts` (`THEME_PREFERENCES`): the client validates its
+    /// writes against the envelope the bridge serves, so a theme the registry
+    /// accepts but this union omits is refused on the bridge path and the row
+    /// snaps back. Read off the vendored source rather than restated here — a
+    /// vendor sync that adds a preference fails this test until the envelope
+    /// follows. Known limitation: containment only; an envelope value the
+    /// vendored registry does not accept is not this test's to judge.
     #[test]
     fn theme_envelope_lists_every_builtin_preference() {
         let envelope: Value = serde_json::from_str(THEME_SCHEMA).expect("theme schema envelope");
         let root = &envelope["refs"][envelope["uid"].to_string()];
         let union = &envelope["refs"][root["dict"]["preference"].to_string()];
         assert_eq!(union["type"], "union");
-        let values: Vec<&str> = union["list"]
+        let listed: Vec<&str> = union["list"]
             .as_array()
             .expect("union list")
             .iter()
             .map(|id| envelope["refs"][id.to_string()]["value"].as_str().expect("const value"))
             .collect();
-        assert_eq!(
-            values,
-            ["light", "dark", "system", "catppuccin-mocha", "solarized-light"]
-        );
+        let vendored = std::fs::read_to_string(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("..")
+                .join("ui")
+                .join("vendor")
+                .join("@codesmith")
+                .join("client-ui-theme")
+                .join("src")
+                .join("theme-settings.ts"),
+        )
+        .expect("the vendored theme-settings.ts");
+        let (_, rest) = vendored
+            .split_once("THEME_PREFERENCES = [")
+            .expect("THEME_PREFERENCES is declared");
+        let list = rest.split(']').next().expect("the array closes");
+        let builtin: Vec<&str> = list
+            .split(',')
+            .map(|item| item.trim().trim_matches('\''))
+            .filter(|item| !item.is_empty())
+            .collect();
+        assert!(!builtin.is_empty(), "no preferences parsed from {list:?}");
+        for preference in &builtin {
+            assert!(
+                listed.contains(preference),
+                "the envelope omits the vendored preference {preference:?}: {listed:?}"
+            );
+        }
     }
 
     #[test]
