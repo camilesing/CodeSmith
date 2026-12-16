@@ -47,6 +47,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use super::log::dlog;
 use super::HostState;
 
 /// The persisted sidebar state: `{ "pinned": […], "order": […] }`.
@@ -222,7 +223,7 @@ pub fn ordered_members(home: &Path, members: &[String]) -> Vec<String> {
     match load(home) {
         Ok(state) => ordered_session_ids(&state.order, members),
         Err(err) => {
-            eprintln!("codesmith desktop: sidebar order unreadable: {err:#}");
+            dlog!("codesmith desktop: sidebar order unreadable: {err:#}");
             members.to_vec()
         }
     }
@@ -233,7 +234,7 @@ pub fn pinned_live(home: &Path, live: &[String]) -> Vec<String> {
     match load(home) {
         Ok(state) => state.live_pins(live),
         Err(err) => {
-            eprintln!("codesmith desktop: sidebar pins unreadable: {err:#}");
+            dlog!("codesmith desktop: sidebar pins unreadable: {err:#}");
             Vec::new()
         }
     }
@@ -247,7 +248,7 @@ pub async fn ordered_members_parked(home: &Path, members: Vec<String>) -> Vec<St
     tokio::task::spawn_blocking(move || ordered_members(&home, &members))
         .await
         .unwrap_or_else(|err| {
-            eprintln!("codesmith desktop: sidebar order read join failed: {err}");
+            dlog!("codesmith desktop: sidebar order read join failed: {err}");
             fallback
         })
 }
@@ -258,7 +259,7 @@ pub async fn pinned_live_parked(home: &Path, live: Vec<String>) -> Vec<String> {
     tokio::task::spawn_blocking(move || pinned_live(&home, &live))
         .await
         .unwrap_or_else(|err| {
-            eprintln!("codesmith desktop: sidebar pins read join failed: {err}");
+            dlog!("codesmith desktop: sidebar pins read join failed: {err}");
             Vec::new()
         })
 }
@@ -459,7 +460,7 @@ async fn thread_rows(host: &HostState) -> Vec<ThreadRow> {
         Err(err) => {
             // A follow stream without thread rows still renders the
             // registered workspaces; sessions fill in on the next read.
-            eprintln!("codesmith desktop: workspace/follow thread rows: {err:#}");
+            dlog!("codesmith desktop: workspace/follow thread rows: {err:#}");
             Vec::new()
         }
     }
@@ -476,7 +477,7 @@ pub async fn baseline(host: &HostState) -> WorkspaceBaseline {
         Err(err) => {
             // A corrupt registry logs loud; the sidebar degrades to the
             // default workspace instead of failing every follow stream.
-            eprintln!("codesmith desktop: workspace registry unreadable: {err:#}");
+            dlog!("codesmith desktop: workspace registry unreadable: {err:#}");
             vec![default_entry(&host.cwd)]
         }
     };
@@ -553,7 +554,7 @@ pub async fn path_for_id(host: &HostState, workspace_id: &str) -> Option<PathBuf
         Ok(Some(entries)) => entries,
         Ok(None) => vec![default_entry(&host.cwd)],
         Err(err) => {
-            eprintln!("codesmith desktop: workspace registry unreadable: {err:#}");
+            dlog!("codesmith desktop: workspace registry unreadable: {err:#}");
             vec![default_entry(&host.cwd)]
         }
     };

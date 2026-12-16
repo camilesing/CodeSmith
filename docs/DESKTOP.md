@@ -164,6 +164,13 @@ also serves the permission catalog (labels follow the in-memory locale),
 `session/events`, and an empty `@` file source, so those pages render without
 the shell.
 
+Logs: the shell and its bridge print to stderr — the `codesmith ui` terminal
+in the dev stack — and every bridge diagnostic line (`codesmith desktop: …`)
+also lands in `~/.codesmith/logs/desktop.log` (`CODESMITH_HOME` moves it;
+`<pid> <RFC 3339 UTC time> <line>`, no rotation; `CODESMITH_FILE_LOG=off`
+turns the file off). Panics, webview warnings and the backend child's own
+stderr stay terminal-only; the backend keeps its own `codesmith.log`.
+
 Tests: `cargo test --manifest-path desktop/src-tauri/Cargo.toml` — the mapper
 (seq/revision invariants, frame shapes), the waterfall mappings, the journal
 page contract, the stream mux's frame contract and origin gate, the

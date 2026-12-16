@@ -141,6 +141,12 @@ cargo tauri build --manifest-path desktop/src-tauri/Cargo.toml
 标签跟随内存里的语言设置。此外还提供 `session/events` 与空的 `@` 文件源，
 让这些页面在无壳时也能渲染。
 
+日志：壳与桥打印到 stderr——开发栈里就是 `codesmith ui` 的终端——桥的每条
+诊断行（`codesmith desktop: …`）同时写入 `~/.codesmith/logs/desktop.log`
+（`CODESMITH_HOME` 会移动它；行格式 `<pid> <RFC 3339 UTC 时间> <行>`，
+不轮转；`CODESMITH_FILE_LOG=off` 关闭该文件）。panic、webview 警告与后端
+子进程自身的 stderr 只进终端；后端有自己的 `codesmith.log`。
+
 测试：`cargo test --manifest-path desktop/src-tauri/Cargo.toml`——映射器
 （seq/revision 不变量、帧形状）、waterfall 映射、journal page 契约、流 mux
 的帧契约与 Origin 闸门；传输契约车道（`host::transport_tests`：真实路由绑

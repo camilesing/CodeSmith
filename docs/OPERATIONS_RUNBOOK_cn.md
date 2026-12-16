@@ -150,6 +150,11 @@
 
 该文件可随时删除；下一条事件会重新创建它。
 
+桌面壳的桥不是 `codesmith` 二进制，有自己的记录：桥的每条诊断行
+（`codesmith desktop: …`）同时写入 `$CODESMITH_HOME/logs/desktop.log`，行格式
+`<pid> <RFC 3339 UTC 时间> <行>`——不轮转、无级别开关；`CODESMITH_FILE_LOG=off`
+同样关闭它（见 docs/DESKTOP.md）。
+
 ## 遥测（本地 jsonl 数据汇）
 
 CodeSmith 默认不附带任何联网遥测。选配的 `telemetry = true` 配置标志会将

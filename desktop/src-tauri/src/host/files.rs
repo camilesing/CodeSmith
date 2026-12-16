@@ -30,6 +30,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
+use super::log::dlog;
 use super::{rpc_error, rpc_ok, HostState};
 
 /// Largest page one `read` serves (the client asks for line windows).
@@ -697,7 +698,7 @@ pub async fn open_workspace_path(host: &HostState, args: &Value) -> Value {
             format!("{path} is outside every session workspace"),
         ),
         Ok(Err(OpenFailure::Failed(err))) => {
-            eprintln!("codesmith desktop: session/openWorkspacePath failed: {err}");
+            dlog!("codesmith desktop: session/openWorkspacePath failed: {err}");
             rpc_error("gateway/internal", "the OS opener refused the path")
         }
         Err(err) => rpc_error(

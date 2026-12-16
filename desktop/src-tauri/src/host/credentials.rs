@@ -50,6 +50,7 @@ use serde_json::{json, Value};
 
 use codesmith_secrets::{SecretSource, Secrets};
 
+use super::log::dlog;
 use super::{rpc_error, rpc_ok, HostState};
 
 /// The reference grammar the credentials remote admits (POSIX identifier,
@@ -128,7 +129,7 @@ pub async fn describe(args: &Value) -> Value {
             format!("credentials/describe: read the provider config: {message}"),
         ),
         Err(err) => {
-            eprintln!("codesmith desktop: credentials describe join failed: {err}");
+            dlog!("codesmith desktop: credentials describe join failed: {err}");
             rpc_ok(Value::Object(serde_json::Map::new()))
         }
     }

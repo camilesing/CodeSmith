@@ -46,6 +46,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::{json, Value};
 
+use super::log::dlog;
 use super::mux;
 use super::SharedHost;
 
@@ -752,7 +753,7 @@ pub async fn open(State(host): State<SharedHost>, Json(body): Json<Value>) -> Re
             format!("unknown or unavailable app: {app}"),
         ),
         Ok(Err(LaunchFailure::Failed(err))) => {
-            eprintln!("codesmith desktop: open-in-app launch failed: {err}");
+            dlog!("codesmith desktop: open-in-app launch failed: {err}");
             failure(
                 StatusCode::BAD_GATEWAY,
                 "launch-failed",

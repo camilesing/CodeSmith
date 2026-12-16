@@ -166,6 +166,12 @@ never bound, an unreadable state file) is still on record.
 
 The file can be deleted at any time; the next event recreates it.
 
+The desktop shell's bridge is not a `codesmith` binary and keeps its own
+record: every bridge diagnostic line (`codesmith desktop: …`) also lands in
+`$CODESMITH_HOME/logs/desktop.log` as `<pid> <RFC 3339 UTC time> <line>` — no
+rotation, no level knob; `CODESMITH_FILE_LOG=off` turns it off too (see
+docs/DESKTOP.md).
+
 ## Telemetry (local jsonl sink)
 
 CodeSmith ships no networked telemetry by default. The opt-in `telemetry = true`

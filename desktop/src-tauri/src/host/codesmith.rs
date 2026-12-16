@@ -18,6 +18,8 @@ use serde::de::DeserializeOwned;
 use tokio::process::{Child, Command};
 use tokio::time::sleep;
 
+use super::log::dlog;
+
 pub struct CodesmithProcess {
     pub base_url: String,
     pub token: String,
@@ -98,7 +100,7 @@ impl CodesmithProcess {
             };
             match this.wait_healthy().await {
                 Ok(()) => {
-                    eprintln!(
+                    dlog!(
                         "codesmith backend: {} serve --http on {}",
                         binary.display(),
                         this.base_url

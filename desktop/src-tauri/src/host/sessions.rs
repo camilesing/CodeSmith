@@ -7,6 +7,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
+use super::log::dlog;
 use super::mapper::{replay_events, SessionMapper};
 use super::permissions;
 use super::workspace::OpError;
@@ -113,10 +114,10 @@ async fn repair_auto_approve_pairing(host: &HostState, session_id: &str, detail:
     match set_mode(host, session_id, mode).await {
         Ok(Ok(())) => {}
         Ok(Err((_status, message))) => {
-            eprintln!("codesmith desktop: auto-approve repair refused for {session_id}: {message}")
+            dlog!("codesmith desktop: auto-approve repair refused for {session_id}: {message}")
         }
         Err(err) => {
-            eprintln!("codesmith desktop: auto-approve repair failed for {session_id}: {err:#}")
+            dlog!("codesmith desktop: auto-approve repair failed for {session_id}: {err:#}")
         }
     }
 }
@@ -514,15 +515,15 @@ pub(super) async fn restore_plan_handoff(host: &HostState, session_id: &str) {
             match set_mode(host, session_id, &restore).await {
                 Ok(Ok(())) => push_control_projection(host, session_id).await,
                 Ok(Err((_status, message))) => {
-                    eprintln!("codesmith desktop: plan handoff refused for {session_id}: {message}")
+                    dlog!("codesmith desktop: plan handoff refused for {session_id}: {message}")
                 }
                 Err(err) => {
-                    eprintln!("codesmith desktop: plan handoff failed for {session_id}: {err:#}")
+                    dlog!("codesmith desktop: plan handoff failed for {session_id}: {err:#}")
                 }
             }
         }
         Err(err) => {
-            eprintln!("codesmith desktop: plan handoff read failed for {session_id}: {err:#}")
+            dlog!("codesmith desktop: plan handoff read failed for {session_id}: {err:#}")
         }
     }
 }
@@ -674,7 +675,7 @@ async fn watch_session_waterfalls(host: &HostState, session_id: &str) {
     {
         Ok(detail) => detail,
         Err(err) => {
-            eprintln!("codesmith desktop: waterfall watcher for {session_id}: {err:#}");
+            dlog!("codesmith desktop: waterfall watcher for {session_id}: {err:#}");
             return;
         }
     };
@@ -691,7 +692,7 @@ async fn watch_session_waterfalls(host: &HostState, session_id: &str) {
     {
         Ok(lines) => lines,
         Err(err) => {
-            eprintln!("codesmith desktop: waterfall watcher for {session_id}: {err:#}");
+            dlog!("codesmith desktop: waterfall watcher for {session_id}: {err:#}");
             return;
         }
     };
@@ -1443,7 +1444,7 @@ async fn runtime_models(host: &HostState) -> Vec<RuntimeModel> {
     match host.backend.get("/v1/models").await {
         Ok(models) => models,
         Err(err) => {
-            eprintln!("codesmith desktop: model registry read failed: {err:#}");
+            dlog!("codesmith desktop: model registry read failed: {err:#}");
             Vec::new()
         }
     }
@@ -1946,7 +1947,7 @@ async fn subagent_catalog_projection(host: &HostState, session_id: &str) -> Opti
         .backend
         .get::<Vec<Value>>(&format!("/v1/threads/{session_id}/subagents"))
         .await
-        .map_err(|err| eprintln!("codesmith desktop: subagent catalog {session_id}: {err:#}"))
+        .map_err(|err| dlog!("codesmith desktop: subagent catalog {session_id}: {err:#}"))
         .ok()?;
     Some(catalog_entries(children))
 }
@@ -2142,7 +2143,7 @@ pub async fn control_baseline(host: &HostState) -> Result<Vec<Value>> {
     let summaries: Vec<Summary> = match host.backend.get("/v1/threads/summary?limit=20").await {
         Ok(summaries) => summaries,
         Err(err) => {
-            eprintln!("codesmith desktop: control baseline without sessions: {err:#}");
+            dlog!("codesmith desktop: control baseline without sessions: {err:#}");
             Vec::new()
         }
     };
@@ -2165,7 +2166,7 @@ pub async fn control_baseline(host: &HostState) -> Result<Vec<Value>> {
                 projections.insert(summary.id, json!({ "asOfSeq": seq, "values": values }));
             }
             Err(err) => {
-                eprintln!(
+                dlog!(
                     "codesmith desktop: control baseline skipped {}: {err:#}",
                     summary.id
                 )
@@ -2188,7 +2189,7 @@ pub async fn push_control_projection(host: &HostState, session_id: &str) {
     {
         Ok(detail) => detail,
         Err(err) => {
-            eprintln!("codesmith desktop: projection refresh for {session_id} failed: {err:#}");
+            dlog!("codesmith desktop: projection refresh for {session_id} failed: {err:#}");
             return;
         }
     };

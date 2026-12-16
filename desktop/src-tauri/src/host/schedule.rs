@@ -32,6 +32,7 @@ use anyhow::{bail, Context, Result};
 use chrono::{Offset as _, Timelike};
 use serde_json::{json, Value};
 
+use super::log::dlog;
 use super::workspace::OpError;
 use super::HostState;
 
@@ -143,7 +144,7 @@ fn local_time(timing: &Value, pointer: &str) -> Result<(u32, u32)> {
     let (hour, minute, second) = parse_hms(time)?;
     if second != 0 {
         // Truncate rather than shift: 09:30:30 fires at 09:30.
-        eprintln!(
+        dlog!(
             "codesmith desktop: schedule time {time:?} drops its seconds \
              (automations schedule at minute granularity)"
         );

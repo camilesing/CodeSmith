@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 
 use tauri::Manager;
 
+use host::log::dlog;
 use host::{serve_bridge, HostState, SharedHost};
 
 /// The live backend, published by the setup task once it is healthy and read
@@ -63,11 +64,11 @@ fn set_dock_icon() {
     // Safety: pointer/length FFI over the embedded bytes.
     let data = unsafe { NSData::dataWithBytes_length(png.as_ptr().cast(), png.len()) };
     let Some(marker) = objc2::MainThreadMarker::new() else {
-        eprintln!("codesmith desktop: setup off the main thread; Dock icon not set");
+        dlog!("codesmith desktop: setup off the main thread; Dock icon not set");
         return;
     };
     let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) else {
-        eprintln!("codesmith desktop: icons/icon.png did not decode; Dock keeps the default icon");
+        dlog!("codesmith desktop: icons/icon.png did not decode; Dock keeps the default icon");
         return;
     };
     // Safety: the tauri setup hook runs on the main thread, which
@@ -137,7 +138,7 @@ pub fn run() {
                 Ok(port) => port,
                 Err(err) => {
                     // Fail loud at load: a self-contained misconfiguration.
-                    eprintln!("codesmith desktop: {err}");
+                    dlog!("codesmith desktop: {err}");
                     std::process::exit(1);
                 }
             };
@@ -183,12 +184,12 @@ pub fn run() {
                         });
                         state_handle.state::<BackendHandle>().publish(host.clone());
                         if let Err(err) = serve_bridge(host, port).await {
-                            eprintln!("codesmith desktop: bridge failed: {err:#}");
+                            dlog!("codesmith desktop: bridge failed: {err:#}");
                             // Nothing is left to serve: a window that stayed
                             // open would silently drive whichever process owns
                             // the port (a second instance), or fall into the
                             // offline stubs.
-                            eprintln!("codesmith desktop: exiting (bridge unavailable)");
+                            dlog!("codesmith desktop: exiting (bridge unavailable)");
                             // `process::exit` runs no destructors: the healthy
                             // backend goes down explicitly on the way out.
                             state_handle.state::<BackendHandle>().shutdown();
@@ -196,10 +197,10 @@ pub fn run() {
                         }
                     }
                     Err(err) => {
-                        eprintln!("codesmith desktop: backend spawn failed: {err:#}");
+                        dlog!("codesmith desktop: backend spawn failed: {err:#}");
                         // Fail loud in the window too — a UI without its
                         // backend is a demo, not the product.
-                        eprintln!("codesmith desktop: exiting (backend unavailable)");
+                        dlog!("codesmith desktop: exiting (backend unavailable)");
                         std::process::exit(1);
                     }
                 }

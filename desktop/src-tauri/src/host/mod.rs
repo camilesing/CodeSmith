@@ -19,6 +19,7 @@ pub mod files;
 pub mod goals;
 pub mod jobs;
 pub mod llm;
+pub mod log;
 pub mod mapper;
 pub mod mux;
 pub mod office;
@@ -49,6 +50,8 @@ use axum::{Json, Router};
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
 use tokio::sync::Mutex;
+
+use self::log::dlog;
 
 use codesmith::CodesmithProcess;
 
@@ -831,7 +834,7 @@ pub(super) async fn session_list(host: &HostState) -> Value {
         Err(err) => {
             // A list without the full records still renders; those rows fall
             // back to this process's working directory (the pre-join shape).
-            eprintln!("codesmith desktop: session/list thread workspaces: {err:#}");
+            dlog!("codesmith desktop: session/list thread workspaces: {err:#}");
             HashMap::new()
         }
     };
@@ -944,10 +947,10 @@ async fn session_create(host: &HostState, payload: &Value) -> Value {
                 if mode != "agent" {
                     match sessions::set_mode(host, &session_id, mode).await {
                         Ok(Ok(())) => {}
-                        Ok(Err((_status, message))) => eprintln!(
+                        Ok(Err((_status, message))) => dlog!(
                             "codesmith desktop: permission default {preset:?} refused for {session_id}: {message}"
                         ),
-                        Err(err) => eprintln!(
+                        Err(err) => dlog!(
                             "codesmith desktop: permission default {preset:?} failed for {session_id}: {err:#}"
                         ),
                     }
@@ -1221,7 +1224,7 @@ async fn page_gate(
 /// the page origins), every stream on the `/api/remote.mux` WebSocket.
 pub async fn serve_bridge(host: SharedHost, port: u16) -> Result<()> {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
-    eprintln!("codesmith desktop: client bridge on http://{addr}");
+    dlog!("codesmith desktop: client bridge on http://{addr}");
     let listener = tokio::net::TcpListener::bind(addr).await?;
     axum::serve(listener, bridge_router(host)).await?;
     Ok(())

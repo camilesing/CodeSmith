@@ -33,6 +33,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
+use super::log::dlog;
 use super::HostState;
 
 /// Bytes a file's diff may serve before the comparison degrades (upstream's
@@ -666,11 +667,11 @@ pub mod route {
             Ok(OpenOutcome::Failed(err)) => {
                 // The launcher's own text can carry the path; keep it in the
                 // log, answer the client with the status only.
-                eprintln!("codesmith desktop: changes.open failed: {err}");
+                dlog!("codesmith desktop: changes.open failed: {err}");
                 StatusCode::INTERNAL_SERVER_ERROR.into_response()
             }
             Err(err) => {
-                eprintln!("codesmith desktop: changes.open join failed: {err}");
+                dlog!("codesmith desktop: changes.open join failed: {err}");
                 StatusCode::INTERNAL_SERVER_ERROR.into_response()
             }
         })

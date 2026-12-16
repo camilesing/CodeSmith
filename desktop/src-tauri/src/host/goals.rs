@@ -95,6 +95,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::Mutex;
 
+use super::log::dlog;
 use super::{mapper, rpc_error, rpc_ok, HostState};
 
 /// The default round cap the runtime exposes (kept in step with
@@ -348,10 +349,10 @@ pub(super) async fn hydrate(host: &HostState) {
             }
         }
         Ok(Err(err)) => {
-            eprintln!("codesmith desktop: goal overlay store unreadable: {err:#}");
+            dlog!("codesmith desktop: goal overlay store unreadable: {err:#}");
         }
         Err(err) => {
-            eprintln!("codesmith desktop: goal overlay load join failed: {err}");
+            dlog!("codesmith desktop: goal overlay load join failed: {err}");
         }
     }
     host.goal_overlays_loaded.store(true, Ordering::SeqCst);
@@ -409,8 +410,8 @@ async fn persist_overlay(host: &HostState, session_id: &str) {
     .await;
     match written {
         Ok(Ok(())) => {}
-        Ok(Err(err)) => eprintln!("codesmith desktop: goal overlay persist failed: {err:#}"),
-        Err(err) => eprintln!("codesmith desktop: goal overlay persist join failed: {err}"),
+        Ok(Err(err)) => dlog!("codesmith desktop: goal overlay persist failed: {err:#}"),
+        Err(err) => dlog!("codesmith desktop: goal overlay persist join failed: {err}"),
     }
 }
 
@@ -551,10 +552,10 @@ async fn post_edit(host: &HostState, session_id: &str, command: &CommandGoal) {
     {
         Ok(Ok(_)) => {}
         Ok(Err(message)) => {
-            eprintln!("codesmith desktop: goal edit re-seed for {session_id} refused: {message}");
+            dlog!("codesmith desktop: goal edit re-seed for {session_id} refused: {message}");
         }
         Err(err) => {
-            eprintln!("codesmith desktop: goal edit re-seed for {session_id} failed: {err:#}");
+            dlog!("codesmith desktop: goal edit re-seed for {session_id} failed: {err:#}");
         }
     }
 }
@@ -585,9 +586,7 @@ pub async fn reconcile(host: &HostState, session_id: &str) {
         .unwrap_or_else(|| format!("goal_{session_id}"));
     if overlay.cleared && overlay.cleared_goal_id.as_deref() == Some(identity.as_str()) {
         if let Err(message) = post_action(host, session_id, "clear").await {
-            eprintln!(
-                "codesmith desktop: goal clear reconcile for {session_id} refused: {message}"
-            );
+            dlog!("codesmith desktop: goal clear reconcile for {session_id} refused: {message}");
         }
         return;
     }
@@ -622,7 +621,7 @@ pub async fn reconcile(host: &HostState, session_id: &str) {
             // The seeded state is already paused/blocked/gone: satisfied.
             Err(message) if message.contains("no active goal to pause") => {}
             Err(message) => {
-                eprintln!(
+                dlog!(
                     "codesmith desktop: goal pause reconcile for {session_id} refused: {message}"
                 );
             }
@@ -679,7 +678,7 @@ pub async fn projection(host: &HostState, session_id: &str, detail: &Value) -> V
             match post_action(host, session_id, "clear").await {
                 Ok(()) => return Value::Null,
                 Err(message) => {
-                    eprintln!(
+                    dlog!(
                         "codesmith desktop: goal clear reconcile for {session_id} refused: {message}"
                     );
                 }
@@ -691,7 +690,7 @@ pub async fn projection(host: &HostState, session_id: &str, detail: &Value) -> V
                     effective["blocker"] = json!("paused from the desktop");
                 }
                 Err(message) => {
-                    eprintln!(
+                    dlog!(
                         "codesmith desktop: goal pause reconcile for {session_id} refused: {message}"
                     );
                 }
@@ -1104,9 +1103,7 @@ pub async fn push(host: &HostState, session_id: &str) {
     {
         Ok(detail) => detail,
         Err(err) => {
-            eprintln!(
-                "codesmith desktop: goal projection refresh for {session_id} failed: {err:#}"
-            );
+            dlog!("codesmith desktop: goal projection refresh for {session_id} failed: {err:#}");
             return;
         }
     };
