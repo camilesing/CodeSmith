@@ -206,6 +206,21 @@ pub async fn follow(
     if tx.send(snapshot).await.is_err() {
         return Ok(());
     }
+    // Reconcile `running` on every (re)connect. The live tail below starts at
+    // the backend's latest seq, so a `turn.completed` that landed while no
+    // follow stream was attached (the user on another session, a page reload,
+    // a dropped stream) is never read again — the background waterfall watcher
+    // cancels the approval but pushes no status — and the client kept a settled
+    // turn showing as running. The thread's open-turn state is the Host-side
+    // truth; the client ignores a repeat of its current value.
+    // Known limitation: the frame rides `$events`, which has no replay — a
+    // client whose sink opens after this push holds its own default until the
+    // next lifecycle event.
+    host.push_event_frame(session_status_frame(
+        &session_id,
+        open_turn(&detail).is_some(),
+    ))
+    .await;
 
     // The ticket board's live tail: the coordinator store persists before a
     // mutation returns, so a slow poll of its file keeps the board current
@@ -845,28 +860,33 @@ fn prompt_text(content: &[PromptPart]) -> String {
         .join("\n")
 }
 
+/// The thread's open turn: the newest whose status is still `queued` or
+/// `in_progress`. Only the runtime's live turn table reports those (a
+/// session-file projection stamps every turn `completed`), so an open turn
+/// here is one the runtime process holds.
+fn open_turn(detail: &Value) -> Option<&Value> {
+    detail
+        .get("turns")
+        .and_then(Value::as_array)?
+        .iter()
+        .rev()
+        .find(|turn| {
+            matches!(
+                turn.get("status").and_then(Value::as_str),
+                Some("queued") | Some("in_progress")
+            )
+        })
+}
+
 async fn active_turn_id(host: &HostState, session_id: &str) -> Result<Option<String>> {
     let detail: Value = host
         .backend
         .get(&format!("/v1/threads/{session_id}"))
         .await?;
-    Ok(detail
-        .get("turns")
-        .and_then(Value::as_array)
-        .and_then(|turns| {
-            turns
-                .iter()
-                .rev()
-                .find(|turn| {
-                    matches!(
-                        turn.get("status").and_then(Value::as_str),
-                        Some("in_progress") | Some("queued")
-                    )
-                })
-                .and_then(|turn| turn.get("id"))
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        }))
+    Ok(open_turn(&detail)
+        .and_then(|turn| turn.get("id"))
+        .and_then(Value::as_str)
+        .map(str::to_string))
 }
 
 /// The prompt's client identity: the client sends `requestId` (its

@@ -1752,6 +1752,53 @@ async fn session_follow_snapshots_the_journal_and_streams_live_status() {
     drop(home);
 }
 
+/// Found in the desktop: a turn that ended while no follow stream was attached
+/// never flipped the client's `running` flag back. The follow's live tail
+/// subscribes from the backend's latest seq, so that `turn.completed` was never
+/// read again, the background waterfall watcher pushes no status, and switching
+/// back to the session replayed the finished transcript under a composer still
+/// showing the turn as running. A follow now reconciles the flag against the
+/// thread's open-turn state.
+#[tokio::test]
+async fn session_follow_reconciles_running_with_the_threads_open_turn() {
+    let (home, _client, base, fake, _host, _ws) = spawn_stack("follow-running").await;
+    // `$events` has no replay: its sink must be open before a follow pushes;
+    // its first frame is the `ready`.
+    let mut events_ws = open_mux_stream(&base, "e1", "$events", json!({ "args": {} })).await;
+    let _ready = next_frame(&mut events_ws).await;
+    // A thread whose last turn settled reconnects as not running.
+    *fake.turns.lock().unwrap() = vec![json!({ "id": "turn_1", "status": "completed" })];
+    let _settled = open_mux_stream(
+        &base,
+        "f1",
+        "session/follow",
+        json!({ "args": { "address": { "sessionId": "thr_a" } } }),
+    )
+    .await;
+    let settled = wait_emit(&mut events_ws, "api-session/status").await;
+    assert_eq!(
+        settled["value"]["args"],
+        json!(["thr_a", false]),
+        "a settled thread must reconnect as not running: {settled}"
+    );
+    // A thread with an open turn reconnects as running (a reload mid-turn).
+    *fake.turns.lock().unwrap() = vec![json!({ "id": "turn_2", "status": "in_progress" })];
+    let _live = open_mux_stream(
+        &base,
+        "f2",
+        "session/follow",
+        json!({ "args": { "address": { "sessionId": "thr_a" } } }),
+    )
+    .await;
+    let live = wait_emit(&mut events_ws, "api-session/status").await;
+    assert_eq!(
+        live["value"]["args"],
+        json!(["thr_a", true]),
+        "an open turn must reconnect as running: {live}"
+    );
+    drop(home);
+}
+
 /// Found in the desktop: a parked stream registered its live sink only
 /// after its baseline was drawn, so an increment pushed in between (a
 /// settled turn, a model switch, a queue update) reached every other stream
