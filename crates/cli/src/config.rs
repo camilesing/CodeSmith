@@ -820,6 +820,14 @@ pub struct Config {
     /// enforcement starts as a warning).
     #[serde(skip)]
     pub unknown_keys: Vec<String>,
+    /// The available-models catalog (`~/.codesmith/code_smith.db`, written by
+    /// the desktop Models page) as it stood when the process attached it
+    /// ([`load_available_models`](Self::load_available_models)) — a load-time
+    /// snapshot like the provider tables, never read from the file itself.
+    /// Read by [`default_model`](Self::default_model): an explicit
+    /// `main_model` naming a row of the active route selects that model.
+    #[serde(skip)]
+    pub available_models: Vec<codesmith_state::AvailableModel>,
     pub provider: Option<String>,
     /// Active custom provider id (ROADMAP §D2). When set, this overrides
     /// `provider` and selects the matching `[[providers.custom]]` entry by id.
@@ -2498,6 +2506,20 @@ impl Config {
 
     #[must_use]
     pub fn default_model(&self) -> String {
+        // The available-models catalog (the desktop Models page's list, which
+        // the preset center's picker offers): an explicit `main_model` naming
+        // a row of the ACTIVE route is a deliberate selection of that route's
+        // model — the one way a preset reaches a route's second model — and
+        // wins over the route's configured default. `auto`, and an id the
+        // active route's catalog does not list, keep the config.toml-only
+        // resolution below.
+        if let Some(model) = self.main_model.as_deref().map(str::trim)
+            && !model.is_empty()
+            && !model.eq_ignore_ascii_case("auto")
+            && self.catalog_row(self.active_route(), model).is_some()
+        {
+            return model.to_string();
+        }
         // §D2 — custom provider: the entry's `model` passes through verbatim
         // (no DeepSeek-namespace normalization); fall back to the root model
         // fields, then a generic default. Custom endpoints are OpenAI-compat
@@ -2595,6 +2617,43 @@ impl Config {
             ApiProvider::Anthropic => DEFAULT_ANTHROPIC_MODEL,
         }
         .to_string()
+    }
+
+    /// The route a new session's requests go to — the selected
+    /// `[[providers.custom]]` entry's id, else the active builtin's slug — the
+    /// `provider` an available-models row is listed under.
+    fn active_route(&self) -> &str {
+        self.custom_provider_entry()
+            .map(|entry| entry.id.as_str())
+            .unwrap_or_else(|| self.api_provider().as_str())
+    }
+
+    /// The catalog row `(route, model)`, when the attached catalog lists one.
+    fn catalog_row(&self, route: &str, model: &str) -> Option<&codesmith_state::AvailableModel> {
+        self.available_models
+            .iter()
+            .find(|row| row.provider == route && row.model_id == model)
+    }
+
+    /// Read the available-models catalog into
+    /// [`available_models`](Self::available_models). For the entry points
+    /// that resolve models (the REPL, `serve`, the MCP server) — not
+    /// `Config::load`, whose callers and tests must not touch the state
+    /// database. A database that cannot be opened is reported, not fatal:
+    /// without the catalog, `default_model` keeps its config.toml-only
+    /// resolution. Known limitation: a snapshot — a catalog edited while the
+    /// process runs applies after a restart, like the provider tables.
+    pub fn load_available_models(&mut self) {
+        match codesmith_state::StateStore::open(None)
+            .and_then(|store| store.list_available_models())
+        {
+            Ok(rows) => self.available_models = rows,
+            Err(err) => tracing::warn!(
+                target: "codesmith::config",
+                %err,
+                "available-models catalog unavailable; main_model resolves from config.toml alone"
+            ),
+        }
     }
 
     /// Return the configured API base URL (normalized).
@@ -4941,6 +5000,7 @@ fn merge_config(base: Config, override_cfg: Config) -> Config {
         // Load-time diagnostics, not a layer value: `Config::load` sets
         // them after every merge.
         unknown_keys: base.unknown_keys,
+        available_models: base.available_models,
         // `[mods]` follows the same override-or-base pattern as every other
         // Option field: resetting it to None here would discard the user's
         // `[mods] enabled = false` on any profile/managed-override merge,
@@ -8068,6 +8128,57 @@ modle = "x"
         };
         config.validate()?;
         Ok(())
+    }
+
+    #[test]
+    fn main_model_naming_a_catalog_row_of_the_active_route_wins() {
+        let mut config: Config = toml::from_str(
+            r#"
+            main_model = "acme-2"
+            custom_provider = "acme"
+
+            [[providers.custom]]
+            id = "acme"
+            base_url = "https://acme.example/v1"
+            model = "acme-1"
+            "#,
+        )
+        .unwrap();
+        // No attached catalog: the config.toml-only precedence stands.
+        assert_eq!(config.default_model(), "acme-1");
+        let row = |provider: &str, id: &str| codesmith_state::AvailableModel {
+            provider: provider.to_string(),
+            model_id: id.to_string(),
+            display_name: None,
+            context_window: None,
+            vision: false,
+            position: 0,
+            updated_at: 0,
+        };
+        // The Models page cataloged both models under the active route: the
+        // explicit `main_model` naming one of them selects it.
+        config.available_models = vec![row("acme", "acme-1"), row("acme", "acme-2")];
+        assert_eq!(config.default_model(), "acme-2");
+        // A row under another route is not routable from this one.
+        config.available_models = vec![row("openai", "acme-2")];
+        assert_eq!(config.default_model(), "acme-1");
+        // `auto` keeps its meaning even when cataloged.
+        config.available_models = vec![row("acme", "acme-1"), row("acme", "auto")];
+        config.main_model = Some("auto".to_string());
+        assert_eq!(config.default_model(), "acme-1");
+        // A builtin route resolves the same way.
+        let mut config: Config = toml::from_str(
+            r#"
+            provider = "openai"
+            main_model = "gpt-5-mini"
+
+            [providers.openai]
+            model = "gpt-5"
+            "#,
+        )
+        .unwrap();
+        config.available_models = vec![row("openai", "gpt-5"), row("openai", "gpt-5-mini")];
+        assert_eq!(config.default_model(), "gpt-5-mini");
     }
 
     #[test]

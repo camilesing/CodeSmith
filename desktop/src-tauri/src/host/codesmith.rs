@@ -13,7 +13,7 @@ use std::process::Stdio;
 use std::sync::Mutex as StdMutex;
 use std::time::Duration;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use serde::de::DeserializeOwned;
 use tokio::process::{Child, Command};
 use tokio::time::sleep;
@@ -208,6 +208,32 @@ impl CodesmithProcess {
         resp.json()
             .await
             .with_context(|| format!("POST {path} body"))
+    }
+
+    /// PUT with a JSON body — the runtime's whole-list replacements (the
+    /// available-models catalog). Non-success carries the body, which holds
+    /// the runtime's `{"error":{"message"}}`.
+    pub async fn put<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &serde_json::Value,
+    ) -> Result<T> {
+        let resp = self
+            .auth(self.client.put(format!("{}{path}", self.base_url)))
+            .json(body)
+            .send()
+            .await
+            .with_context(|| format!("PUT {path}"))?;
+        if !resp.status().is_success() {
+            bail!(
+                "PUT {path}: {} {}",
+                resp.status(),
+                resp.text().await.unwrap_or_default()
+            );
+        }
+        resp.json()
+            .await
+            .with_context(|| format!("PUT {path} body"))
     }
 
     /// POST whose failure the caller renders as words rather than an error

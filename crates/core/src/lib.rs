@@ -769,7 +769,7 @@ pub struct Runtime {
     /// store I/O inline on the runtime that drives them — this crate
     /// depends on no executor and cannot hand the work to a blocking pool.
     /// A request holds a worker for the store call, and a contended
-    /// `state.db` write lock parks it for up to the 5 s busy timeout.
+    /// `code_smith.db` write lock parks it for up to the 5 s busy timeout.
     pub thread_manager: std::sync::Mutex<ThreadManager>,
     /// Manager for MCP server connections.
     pub mcp_manager: Arc<McpManager>,
@@ -2423,8 +2423,8 @@ mod tests {
 
     fn scratch_state_store() -> (tempfile::TempDir, StateStore) {
         let tmp = tempfile::tempdir().expect("tempdir");
-        let store =
-            StateStore::open(Some(tmp.path().join("state.db"))).expect("open scratch state store");
+        let store = StateStore::open(Some(tmp.path().join("code_smith.db")))
+            .expect("open scratch state store");
         (tmp, store)
     }
 
@@ -2571,7 +2571,7 @@ mod tests {
         drop(tm);
 
         // A fresh manager on the same database simulates a process restart.
-        let store2 = StateStore::open(Some(tmp.path().join("state.db"))).expect("reopen");
+        let store2 = StateStore::open(Some(tmp.path().join("code_smith.db"))).expect("reopen");
         let mut tm2 = ThreadManager::new(store2);
         let mut params = resume_params(&spawned.thread.id);
         params.cwd = Some(PathBuf::from("/tmp/restarted"));
@@ -2868,7 +2868,7 @@ mod tests {
             runtime.set_job_running(&job.id).expect("running");
         }
         // A persisted Running job with no executor must come back Queued.
-        let store2 = StateStore::open(Some(tmp.path().join("state.db"))).expect("reopen");
+        let store2 = StateStore::open(Some(tmp.path().join("code_smith.db"))).expect("reopen");
         let runtime = test_runtime(store2);
         let job = runtime
             .jobs
@@ -2891,7 +2891,7 @@ mod tests {
         runtime.complete_job(&job.id).expect("complete");
         drop(runtime);
 
-        let store2 = StateStore::open(Some(tmp.path().join("state.db"))).expect("reopen");
+        let store2 = StateStore::open(Some(tmp.path().join("code_smith.db"))).expect("reopen");
         let runtime = test_runtime(store2);
         let job = runtime
             .jobs

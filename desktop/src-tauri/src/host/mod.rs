@@ -38,18 +38,18 @@ pub mod workspace;
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use axum::extract::{Path, State};
-use axum::http::{header, HeaderMap, HeaderValue};
+use axum::http::{HeaderMap, HeaderValue, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use serde_json::{json, Value};
-use tokio::sync::mpsc;
+use serde_json::{Value, json};
 use tokio::sync::Mutex;
+use tokio::sync::mpsc;
 
 use self::log::dlog;
 
@@ -377,10 +377,21 @@ pub async fn dispatch(host: &SharedHost, endpoint: &str, payload: &Value) -> Val
             Err(err) => rpc_error("gateway/internal", format!("skills/list: {err:#}")),
         },
         "settings/describe" => {
-            // The provider namespace reads config.toml and probes the
-            // credential store for custom-route key presence.
+            // The provider namespace reads config.toml, probes the credential
+            // store for custom-route key presence, and lists each route's
+            // available-models catalog off the backend. An unreachable
+            // backend leaves the catalog empty: the view then shows
+            // config.toml's single model per route, as before the catalog
+            // existed (`llm/listProviders` reports the backend separately).
             let home = host.settings_home();
-            match tokio::task::spawn_blocking(move || settings::describe(&home)).await {
+            let catalog = settings::fetch_model_catalog(host)
+                .await
+                .unwrap_or_default();
+            match tokio::task::spawn_blocking(move || {
+                settings::describe_with_catalog(&home, &catalog)
+            })
+            .await
+            {
                 Ok(Ok(value)) => rpc_ok(value),
                 Ok(Err(err)) => {
                     rpc_error("gateway/internal", format!("settings/describe: {err:#}"))
@@ -464,7 +475,7 @@ pub async fn dispatch(host: &SharedHost, endpoint: &str, payload: &Value) -> Val
                     return rpc_error(
                         "gateway/internal",
                         "session/attachment: the attachment store root is unavailable",
-                    )
+                    );
                 }
             };
             match uploads::attachment(&store_root, args_of(payload)).await {
@@ -866,7 +877,7 @@ async fn session_create(host: &HostState, payload: &Value) -> Value {
                 return rpc_error(
                     "workspace/not-found",
                     format!("workspace {workspace_id} not found"),
-                )
+                );
             }
         },
         None => match request.get("cwd").and_then(Value::as_str) {
@@ -891,7 +902,7 @@ async fn session_create(host: &HostState, payload: &Value) -> Value {
                         return rpc_error(
                             "gateway/internal",
                             format!("session/create cwd join failed: {err}"),
-                        )
+                        );
                     }
                 }
             }

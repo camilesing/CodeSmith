@@ -399,7 +399,7 @@ fn state_store_paths(
     config_path: Option<&Path>,
     launch_dir: Option<&Path>,
 ) -> (PathBuf, PathBuf) {
-    let state_db_path = home.join("state.db");
+    let state_db_path = home.join("code_smith.db");
     let hook_log_path = home.join("events.jsonl");
     // A legacy file can only move into an existing home; `StateStore::open`
     // reports a home it cannot create.
@@ -408,11 +408,14 @@ fn state_store_paths(
         Some(config) => {
             if let Some(dir) = config.parent() {
                 // The WAL holds transactions a killed process never
-                // checkpointed into `state.db`: it travels with the database,
-                // or they are lost.
+                // checkpointed into the database: it travels with the
+                // database, under its new name, or they are lost.
                 if adopt_legacy_file(&dir.join("state.db"), &state_db_path) {
-                    for sidecar in ["state.db-wal", "state.db-shm"] {
-                        adopt_legacy_file(&dir.join(sidecar), &home.join(sidecar));
+                    for (sidecar, adopted) in [
+                        ("state.db-wal", "code_smith-wal"),
+                        ("state.db-shm", "code_smith-shm"),
+                    ] {
+                        adopt_legacy_file(&dir.join(sidecar), &home.join(adopted));
                     }
                 }
                 adopt_legacy_file(&dir.join("events.jsonl"), &hook_log_path);
@@ -1223,7 +1226,7 @@ mod tests {
     }
 
     /// `build_state` with `--config <dir>/config.toml` under a scratch
-    /// `CODESMITH_HOME`: `state.db` and `events.jsonl` live there now, so the
+    /// `CODESMITH_HOME`: `code_smith.db` and `events.jsonl` live there now, so the
     /// call must not reach the real home. The config shares the directory,
     /// which makes its legacy state location the new one.
     fn build_state_in_scratch_home(dir: &Path, auth_token: Option<String>) -> AppState {
@@ -2615,7 +2618,7 @@ mod tests {
         fs::read_to_string(path).expect("read fixture")
     }
 
-    /// `state.db` and `events.jsonl` live under `$CODESMITH_HOME` whatever
+    /// `code_smith.db` and `events.jsonl` live under `$CODESMITH_HOME` whatever
     /// `--config` says, and the legacy copies next to the config file move
     /// there before the store opens on them.
     #[tokio::test]
@@ -2646,7 +2649,7 @@ mod tests {
             .state_store()
             .db_path()
             .to_path_buf();
-        assert_eq!(db_path, home_path.join("state.db"));
+        assert_eq!(db_path, home_path.join("code_smith.db"));
         let log = read_fixture(&home_path.join("events.jsonl"));
         assert!(
             log.starts_with("{\"legacy\":true}\n"),
@@ -2672,7 +2675,7 @@ mod tests {
 
         let (db, log) = state_store_paths(home.path(), None, Some(launch.path()));
 
-        assert_eq!(db, home.path().join("state.db"));
+        assert_eq!(db, home.path().join("code_smith.db"));
         assert_eq!(log, home.path().join("events.jsonl"));
         assert_eq!(read_fixture(&log), "old\n");
         assert!(
@@ -2688,19 +2691,28 @@ mod tests {
     fn legacy_state_next_to_the_config_moves_with_its_wal() {
         let home = tempfile::tempdir().expect("home");
         let legacy = tempfile::tempdir().expect("legacy dir");
-        let names = ["state.db", "state.db-wal", "state.db-shm", "events.jsonl"];
-        for name in names {
-            write_fixture(&legacy.path().join(name), name);
+        let adopted = [
+            ("state.db", "code_smith.db"),
+            ("state.db-wal", "code_smith-wal"),
+            ("state.db-shm", "code_smith-shm"),
+            ("events.jsonl", "events.jsonl"),
+        ];
+        for (legacy_name, _) in adopted {
+            write_fixture(&legacy.path().join(legacy_name), legacy_name);
         }
 
         let (db, log) =
             state_store_paths(home.path(), Some(&legacy.path().join("config.toml")), None);
 
-        assert_eq!(db, home.path().join("state.db"));
+        assert_eq!(db, home.path().join("code_smith.db"));
         assert_eq!(log, home.path().join("events.jsonl"));
-        for name in names {
-            assert!(!legacy.path().join(name).exists(), "{name} stayed behind");
-            assert_eq!(read_fixture(&home.path().join(name)), name);
+        for (legacy_name, name) in adopted {
+            assert!(
+                !legacy.path().join(legacy_name).exists(),
+                "{legacy_name} stayed behind"
+            );
+            // The sidecars follow the database's new name.
+            assert_eq!(read_fixture(&home.path().join(name)), legacy_name);
         }
     }
 
@@ -2708,18 +2720,23 @@ mod tests {
     fn legacy_state_never_replaces_a_file_already_under_home() {
         let home = tempfile::tempdir().expect("home");
         let legacy = tempfile::tempdir().expect("legacy dir");
-        for name in ["state.db", "state.db-wal", "events.jsonl"] {
+        // The home already carries the database under its new name.
+        for name in ["code_smith.db", "code_smith-wal", "events.jsonl"] {
             write_fixture(&home.path().join(name), "new");
+        }
+        for name in ["state.db", "state.db-wal", "events.jsonl"] {
             write_fixture(&legacy.path().join(name), "old");
         }
 
         let (db, log) =
             state_store_paths(home.path(), Some(&legacy.path().join("config.toml")), None);
 
-        assert_eq!(db, home.path().join("state.db"));
+        assert_eq!(db, home.path().join("code_smith.db"));
         assert_eq!(log, home.path().join("events.jsonl"));
-        for name in ["state.db", "state.db-wal", "events.jsonl"] {
+        for name in ["code_smith.db", "code_smith-wal", "events.jsonl"] {
             assert_eq!(read_fixture(&home.path().join(name)), "new");
+        }
+        for name in ["state.db", "state.db-wal", "events.jsonl"] {
             assert_eq!(
                 read_fixture(&legacy.path().join(name)),
                 "old",
@@ -2734,15 +2751,15 @@ mod tests {
     fn a_config_inside_home_is_not_its_own_legacy() {
         let home = tempfile::tempdir().expect("home");
         write_fixture(&home.path().join("config.toml"), "");
-        write_fixture(&home.path().join("state.db"), "db");
+        write_fixture(&home.path().join("code_smith.db"), "db");
         write_fixture(&home.path().join("events.jsonl"), "log");
 
         let (db, log) =
             state_store_paths(home.path(), Some(&home.path().join("config.toml")), None);
 
-        assert_eq!(db, home.path().join("state.db"));
+        assert_eq!(db, home.path().join("code_smith.db"));
         assert_eq!(log, home.path().join("events.jsonl"));
-        assert_eq!(read_fixture(&home.path().join("state.db")), "db");
+        assert_eq!(read_fixture(&home.path().join("code_smith.db")), "db");
         assert_eq!(read_fixture(&home.path().join("events.jsonl")), "log");
     }
 
@@ -2757,7 +2774,7 @@ mod tests {
 
         let (db, _) = state_store_paths(&home, Some(&legacy.path().join("config.toml")), None);
 
-        assert_eq!(db, home.join("state.db"));
+        assert_eq!(db, home.join("code_smith.db"));
         assert_eq!(read_fixture(&legacy.path().join("state.db")), "old db");
     }
 

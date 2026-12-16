@@ -4454,6 +4454,7 @@ pub(crate) fn load_config_from_cli_with_exec_model(
         .clone()
         .or_else(|| codesmith_config::codesmith_env("PROFILE"));
     let mut config = Config::load(cli.config.clone(), profile.as_deref())?;
+    config.load_available_models();
     warn_unknown_config_keys(&config);
     warn_retired_shell_env_vars();
     // Top-level `--custom-provider <id>`: the same fold `Config::load`

@@ -300,6 +300,13 @@ MCP 工具以 `mcp__<server>__<tool>` 的形式暴露（双下划线；旧的单
 “恢复基线”（仅文件层覆盖可恢复）。修改在下次启动应用后生效；运行中的
 会话保持其启动时的折叠结果。
 
+主/副模型拨盘（`main_model`、`subagents.worker_model`）是严格的下拉框，选项
+来自桌面 Models 页的可用模型目录（`GET /v1/models/catalog`，按路由分组，
+每个路由的第一行是它的默认模型；不开放手输——`apply` 拒绝目录里没有的
+模型）。`main_model` 选中别的路由下的行时会一并切换 `provider` /
+`custom_provider`；副模型必须由当前路由提供。Models 页尚未编目模型时，两个
+下拉框都是空的。
+
 ## 相关 CLI 参数
 
 运行 `codesmith --help` 获取权威列表。常见参数：

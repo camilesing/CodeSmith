@@ -52,7 +52,7 @@ interface KeyState {
   presetGoverned: boolean
   readOnly: boolean
   secret: boolean
-  kind: 'enum' | 'bool' | 'string' | 'secret' | 'int' | 'string-list' | 'string-map' | 'table'
+  kind: 'enum' | 'bool' | 'string' | 'secret' | 'int' | 'string-list' | 'string-map' | 'model' | 'table'
   options?: string[] | null
   labelEn: string
   labelZh: string
@@ -67,6 +67,14 @@ interface KeyState {
   resettable: boolean
 }
 
+/** One available-models row (crates/cli/src/preset_center.rs `ModelCatalogView`). */
+interface ModelCatalogRow {
+  /** Route id: a builtin provider slug or a `[[providers.custom]]` id. */
+  provider: string
+  modelId: string
+  displayName?: string | null
+}
+
 interface Snapshot {
   tiers: { name: string; description: string; source: string }[]
   selection: {
@@ -76,6 +84,8 @@ interface Snapshot {
     deviated: string[]
   }
   keys: KeyState[]
+  /** The catalog the `model`-kind keys pick from; a route's first row is its default. Empty until the Models page writes one. */
+  modelCatalog: ModelCatalogRow[]
   fileTree: Record<string, unknown>
   restartPending: boolean
   warnings: string[]
@@ -131,6 +141,9 @@ const EN: Record<string, string> = {
   secretUnset: 'No value set',
   secretClear: 'Clear',
   unset: 'Not set',
+  modelNotCataloged: '{value} (not in the catalog)',
+  modelCatalogEmpty: 'No models cataloged yet — add them on the Models page.',
+  modelRouteDefault: 'default',
   listHint: 'one entry per line',
   mapHint: 'one key = value per line',
   mapInvalid: 'Invalid line — use key = value',
@@ -174,6 +187,9 @@ const ZH: Record<string, string> = {
   secretUnset: '未设置',
   secretClear: '清除',
   unset: '未设置',
+  modelNotCataloged: '{value}（不在目录中）',
+  modelCatalogEmpty: '尚未编目任何模型——请先在 Models 页添加。',
+  modelRouteDefault: '默认',
   listHint: '每行一项',
   mapHint: '每行一个 key = value',
   mapInvalid: '格式无效——每行一个 key = value',
@@ -401,6 +417,71 @@ export function create(load: Load): { inject: string[]; apply: (ctx: PluginConte
         )
       }
 
+      // A `model`-kind key picks strictly from the available-models catalog: a
+      // <select> over the snapshot's rows, grouped by route, the unset option
+      // first. No free text — the server refuses a value the catalog does not
+      // list (preset_center::check_model_value). A current value the catalog
+      // does not list (set by hand before the catalog existed) shows as a
+      // disabled option rather than vanishing; a route's first row is its
+      // default model.
+      function ModelControl(props: {
+        entry: KeyState
+        catalog: Snapshot['modelCatalog']
+        placeholder: string | undefined
+        label: string
+        onChange: (value: string | null) => void
+      }) {
+        const UNCATALOGED = '__uncataloged__'
+        const current = typeof props.entry.value === 'string' ? props.entry.value : ''
+        if (props.catalog.length === 0) {
+          return React.createElement('span', { className: 'cds-pc-readonly' }, t('modelCatalogEmpty'))
+        }
+        const listed = props.catalog.some(row => row.modelId === current)
+        const routes = [...new Set(props.catalog.map(row => row.provider))]
+        const routeDefaults = new Set(
+          routes.map(route => props.catalog.find(row => row.provider === route)?.modelId),
+        )
+        return React.createElement(
+          'span',
+          { className: 'cds-pc-control' },
+          React.createElement(
+            'select',
+            {
+              className: 'cds-pc-input',
+              'aria-label': props.label,
+              value: listed || current === '' ? current : UNCATALOGED,
+              onChange: (event: { target: { value: string } }) => {
+                const next = event.target.value
+                props.onChange(next === '' ? null : next === UNCATALOGED ? current : next)
+              },
+            },
+            React.createElement('option', { value: '' }, props.placeholder ?? t('unset')),
+            current !== '' && !listed
+              ? React.createElement(
+                  'option',
+                  { value: UNCATALOGED, disabled: true },
+                  t('modelNotCataloged', { value: current }),
+                )
+              : null,
+            ...routes.map(route =>
+              React.createElement(
+                'optgroup',
+                { key: route, label: route },
+                ...props.catalog
+                  .filter(row => row.provider === route)
+                  .map(row =>
+                    React.createElement(
+                      'option',
+                      { key: row.modelId, value: row.modelId },
+                      `${row.displayName ?? row.modelId}${routeDefaults.has(row.modelId) ? ` · ${t('modelRouteDefault')}` : ''}`,
+                    ),
+                  ),
+              ),
+            ),
+          ),
+        )
+      }
+
       function TextControl(props: { entry: KeyState; commit: (value: string) => void; placeholder?: string }) {
         const [draft, setDraft] = useState(null as string | null)
         const initial = typeof props.entry.value === 'string' ? props.entry.value : ''
@@ -467,7 +548,7 @@ export function create(load: Load): { inject: string[]; apply: (ctx: PluginConte
         )
       }
 
-      function KeyRow(props: { entry: KeyState; deviated: boolean; onSet: (path: string, value: unknown) => void; onUnset: (path: string) => void }) {
+      function KeyRow(props: { entry: KeyState; deviated: boolean; catalog: Snapshot['modelCatalog']; onSet: (path: string, value: unknown) => void; onUnset: (path: string) => void }) {
         const entry = props.entry
         const zh = isZh()
         const label = zh ? entry.labelZh : entry.labelEn
@@ -508,6 +589,17 @@ export function create(load: Load): { inject: string[]; apply: (ctx: PluginConte
               return React.createElement(EnumControl, {
                 entry,
                 onChange: (value: string) => props.onSet(entry.path, value),
+              })
+            case 'model':
+              return React.createElement(ModelControl, {
+                entry,
+                catalog: props.catalog,
+                placeholder,
+                label,
+                onChange: (value: string | null) => {
+                  if (value === null) props.onUnset(entry.path)
+                  else props.onSet(entry.path, value)
+                },
               })
             case 'int': {
               const initial = typeof entry.value === 'number' ? String(entry.value) : ''
@@ -779,7 +871,7 @@ export function create(load: Load): { inject: string[]; apply: (ctx: PluginConte
               React.createElement('h4', { className: 'cds-pc-group-title' }, group.title),
               ...snap.keys
                 .filter((key: KeyState) => key.group === group.id)
-                .map((key: KeyState) => React.createElement(KeyRow, { key: key.path, entry: key, deviated: deviatedPaths.has(key.path), onSet, onUnset })),
+                .map((key: KeyState) => React.createElement(KeyRow, { key: key.path, entry: key, deviated: deviatedPaths.has(key.path), catalog: snap.modelCatalog, onSet, onUnset })),
             ),
           ),
           Object.keys(extraTree).length > 0

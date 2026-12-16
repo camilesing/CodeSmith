@@ -17,13 +17,21 @@
 //!   secret under its slot) — a keyless gateway keeps the create card's
 //!   provider-native-auth posture instead of showing the missing-key dot.
 //!   `api` is the single protocol CodeSmith custom gateways speak, and
-//!   `models` carries the provider's one configured model (`id` → `model`,
-//!   `name` → `display_model`, `contextWindow` → `context_window`, an
-//!   `input` naming `image` → `vision = true`).
+//!   `models` carries the route's available-models catalog (the backend's
+//!   `GET /v1/models/catalog`, rows in stored order — the first is the
+//!   route's default). A route with no catalog rows shows config.toml's
+//!   single `model` as its one row (`id` ← `model`, `name` ←
+//!   `display_model`, `contextWindow` ← `context_window`, an `input`
+//!   naming `image` ← `vision = true`), so a CLI-configured provider
+//!   still lists.
 //! - **writes** are the page's path ops against `providers.<route>`
 //!   (`settings/mutate`, dispatched in `settings.rs`), applied surgically
 //!   through `toml_edit` so comments, unknown keys, and CLI-owned fields
-//!   elsewhere in config.toml survive byte-for-byte.
+//!   elsewhere in config.toml survive byte-for-byte. A `models` write is
+//!   two writes: the whole list goes to the backend's
+//!   `PUT /v1/models/catalog/{route}` (the catalog), and the first row is
+//!   mirrored into `[providers.<route>]` as the default model, so a CLI
+//!   without the catalog keeps a default.
 //! - the **schema envelope** mirrors upstream pi-ai's Config shape closely
 //!   enough for the page's probes — `providers.<route>.api` (the protocol
 //!   union) among them — while `models[].reasoningEfforts` is deliberately
@@ -31,11 +39,14 @@
 //!   page hides that column instead of letting it edit a field nothing
 //!   reads.
 //!
-//! Known limitations, beside the module docs above: config.toml configures
-//! ONE model per provider — a write naming two or more rows is refused
-//! rather than silently dropping the rest, and a write carrying a row's
-//! `maxTokens` is refused rather than silently dropped (CodeSmith derives
-//! the output cap from the model's context window); provider edits are
+//! Known limitations, beside the module docs above: a write carrying a
+//! row's `maxTokens` is refused rather than silently dropped (CodeSmith
+//! derives the output cap from the model's context window); the catalog
+//! write lands after the config.toml write, so a catalog refusal leaves the
+//! mirrored default in place; catalog rows are listed by `/v1/models` at
+//! once, but a running backend's `main_model` resolution is a load-time
+//! snapshot of them — a new row resolves after a restart, like provider
+//! edits; provider edits are
 //! load-time state for the runtime, so a running `codesmith serve` sees them
 //! only after a restart; a hand-declared custom route needs a provider
 //! factory (`providers.toml` or an extension) before the runtime can serve
@@ -48,17 +59,17 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use toml_edit::{DocumentMut, Item, Table};
 
 use codesmith_config::{
-    custom_endpoint_provider_default, provider_accepts_root_api_key, provider_is_self_hosted,
-    resolve_config_path, ProviderKind, ProvidersToml,
+    ProviderKind, ProvidersToml, custom_endpoint_provider_default, provider_accepts_root_api_key,
+    provider_is_self_hosted, resolve_config_path,
 };
 use codesmith_secrets::Secrets;
 
 use super::credentials::ref_of_slot;
-use super::{rpc_error, rpc_ok, HostState};
+use super::{HostState, rpc_error, rpc_ok};
 
 /// The settings namespace the vendored page's editor layout is keyed on.
 pub const NS: &str = "llm-pi-ai";
@@ -67,6 +78,32 @@ pub const NS: &str = "llm-pi-ai";
 /// `openai-compat` provider backend); the page's protocol picker offers it
 /// alone.
 const CUSTOM_PROTOCOL: &str = "openai-completions";
+
+/// One row of the backend's available-models catalog (`GET/PUT
+/// /v1/models/catalog`; `codesmith_state::AvailableModel` on the wire):
+/// what a route's `models` write hands on and its view reads from.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+pub struct CatalogRow {
+    /// The route the backend listed the row under — read-side only; the
+    /// PUT path names the route.
+    #[serde(default, skip_serializing)]
+    pub provider: String,
+    pub model_id: String,
+    #[serde(default)]
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub context_window: Option<i64>,
+    #[serde(default)]
+    pub vision: bool,
+}
+
+/// A route's whole model list as an op batch left it — the catalog write
+/// `settings.rs` sends once config.toml has landed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatalogWrite {
+    pub route: String,
+    pub rows: Vec<CatalogRow>,
+}
 
 /// The builtin route a slug names, if any (exact slugs only — the runtime's
 /// alias spellings are not settings keys).
@@ -167,17 +204,25 @@ fn providers_toml(doc: &DocumentMut) -> Result<ProvidersToml> {
 /// it is consulted for custom routes only (builtins carry `apiKeyEnv`
 /// unconditionally, and refusing them a key would hide the missing-key dot
 /// they exist to show).
-pub fn namespace_view(revision: u64, has_secret: &dyn Fn(&str) -> bool) -> Result<Value> {
-    namespace_view_at(&config_path()?, revision, has_secret)
+/// The `llm-pi-ai` namespace view over the backend's available-models
+/// `catalog`: a route with rows there lists them; one without falls back to
+/// config.toml's single model.
+pub fn namespace_view_with_catalog(
+    revision: u64,
+    has_secret: &dyn Fn(&str) -> bool,
+    catalog: &[CatalogRow],
+) -> Result<Value> {
+    namespace_view_at(&config_path()?, revision, has_secret, catalog)
 }
 
 pub(super) fn namespace_view_at(
     path: &Path,
     revision: u64,
     has_secret: &dyn Fn(&str) -> bool,
+    catalog: &[CatalogRow],
 ) -> Result<Value> {
     let doc = read_config(path)?;
-    let providers = providers_value(&doc, has_secret)?;
+    let providers = providers_value(&doc, has_secret, catalog)?;
     let mut view = json!({
         "autoGenerate": true,
         "ns": NS,
@@ -205,6 +250,7 @@ pub(super) fn namespace_view_at(
 fn providers_value(
     doc: &DocumentMut,
     has_secret: &dyn Fn(&str) -> bool,
+    catalog: &[CatalogRow],
 ) -> Result<Map<String, Value>> {
     let typed = providers_toml(doc)?;
     let mut providers = Map::new();
@@ -225,7 +271,12 @@ fn providers_value(
         if let Some(url) = non_empty(config.base_url.as_deref()) {
             profile.insert("baseURL".into(), json!(url));
         }
-        insert_model_row(&mut profile, builtin_table(doc, &toml_key(kind)));
+        insert_model_rows(
+            &mut profile,
+            builtin_table(doc, &toml_key(kind)),
+            catalog,
+            kind.as_str(),
+        );
         providers.insert(kind.as_str().to_string(), Value::Object(profile));
     }
     for custom in &typed.custom {
@@ -240,15 +291,61 @@ fn providers_value(
         if let Some(url) = non_empty(custom.base_url.as_deref()) {
             profile.insert("baseURL".into(), json!(url));
         }
-        insert_model_row(&mut profile, custom_table(doc, &custom.id));
+        insert_model_rows(
+            &mut profile,
+            custom_table(doc, &custom.id),
+            catalog,
+            &custom.id,
+        );
         providers.insert(custom.id.clone(), Value::Object(profile));
     }
     Ok(providers)
 }
 
-/// The `models` row of one profile: config.toml configures a single model,
-/// so the row list is `[]` (serve the provider's default) or one entry
-/// mapping the provider table's model trio.
+/// The `models` of one profile: the route's catalog rows when it has any
+/// (the page shows `name`/`contextWindow` only where set, and `input` from
+/// `vision`); otherwise config.toml's single model as the one row.
+fn insert_model_rows(
+    profile: &mut Map<String, Value>,
+    table: Option<&Table>,
+    catalog: &[CatalogRow],
+    route: &str,
+) {
+    let rows: Vec<Value> = catalog
+        .iter()
+        .filter(|row| row.provider == route)
+        .map(|row| {
+            let mut mapped = Map::new();
+            mapped.insert("id".into(), json!(row.model_id));
+            if let Some(name) = non_empty(row.display_name.as_deref()) {
+                mapped.insert("name".into(), json!(name));
+            }
+            if let Some(window) = row.context_window.filter(|window| *window > 0) {
+                mapped.insert(
+                    "contextWindow".into(),
+                    json!(u64::try_from(window).unwrap_or(0)),
+                );
+            }
+            mapped.insert(
+                "input".into(),
+                json!(if row.vision {
+                    vec!["text", "image"]
+                } else {
+                    vec!["text"]
+                }),
+            );
+            Value::Object(mapped)
+        })
+        .collect();
+    if !rows.is_empty() {
+        profile.insert("models".into(), Value::Array(rows));
+        return;
+    }
+    insert_model_row(profile, table);
+}
+
+/// The config.toml single model as the profile's one row: `[]` when the
+/// table names none (serve the provider's default).
 fn insert_model_row(profile: &mut Map<String, Value>, table: Option<&Table>) {
     let Some(table) = table else {
         profile.insert("models".into(), json!([]));
@@ -361,39 +458,62 @@ pub fn credential_probe() -> impl Fn(&str) -> bool {
 // === Mutate (config.toml writes) ===========================================
 
 /// Apply the page's `settings/mutate` path ops for `llm-pi-ai` onto
-/// config.toml. Surgical `toml_edit` edits only — everything the bridge
+/// config.toml, and name the catalog writes the batch implies — every op is
+/// applied to the document before anything is written, so a refused op
+/// changes nothing. Surgical `toml_edit` edits only — everything the bridge
 /// does not own (comments, other tables, unknown keys) survives.
-pub fn apply_ops(ops: &[Value]) -> Result<(), String> {
+pub fn apply_ops(ops: &[Value]) -> Result<Vec<CatalogWrite>, String> {
     let path = config_path().map_err(|err| format!("resolve config.toml: {err:#}"))?;
     apply_ops_at(&path, ops)
 }
 
-fn apply_ops_at(path: &Path, ops: &[Value]) -> Result<(), String> {
+fn apply_ops_at(path: &Path, ops: &[Value]) -> Result<Vec<CatalogWrite>, String> {
     let mut doc = read_config(path).map_err(|err| format!("read config.toml: {err:#}"))?;
+    let mut writes: Vec<CatalogWrite> = Vec::new();
     for op in ops {
-        let failure = apply_one(&mut doc, op);
-        failure.map_err(|message| format!("llm-pi-ai: {message}"))?;
+        let write = apply_one(&mut doc, op).map_err(|message| format!("llm-pi-ai: {message}"))?;
+        if let Some(write) = write {
+            // A route written twice in one batch keeps its last list: the
+            // catalog write is the whole list, so the last op is the state.
+            writes.retain(|existing| existing.route != write.route);
+            writes.push(write);
+        }
     }
     codesmith_config::write_config_file_private(path, &doc.to_string())
-        .map_err(|err| format!("write {}: {err:#}", path.display()))
+        .map_err(|err| format!("write {}: {err:#}", path.display()))?;
+    Ok(writes)
 }
 
-fn apply_one(doc: &mut DocumentMut, op: &Value) -> Result<(), String> {
+/// One op: `None` when it touched no model list, else the route's whole list
+/// as the op left it (empty for a cleared or removed route).
+fn apply_one(doc: &mut DocumentMut, op: &Value) -> Result<Option<CatalogWrite>, String> {
     let kind = op.get("op").and_then(Value::as_str).unwrap_or_default();
     let segments = op
         .get("path")
         .and_then(Value::as_array)
         .map(|path| path.iter().filter_map(Value::as_str).collect::<Vec<_>>())
         .unwrap_or_default();
+    let route_write = |route: &str, rows: Option<Vec<CatalogRow>>| {
+        rows.map(|rows| CatalogWrite {
+            route: route.to_string(),
+            rows,
+        })
+    };
     match (kind, segments.as_slice()) {
         ("set", ["providers", route]) => {
             set_whole_profile(doc, route, op.get("value").unwrap_or(&Value::Null))
         }
-        ("unset", ["providers", route]) => remove_profile(doc, route),
+        // A removed route takes its catalog rows with it.
+        ("unset", ["providers", route]) => {
+            remove_profile(doc, route).map(|_| route_write(route, Some(Vec::new())))
+        }
         ("set", ["providers", route, field]) => {
             set_profile_field(doc, route, field, op.get("value"))
+                .map(|rows| route_write(route, rows))
         }
-        ("unset", ["providers", route, field]) => set_profile_field(doc, route, field, None),
+        ("unset", ["providers", route, field]) => {
+            set_profile_field(doc, route, field, None).map(|rows| route_write(route, rows))
+        }
         _ => Err(format!(
             "settings op {kind:?} at {segments:?} is not a providers profile write"
         )),
@@ -414,10 +534,16 @@ fn valid_custom_route(route: &str) -> bool {
         && !route.contains("--")
 }
 
-/// Write the model fields of one provider table from the page's `models`
-/// array. Zero rows clear the override; one row writes it; more are
-/// refused — config.toml configures one model per provider.
-fn write_models(table: &mut Table, models: &Value) -> Result<(), String> {
+/// Take the page's `models` array for one route: the whole list is the
+/// catalog write the caller sends on (`settings.rs` →
+/// `PUT /v1/models/catalog/{route}`), and the FIRST row is mirrored into
+/// the provider table as the route's default model (`model` /
+/// `display_model` / `context_window` / `vision`), so a CLI without the
+/// catalog keeps a default; zero rows clear that mirror. A field no row
+/// could hold is a refusal, not a silent drop: a `maxTokens` (CodeSmith
+/// derives the output cap from the context window), a blank id, or an id
+/// listed twice (the catalog keys on it).
+fn write_models(table: &mut Table, models: &Value) -> Result<Vec<CatalogRow>, String> {
     let clear = |table: &mut Table| {
         for key in ["model", "display_model", "context_window", "vision"] {
             table.remove(key);
@@ -425,50 +551,60 @@ fn write_models(table: &mut Table, models: &Value) -> Result<(), String> {
     };
     let Some(rows) = models.as_array() else {
         clear(table);
-        return Ok(());
+        return Ok(Vec::new());
     };
-    match rows.as_slice() {
-        [] => {
-            clear(table);
-            Ok(())
+    let mut rows_out = Vec::with_capacity(rows.len());
+    let mut seen = HashSet::new();
+    for row in rows {
+        if row.get("maxTokens").is_some_and(|value| !value.is_null()) {
+            return Err(
+                "a model row's maxTokens has no config.toml home; CodeSmith derives the \
+                 output cap from the model's context window (clear the field to save)"
+                    .into(),
+            );
         }
-        [row] => {
-            // A field the write would silently lose is a refusal, not a
-            // success: CodeSmith derives the output cap from the model's
-            // context window and has no per-model `maxTokens` config key.
-            if row.get("maxTokens").is_some_and(|value| !value.is_null()) {
-                return Err(
-                    "a model row's maxTokens has no config.toml home; CodeSmith derives the \
-                     output cap from the model's context window (clear the field to save)"
-                        .into(),
-                );
-            }
-            let Some(id) = row
-                .get("id")
-                .and_then(Value::as_str)
-                .filter(|id| !id.trim().is_empty())
-            else {
-                return Err("a model row without an id cannot be saved".into());
-            };
-            table["model"] = toml_edit::value(id);
-            set_optional_string(table, "display_model", row.get("name"));
-            set_optional_integer(table, "context_window", row.get("contextWindow"));
-            match row.get("input").and_then(Value::as_array) {
-                Some(input) => {
-                    table["vision"] =
-                        toml_edit::value(input.iter().any(|m| m.as_str() == Some("image")));
-                }
-                None => {
-                    table.remove("vision");
-                }
-            }
-            Ok(())
+        let Some(id) = row
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        else {
+            return Err("a model row without an id cannot be saved".into());
+        };
+        if !seen.insert(id) {
+            return Err(format!(
+                "model id {id:?} is listed twice; the catalog keys on it"
+            ));
         }
-        rows => Err(format!(
-            "config.toml configures one model per provider; the write named {}",
-            rows.len()
-        )),
+        rows_out.push(CatalogRow {
+            provider: String::new(),
+            model_id: id.to_string(),
+            display_name: non_empty(row.get("name").and_then(Value::as_str)).map(str::to_string),
+            context_window: row
+                .get("contextWindow")
+                .and_then(Value::as_u64)
+                .and_then(|window| i64::try_from(window).ok())
+                .filter(|window| *window > 0),
+            vision: row
+                .get("input")
+                .and_then(Value::as_array)
+                .is_some_and(|input| input.iter().any(|m| m.as_str() == Some("image"))),
+        });
     }
+    match rows_out.first() {
+        None => clear(table),
+        Some(first) => {
+            let name = first.display_name.clone().map(Value::String);
+            let window = first
+                .context_window
+                .map(|window| json!(u64::try_from(window).unwrap_or(0)));
+            table["model"] = toml_edit::value(first.model_id.as_str());
+            set_optional_string(table, "display_model", name.as_ref());
+            set_optional_integer(table, "context_window", window.as_ref());
+            table["vision"] = toml_edit::value(first.vision);
+        }
+    }
+    Ok(rows_out)
 }
 
 fn set_optional_string(table: &mut Table, key: &str, value: Option<&Value>) {
@@ -498,8 +634,14 @@ fn set_optional_integer(table: &mut Table, key: &str, value: Option<&Value>) {
 }
 
 /// `["providers", route] = profile` — the create card's whole-profile write
-/// and the editor's native-profile materialization (`{}`).
-fn set_whole_profile(doc: &mut DocumentMut, route: &str, value: &Value) -> Result<(), String> {
+/// and the editor's native-profile materialization (`{}`). The catalog
+/// write is `Some` only when the profile carried `models`: a materialization
+/// does not clear a route's catalog.
+fn set_whole_profile(
+    doc: &mut DocumentMut,
+    route: &str,
+    value: &Value,
+) -> Result<Option<CatalogWrite>, String> {
     let profile = value.as_object().ok_or_else(|| {
         format!("providers.{route} must be set to a profile object, not a scalar")
     })?;
@@ -512,7 +654,12 @@ fn set_whole_profile(doc: &mut DocumentMut, route: &str, value: &Value) -> Resul
         let table = table
             .as_table_mut()
             .ok_or_else(|| format!("providers.{key} is not a table"))?;
-        return write_profile_fields(table, route, profile, false);
+        return write_profile_fields(table, route, profile, false).map(|rows| {
+            rows.map(|rows| CatalogWrite {
+                route: route.to_string(),
+                rows,
+            })
+        });
     }
     // A custom route: the declaration IS the entry.
     let taken = custom_ids(doc).iter().any(|id| id == route);
@@ -538,8 +685,14 @@ fn set_whole_profile(doc: &mut DocumentMut, route: &str, value: &Value) -> Resul
     let existing = customs
         .iter_mut()
         .find(|entry| entry.get("id").and_then(|v| v.as_str()) == Some(route));
+    let catalog_write = |rows: Option<Vec<CatalogRow>>| {
+        rows.map(|rows| CatalogWrite {
+            route: route.to_string(),
+            rows,
+        })
+    };
     match existing {
-        Some(entry) => write_profile_fields(entry, route, profile, true),
+        Some(entry) => write_profile_fields(entry, route, profile, true).map(catalog_write),
         None => {
             let mut fresh = Table::new();
             fresh["id"] = toml_edit::value(route);
@@ -548,7 +701,7 @@ fn set_whole_profile(doc: &mut DocumentMut, route: &str, value: &Value) -> Resul
                 .iter_mut()
                 .find(|entry| entry.get("id").and_then(|v| v.as_str()) == Some(route))
                 .expect("the entry was just pushed");
-            write_profile_fields(entry, route, profile, true)
+            write_profile_fields(entry, route, profile, true).map(catalog_write)
         }
     }
 }
@@ -557,13 +710,16 @@ fn set_whole_profile(doc: &mut DocumentMut, route: &str, value: &Value) -> Resul
 /// `custom` names a `[[providers.custom]]` entry (the only routes that may
 /// carry `displayName`/`api`); a field with no config home is refused —
 /// `apiKeyEnv` is the page's own derivation (validated, never stored) and
-/// `maxTokens`/`input` extras live inside the model row mapping.
+/// `maxTokens`/`input` extras live inside the model row mapping. Returns
+/// the route's model list when the profile carried `models` (the catalog
+/// write), `None` when it did not.
 fn write_profile_fields(
     table: &mut Table,
     route: &str,
     profile: &Map<String, Value>,
     custom: bool,
-) -> Result<(), String> {
+) -> Result<Option<Vec<CatalogRow>>, String> {
+    let mut models = None;
     for (field, value) in profile {
         match field.as_str() {
             "apiKeyEnv" => {
@@ -575,7 +731,7 @@ fn write_profile_fields(
                 }
             }
             "baseURL" => set_optional_string(table, "base_url", Some(value)),
-            "models" => write_models(table, value)?,
+            "models" => models = Some(write_models(table, value)?),
             "displayName" if custom => set_optional_string(table, "display_name", Some(value)),
             "api" if custom => {
                 if value.as_str() != Some(CUSTOM_PROTOCOL) {
@@ -592,19 +748,20 @@ fn write_profile_fields(
             }
         }
     }
-    Ok(())
+    Ok(models)
 }
 
 /// `["providers", route, field]` set/unset — the editor's per-field ops.
+/// The model list (`Some`) only when the field is `models`.
 fn set_profile_field(
     doc: &mut DocumentMut,
     route: &str,
     field: &str,
     value: Option<&Value>,
-) -> Result<(), String> {
+) -> Result<Option<Vec<CatalogRow>>, String> {
     // The page's derived fields: their ops are no-ops on config.
     if field == "apiKeyEnv" || (field == "api" && custom_ids(doc).iter().any(|id| id == route)) {
-        return Ok(());
+        return Ok(None);
     }
     // An unset becomes the write that clears the field's config keys.
     let mut single = Map::new();
@@ -631,7 +788,7 @@ fn set_profile_field(
         let key = toml_key(kind);
         if value.is_none() && builtin_table(doc, &key).is_none() {
             // Clearing a field of a provider with no table: nothing to clear.
-            return Ok(());
+            return Ok(None);
         }
         let providers = providers_table(doc);
         let table = providers
@@ -904,7 +1061,7 @@ async fn interrogate_endpoint(
             return rpc_error(
                 "llm/model-discovery-rejected",
                 format!("llm/discoverModels: {url} did not answer: {err}"),
-            )
+            );
         }
     };
     if !response.status().is_success() {
@@ -919,7 +1076,7 @@ async fn interrogate_endpoint(
             return rpc_error(
                 "llm/model-discovery-rejected",
                 format!("llm/discoverModels: {url} did not answer JSON: {err}"),
-            )
+            );
         }
     };
     // OpenAI-compatible listings carry `{data: [{id, display_name?,
@@ -1058,7 +1215,7 @@ display_name = "Acme"
 "#,
         )
         .unwrap();
-        let view = namespace_view_at(&path, 3, &|_| true).unwrap();
+        let view = namespace_view_at(&path, 3, &|_| true, &[]).unwrap();
         assert_eq!(view["ns"], NS);
         assert_eq!(view["revision"], 3);
         assert_eq!(view["base"], json!({ "providers": {} }));
@@ -1112,7 +1269,7 @@ base_url = "https://stored.example/v1"
         .unwrap();
         // The store/environment probe answers only for the route the page
         // saved a key under; the inline key is read from config.
-        let view = namespace_view_at(&path, 1, &|slot| slot == "stored-keyed").unwrap();
+        let view = namespace_view_at(&path, 1, &|slot| slot == "stored-keyed", &[]).unwrap();
         let providers = view["value"]["providers"].as_object().unwrap();
         assert!(
             providers["keyless"].get("apiKeyEnv").is_none(),
@@ -1305,17 +1462,154 @@ display_name = "Acme"
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
+    /// The Models page's second row is the point of the catalog: the whole
+    /// list is handed on for `PUT /v1/models/catalog/{route}`, the first row
+    /// is mirrored into config.toml as the default, and only ops that named
+    /// `models` (or removed the route) imply a catalog write.
+    #[test]
+    fn a_models_write_mirrors_its_first_row_and_hands_the_list_on() {
+        let path = temp_config("catalog-write");
+        std::fs::write(&path, "").unwrap();
+        let ops = [json!({
+            "op": "set", "path": ["providers", "acme"],
+            "value": {
+                "baseURL": "https://acme.example/v1",
+                "models": [
+                    { "id": "acme-1", "name": "Acme One", "contextWindow": 131072, "input": ["text", "image"] },
+                    { "id": "acme-2", "input": ["text"] },
+                ],
+            },
+        })];
+        let writes = apply_ops_at(&path, &ops).unwrap();
+        assert_eq!(writes.len(), 1);
+        assert_eq!(writes[0].route, "acme");
+        let ids: Vec<&str> = writes[0]
+            .rows
+            .iter()
+            .map(|row| row.model_id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["acme-1", "acme-2"]);
+        assert_eq!(writes[0].rows[0].display_name.as_deref(), Some("Acme One"));
+        assert_eq!(writes[0].rows[0].context_window, Some(131072));
+        assert!(writes[0].rows[0].vision);
+        assert!(!writes[0].rows[1].vision);
+        assert!(writes[0].rows[1].context_window.is_none());
+        let doc = read_config(&path).unwrap();
+        let acme = custom_table(&doc, "acme").unwrap();
+        assert_eq!(acme.get("model").unwrap().as_str(), Some("acme-1"));
+        assert_eq!(
+            acme.get("display_model").unwrap().as_str(),
+            Some("Acme One")
+        );
+        assert_eq!(
+            acme.get("context_window").unwrap().as_integer(),
+            Some(131072)
+        );
+        assert_eq!(acme.get("vision").unwrap().as_bool(), Some(true));
+
+        // A per-field models write hands the new list on.
+        let ops = [
+            json!({ "op": "set", "path": ["providers", "acme", "models"], "value": [{ "id": "acme-2" }] }),
+        ];
+        let writes = apply_ops_at(&path, &ops).unwrap();
+        assert_eq!(writes.len(), 1);
+        assert_eq!(writes[0].rows.len(), 1);
+        let doc = read_config(&path).unwrap();
+        assert_eq!(
+            custom_table(&doc, "acme")
+                .unwrap()
+                .get("model")
+                .unwrap()
+                .as_str(),
+            Some("acme-2")
+        );
+
+        // A whole-profile set without `models` (a dormant builtin's
+        // materialization) implies no catalog write; an unset hands an empty
+        // one and clears the mirror with the list.
+        let ops = [
+            json!({ "op": "set", "path": ["providers", "vllm"], "value": {} }),
+            json!({ "op": "unset", "path": ["providers", "acme", "models"] }),
+        ];
+        let writes = apply_ops_at(&path, &ops).unwrap();
+        assert_eq!(
+            writes.len(),
+            1,
+            "only the models unset hands a catalog write"
+        );
+        assert_eq!(writes[0].route, "acme");
+        assert!(writes[0].rows.is_empty());
+        let doc = read_config(&path).unwrap();
+        assert!(custom_table(&doc, "acme").unwrap().get("model").is_none());
+        assert!(builtin_table(&doc, "vllm").is_some());
+
+        // Removing a route takes its catalog rows with it.
+        let ops = [json!({ "op": "unset", "path": ["providers", "acme"] })];
+        let writes = apply_ops_at(&path, &ops).unwrap();
+        assert_eq!(
+            writes,
+            vec![CatalogWrite {
+                route: "acme".into(),
+                rows: Vec::new()
+            }]
+        );
+
+        // A duplicate id is refused before anything is written.
+        let before = std::fs::read_to_string(&path).unwrap();
+        let ops = [json!({
+            "op": "set", "path": ["providers", "acme"],
+            "value": { "baseURL": "https://acme.example/v1", "models": [{ "id": "x" }, { "id": " x " }] },
+        })];
+        let err = apply_ops_at(&path, &ops).unwrap_err();
+        assert!(err.contains("twice"), "{err}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    /// The view lists a route's catalog rows, and falls back to config.toml's
+    /// single model for a route the catalog does not carry.
+    #[test]
+    fn the_view_lists_catalog_rows_and_falls_back_to_the_configured_model() {
+        let path = temp_config("catalog-view");
+        std::fs::write(
+            &path,
+            "[providers.openai]\nmodel = \"gpt-5\"\n\n[[providers.custom]]\nid = \"acme\"\nbase_url = \"https://acme.example/v1\"\nmodel = \"acme-1\"\n",
+        )
+        .unwrap();
+        let catalog = [
+            CatalogRow {
+                provider: "acme".into(),
+                model_id: "acme-1".into(),
+                display_name: Some("Acme One".into()),
+                context_window: Some(131072),
+                vision: true,
+            },
+            CatalogRow {
+                provider: "acme".into(),
+                model_id: "acme-2".into(),
+                display_name: None,
+                context_window: None,
+                vision: false,
+            },
+        ];
+        let view = namespace_view_at(&path, 1, &|_| true, &catalog).unwrap();
+        let providers = view["value"]["providers"].as_object().unwrap();
+        assert_eq!(
+            providers["acme"]["models"],
+            json!([
+                { "id": "acme-1", "name": "Acme One", "contextWindow": 131072, "input": ["text", "image"] },
+                { "id": "acme-2", "input": ["text"] },
+            ])
+        );
+        // No catalog rows for openai: config.toml's model stands as the one row.
+        assert_eq!(providers["openai"]["models"], json!([{ "id": "gpt-5" }]));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
     #[test]
     fn writes_refuse_what_config_cannot_hold() {
         let path = temp_config("refuse");
         std::fs::write(&path, "").unwrap();
-        // Two model rows on one route.
-        let ops = [json!({
-            "op": "set", "path": ["providers", "acme"],
-            "value": { "baseURL": "https://a.example", "models": [{ "id": "a" }, { "id": "b" }] },
-        })];
-        let err = apply_ops_at(&path, &ops).unwrap_err();
-        assert!(err.contains("one model"), "{err}");
         // An unknown profile field.
         let ops = [json!({
             "op": "set", "path": ["providers", "acme"],

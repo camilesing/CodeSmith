@@ -8,6 +8,8 @@
 //! - **Checkpoints** — named state snapshots for restoring conversation progress.
 //! - **Jobs** — background task tracking with status and progress.
 //! - **Dynamic tools** — per-thread tool registrations.
+//! - **Available models** — the per-provider model catalog the desktop Models
+//!   page edits and the preset center's model picker lists (v3).
 //!
 //! Recording-layer role (one of four layers; each owning module states its
 //! role): this store is a **query index** for the app-server and background
@@ -22,6 +24,13 @@
 //! passed `None` — and the `session_index.jsonl` sidecar, appended on every
 //! upsert but never read. The SQLite column stays in the schema for on-disk
 //! stability (old databases keep it; nothing reads or writes it).
+//!
+//! Known limitation of the available-models catalog: the store persists
+//! rows and nothing more — it does not check that a `provider` names a route
+//! the runtime can serve (that is the API layer's judgement, which knows the
+//! provider registry and config.toml), and "the first row is the provider's
+//! default model" is a convention the readers honour, not a constraint the
+//! table can express.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -207,6 +216,30 @@ pub struct JobStateRecord {
     pub updated_at: i64,
 }
 
+/// One model a provider route serves, as the desktop Models page catalogs
+/// it. `(provider, model_id)` is the identity; `position` orders the rows
+/// within a provider, and the first row is the route's default model by
+/// convention (the runtime's `main_model` resolution and the preset center
+/// both read it that way).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AvailableModel {
+    /// Route id: a builtin provider slug or a `[[providers.custom]]` id.
+    pub provider: String,
+    /// Model id as the route's endpoint names it (sent verbatim).
+    pub model_id: String,
+    /// Presentation name for pickers; the request payload keeps `model_id`.
+    pub display_name: Option<String>,
+    /// Tokens the endpoint accepts, when configured; feeds capacity
+    /// preflight the way a `[providers.<route>] context_window` does.
+    pub context_window: Option<i64>,
+    /// Whether the model accepts image input.
+    pub vision: bool,
+    /// List order within the provider, `0` first.
+    pub position: i64,
+    /// Unix timestamp (seconds) of the write that last touched the row.
+    pub updated_at: i64,
+}
+
 /// Filters for listing conversation threads.
 #[derive(Debug, Clone)]
 pub struct ThreadListFilters {
@@ -237,7 +270,7 @@ pub struct StateStore {
 impl StateStore {
     /// Open (or create) a state store at the given database path.
     ///
-    /// If `path` is `None`, the default location (`~/.codesmith/state.db`,
+    /// If `path` is `None`, the default location (`~/.codesmith/code_smith.db`,
     /// overridable via `CODESMITH_HOME`) is used.
     /// The database schema is created automatically if it does not exist.
     pub fn open(path: Option<PathBuf>) -> Result<Self> {
@@ -443,6 +476,30 @@ impl StateStore {
             .context("failed to initialize workspace index schema")?;
             conn.pragma_update(None, "user_version", 2)
                 .context("failed to set schema user_version to 2")?;
+        }
+        // v3: the available-models catalog (see `AvailableModel`). Authored
+        // data — the desktop Models page writes it and the preset center
+        // lists it — unlike v2's derived index, so the catalog endpoints
+        // report a database they cannot open instead of degrading past it.
+        if user_version < 3 {
+            let conn = self.conn()?;
+            conn.execute_batch(
+                r#"
+                CREATE TABLE IF NOT EXISTS available_models (
+                    provider TEXT NOT NULL,
+                    model_id TEXT NOT NULL,
+                    display_name TEXT,
+                    context_window INTEGER,
+                    vision INTEGER NOT NULL DEFAULT 0,
+                    position INTEGER NOT NULL DEFAULT 0,
+                    updated_at INTEGER NOT NULL,
+                    PRIMARY KEY (provider, model_id)
+                );
+                "#,
+            )
+            .context("failed to initialize available models schema")?;
+            conn.pragma_update(None, "user_version", 3)
+                .context("failed to set schema user_version to 3")?;
         }
         Ok(())
     }
@@ -1233,6 +1290,112 @@ impl StateStore {
         Ok(())
     }
 
+    /// The whole available-models catalog, providers in lexical order and
+    /// each provider's rows in stored (`position`) order — so a caller
+    /// grouping by provider sees each route's default model first. An empty
+    /// list is a catalog nobody has written yet.
+    pub fn list_available_models(&self) -> Result<Vec<AvailableModel>> {
+        let conn = self.conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT provider, model_id, display_name, context_window, vision, position, updated_at
+                 FROM available_models
+                 ORDER BY provider ASC, position ASC",
+            )
+            .context("failed to prepare available_models query")?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(AvailableModel {
+                    provider: row.get(0)?,
+                    model_id: row.get(1)?,
+                    display_name: row.get(2)?,
+                    context_window: row.get(3)?,
+                    vision: row.get::<_, i64>(4)? != 0,
+                    position: row.get(5)?,
+                    updated_at: row.get(6)?,
+                })
+            })
+            .context("failed to query available_models")?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .context("failed to read available_models rows")
+    }
+
+    /// One provider's catalog rows in stored order (a filter over
+    /// [`list_available_models`](Self::list_available_models); the catalog is
+    /// a handful of providers times a handful of models).
+    pub fn available_models_for(&self, provider: &str) -> Result<Vec<AvailableModel>> {
+        Ok(self
+            .list_available_models()?
+            .into_iter()
+            .filter(|model| model.provider == provider)
+            .collect())
+    }
+
+    /// Replace `provider`'s catalog rows with `models`, in one transaction:
+    /// the input is the provider's whole list (the Models page's array), so
+    /// rows absent from it are dropped. Each row's `position` is its index
+    /// and `updated_at` the write time — the caller supplies identity and
+    /// attributes only; a row's own `provider`/`position`/`updated_at` are
+    /// ignored. An empty `model_id`, or one repeated in the batch, is
+    /// refused before anything is written (the primary key would otherwise
+    /// make the second row a silent replacement of the first). Other
+    /// providers' rows are untouched. Known limitation: the write is
+    /// per-provider whole-list — there is no single-row upsert, because the
+    /// only writer (the Models page) always sends the list it shows.
+    pub fn replace_available_models(
+        &self,
+        provider: &str,
+        models: &[AvailableModel],
+    ) -> Result<Vec<AvailableModel>> {
+        let provider = provider.trim();
+        if provider.is_empty() {
+            anyhow::bail!("an available-models write needs a provider");
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for model in models {
+            let id = model.model_id.trim();
+            if id.is_empty() {
+                anyhow::bail!("a model row without an id cannot be cataloged");
+            }
+            if !seen.insert(id) {
+                anyhow::bail!("model id {id:?} is listed twice for provider {provider}");
+            }
+        }
+        let now = Utc::now().timestamp();
+        let mut conn = self.conn()?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .context("failed to begin available_models transaction")?;
+        tx.execute(
+            "DELETE FROM available_models WHERE provider = ?1",
+            [provider],
+        )
+        .context("failed to clear the provider's available_models rows")?;
+        for (position, model) in models.iter().enumerate() {
+            tx.execute(
+                "INSERT INTO available_models
+                    (provider, model_id, display_name, context_window, vision, position, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    provider,
+                    model.model_id.trim(),
+                    model
+                        .display_name
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|name| !name.is_empty()),
+                    model.context_window.filter(|window| *window > 0),
+                    bool_to_i64(model.vision),
+                    position as i64,
+                    now,
+                ],
+            )
+            .with_context(|| format!("failed to catalog model {}", model.model_id))?;
+        }
+        tx.commit().context("failed to commit available_models")?;
+        self.available_models_for(provider)
+    }
+
     /// Replace the hot-list index with `workspaces` (one whole reconcile,
     /// in one transaction). Workspaces absent from the input are dropped,
     /// so the index mirrors the files after every call. Known limitation:
@@ -1444,23 +1607,23 @@ fn default_state_db_path() -> PathBuf {
     if let Ok(val) = std::env::var("CODESMITH_HOME") {
         let trimmed = val.trim();
         if !trimmed.is_empty() {
-            return PathBuf::from(trimmed).join("state.db");
+            return PathBuf::from(trimmed).join("code_smith.db");
         }
     }
     resolve_state_db_path(codesmith_config::codesmith_home().ok())
 }
 
-/// Resolve `~/.codesmith/state.db`, falling back to a relative path when the
+/// Resolve `~/.codesmith/code_smith.db`, falling back to a relative path when the
 /// home directory cannot be determined.
 fn resolve_state_db_path(home: Option<PathBuf>) -> PathBuf {
     // `home` is `codesmith_home()`'s output — already `~/.codesmith` — so
     // joining ".codesmith" again double-nested to
-    // `~/.codesmith/.codesmith/state.db`, silently ignoring any pre-existing
+    // `~/.codesmith/.codesmith/code_smith.db`, silently ignoring any pre-existing
     // state file (persisted thread history appeared lost).
     let Some(home) = home else {
-        return PathBuf::from(".codesmith").join("state.db");
+        return PathBuf::from(".codesmith").join("code_smith.db");
     };
-    home.join("state.db")
+    home.join("code_smith.db")
 }
 
 fn bool_to_i64(value: bool) -> i64 {
@@ -1613,7 +1776,7 @@ mod tests {
     #[test]
     fn workspace_index_round_trips_and_reports_staleness() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let store = StateStore::open(Some(dir.path().join("state.db"))).expect("open");
+        let store = StateStore::open(Some(dir.path().join("code_smith.db"))).expect("open");
 
         assert!(
             store.workspace_index().expect("read empty").is_none(),
@@ -1713,7 +1876,7 @@ mod tests {
     #[test]
     fn workspace_index_preserves_sub_second_precision_and_order() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let store = StateStore::open(Some(dir.path().join("state.db"))).expect("open");
+        let store = StateStore::open(Some(dir.path().join("code_smith.db"))).expect("open");
         // Three sessions inside one millisecond: only the microsecond
         // digits order them — the case a milliseconds column got wrong.
         let base = 1_700_000_000_000_000;
@@ -1865,10 +2028,10 @@ mod tests {
         let raw = tempfile::tempdir().expect("tempdir");
         let codesmith_home = raw.path().join(".codesmith");
         std::fs::create_dir_all(&codesmith_home).expect("mkdir modern");
-        std::fs::write(codesmith_home.join("state.db"), b"").expect("touch db");
+        std::fs::write(codesmith_home.join("code_smith.db"), b"").expect("touch db");
 
         let resolved = resolve_state_db_path(Some(codesmith_home.clone()));
-        assert_eq!(resolved, codesmith_home.join("state.db"));
+        assert_eq!(resolved, codesmith_home.join("code_smith.db"));
     }
 
     #[test]
@@ -1877,15 +2040,133 @@ mod tests {
         let codesmith_home = raw.path().join(".codesmith");
 
         let resolved = resolve_state_db_path(Some(codesmith_home.clone()));
-        assert_eq!(resolved, codesmith_home.join("state.db"));
+        assert_eq!(resolved, codesmith_home.join("code_smith.db"));
     }
 
     #[test]
     fn resolve_without_home_dir_uses_relative_primary() {
         assert_eq!(
             resolve_state_db_path(None),
-            PathBuf::from(".codesmith").join("state.db")
+            PathBuf::from(".codesmith").join("code_smith.db")
         );
+    }
+
+    #[test]
+    fn available_models_replace_per_provider_in_order() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let store = StateStore::open(Some(tmp.path().join("code_smith.db"))).expect("open");
+        assert!(store.list_available_models().expect("list").is_empty());
+
+        let row = |id: &str, name: Option<&str>, window: Option<i64>, vision| AvailableModel {
+            // The write names the provider; the row's own copy is ignored.
+            provider: String::new(),
+            model_id: id.to_string(),
+            display_name: name.map(str::to_string),
+            context_window: window,
+            vision,
+            position: 0,
+            updated_at: 0,
+        };
+        let deepseek = vec![
+            row("deepseek-v4-flash", Some(" Flash "), Some(131072), false),
+            row("deepseek-v4-pro", None, None, true),
+        ];
+        let written = store
+            .replace_available_models("deepseek", &deepseek)
+            .expect("write");
+        assert_eq!(written.len(), 2);
+        // Position is the list index; a blank display name and a zero
+        // window are stored as absent; the write stamps the row's time.
+        assert_eq!(written[0].provider, "deepseek");
+        assert_eq!(written[0].position, 0);
+        assert_eq!(written[0].display_name.as_deref(), Some("Flash"));
+        assert_eq!(written[0].context_window, Some(131072));
+        assert!(!written[0].vision);
+        assert_eq!(written[1].position, 1);
+        assert!(written[1].display_name.is_none());
+        assert!(written[1].context_window.is_none());
+        assert!(written[1].vision);
+        assert!(written.iter().all(|model| model.updated_at > 0));
+
+        // A second provider joins without touching the first; the whole
+        // list is provider-ordered, each provider's rows in position order.
+        store
+            .replace_available_models("acme-gateway", &[row("acme-1", Some("Acme"), None, false)])
+            .expect("write acme");
+        let all = store.list_available_models().expect("list");
+        let ids: Vec<(&str, &str)> = all
+            .iter()
+            .map(|model| (model.provider.as_str(), model.model_id.as_str()))
+            .collect();
+        assert_eq!(
+            ids,
+            vec![
+                ("acme-gateway", "acme-1"),
+                ("deepseek", "deepseek-v4-flash"),
+                ("deepseek", "deepseek-v4-pro"),
+            ]
+        );
+
+        // A shorter list drops the rows it no longer names; an empty one
+        // clears the provider alone.
+        let shrunk = store
+            .replace_available_models("deepseek", &[row("deepseek-v4-pro", None, None, true)])
+            .expect("shrink");
+        assert_eq!(shrunk.len(), 1);
+        assert_eq!(
+            store
+                .available_models_for("acme-gateway")
+                .expect("acme")
+                .len(),
+            1,
+            "other providers survive a provider's rewrite"
+        );
+        assert!(
+            store
+                .replace_available_models("deepseek", &[])
+                .expect("clear")
+                .is_empty()
+        );
+
+        // Rows the table could not hold distinctly are refused before the
+        // write, and leave the catalog as it was.
+        let twice = vec![row("x", None, None, false), row(" x ", None, None, false)];
+        assert!(
+            store
+                .replace_available_models("acme-gateway", &twice)
+                .is_err()
+        );
+        assert!(
+            store
+                .replace_available_models("acme-gateway", &[row("  ", None, None, false)])
+                .is_err()
+        );
+        assert!(store.replace_available_models("  ", &[]).is_err());
+        assert_eq!(
+            store
+                .available_models_for("acme-gateway")
+                .expect("acme")
+                .len(),
+            1,
+            "a refused write changes nothing"
+        );
+    }
+
+    #[test]
+    fn available_models_migrate_a_v2_database() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = tmp.path().join("code_smith.db");
+        // A database from before the catalog: schema at v2, no such table.
+        {
+            let store = StateStore::open(Some(path.clone())).expect("open");
+            store
+                .conn()
+                .expect("conn")
+                .execute_batch("DROP TABLE available_models; PRAGMA user_version = 2;")
+                .expect("rewind");
+        }
+        let store = StateStore::open(Some(path)).expect("reopen");
+        assert!(store.list_available_models().expect("list").is_empty());
     }
 
     #[test]

@@ -386,9 +386,13 @@ Known limitations of the current implementation:
   only when it actually has a credential — an inline `api_key` or a
   store/env secret — so a keyless gateway keeps the create card's
   provider-native-auth posture instead of showing the missing-key dot); a
-  model row maps
-  `id→model`, `name→display_model`, `contextWindow→context_window`,
-  `input` naming `image→vision=true`. The schemastery envelope carries the
+  route's `models` are its rows in the backend's available-models catalog
+  (`GET /v1/models/catalog`; a route with none shows config.toml's single
+  `model` as its one row), and a `models` write is two writes — the whole
+  list to `PUT /v1/models/catalog/{route}` after config.toml landed, the
+  first row mirrored into `[providers.<route>]` as `id→model`,
+  `name→display_model`, `contextWindow→context_window`, `input` naming
+  `image→vision=true`. The schemastery envelope carries the
   `providers.<route>.api` protocol union the page probes — with exactly one
   choice, `openai-completions` (CodeSmith custom gateways ride the
   openai-compat backend) — while `models[].reasoningEfforts` is
@@ -423,11 +427,13 @@ Known limitations of the current implementation:
   welcome notice reads a `ui-settings-general` namespace, now served too
   (its default is the
   current copy version — the notice stays hidden; an upstream bump shows it
-  once and its own dismiss persists). Known limitations: config.toml
-  configures ONE model per provider — a write naming two or more rows is
-  refused, not silently dropped; a model row's `maxTokens` has no config
-  home, so a write carrying one is refused rather than silently dropped
-  (CodeSmith derives the output cap from the model's context window) and
+  once and its own dismiss persists). Known limitations: a model row's
+  `maxTokens` has no config home, so a write carrying one is refused rather
+  than silently dropped (CodeSmith derives the output cap from the model's
+  context window); the catalog write lands after the config.toml write, so
+  a catalog refusal leaves the mirrored default in place; `/v1/models`
+  lists a new row at once, but a running backend resolves `main_model`
+  against a startup snapshot of the catalog — restart to pick one; and
   `llm/discoverModels` does not advertise a listed `max_tokens` for the
   same reason; an inline `[providers.<route>] api_key` reads as configured
   (green dot, saved-credential copy) but the page cannot replace or remove

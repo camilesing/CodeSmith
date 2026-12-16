@@ -16,7 +16,7 @@ use axum::middleware::{self, Next};
 use axum::response::Html;
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, patch, post};
+use axum::routing::{get, patch, post, put};
 use axum::{Json, Router};
 use chrono::Utc;
 use codesmith_protocol::runtime::{RUNTIME_EVENT_ENVELOPE_SCHEMA_VERSION, RuntimeEventEnvelope};
@@ -63,13 +63,16 @@ pub struct RuntimeApiState {
     /// Shared session store (opened once; the per-endpoint
     /// `FileSessionStore::new` reopened the directory on every request).
     sessions: std::sync::Arc<codesmith_session::store::FileSessionStore>,
-    /// The desktop hot-list index (`~/.codesmith/state.db`): workspaces and
+    /// The desktop hot-list index (`~/.codesmith/code_smith.db`): workspaces and
     /// each one's recent sessions, so `/v1/threads/summary` answers from
     /// SQLite instead of rescanning every session and runtime file. Derived
     /// data — the files stay authoritative, and the index is rebuilt whenever
     /// a session file is newer than the last reconcile. `None` when the db
     /// cannot be opened: the endpoint then runs the file scan it ran before.
-    state_index: Option<std::sync::Arc<codesmith_state::StateStore>>,
+    /// The same handle serves the available-models catalog
+    /// (`/v1/models/catalog`), which is authored data, not an index: those
+    /// endpoints refuse with 503 while it is `None` instead of degrading.
+    state_store: Option<std::sync::Arc<codesmith_state::StateStore>>,
     mcp_config_path: PathBuf,
     automations: SharedAutomationManager,
     runtime_token: Option<String>,
@@ -497,7 +500,7 @@ pub async fn run_http_server(
         sessions,
         // An accelerator, not a dependency: a store that cannot be opened
         // degrades to the file scan (same posture as `index::build_index_service`).
-        state_index: match codesmith_state::StateStore::open(None) {
+        state_store: match codesmith_state::StateStore::open(None) {
             Ok(store) => Some(std::sync::Arc::new(store)),
             Err(err) => {
                 tracing::warn!(%err, "state index unavailable; session lists scan files this run");
@@ -664,6 +667,8 @@ pub fn build_router(state: RuntimeApiState) -> Router {
         .route("/v1/automations/{id}/runs", get(list_automation_runs))
         .route("/v1/usage", get(get_usage))
         .route("/v1/models", get(list_models))
+        .route("/v1/models/catalog", get(models_catalog))
+        .route("/v1/models/catalog/{provider}", put(replace_models_catalog))
         .route("/v1/presets", get(preset_snapshot))
         .route("/v1/presets/apply", post(preset_apply))
         // Authenticated like the rest of /v1/*: it echoes the bind host,
@@ -1252,7 +1257,7 @@ async fn list_threads_summary(
     // row's transcript, which the index does not carry). Only the collapsed
     // rows live here — anything expanded still reads the files.
     if search.is_none()
-        && let Some(store) = state.state_index.as_ref()
+        && let Some(store) = state.state_store.as_ref()
     {
         let (sessions, mtime_ok) = summary_file_stamps(&state).await;
         let store = store.clone();
@@ -1310,7 +1315,7 @@ async fn list_threads_summary(
     // the scan's start, not its end: a record written while the scan ran is
     // at or after it and reads as newer, never as already indexed.
     if search.is_none()
-        && let Some(store) = state.state_index.as_ref()
+        && let Some(store) = state.state_store.as_ref()
         && let Err(err) = reconcile_workspace_index(store, &built, scan_started)
     {
         tracing::warn!(%err, "workspace index reconcile skipped");
@@ -1838,19 +1843,45 @@ struct ModelEntry {
     context_window: Option<u32>,
 }
 
+/// The available-models catalog for the preset center, read off the store
+/// the process holds. Empty — with a warning — when the store is absent or
+/// unreadable: the preset page still renders, its model pickers empty (the
+/// catalog endpoints themselves refuse; see `catalog_store`).
+fn read_model_catalog(
+    store: Option<&codesmith_state::StateStore>,
+) -> Vec<codesmith_state::AvailableModel> {
+    match store {
+        Some(store) => store.list_available_models().unwrap_or_else(|err| {
+            tracing::warn!(
+                %err,
+                "available-models catalog unreadable; the preset model pickers are empty this once"
+            );
+            Vec::new()
+        }),
+        None => Vec::new(),
+    }
+}
+
 /// `GET /v1/presets` — the preset-center snapshot: tier catalog, selection
 /// and diy deviation, every catalog key's effective value/source/baselines,
-/// and the raw config.toml tree (secrets masked). The desktop's Presets
-/// settings section renders exactly this; see `preset_center`.
+/// the available-models catalog its model pickers list, and the raw
+/// config.toml tree (secrets masked). The desktop's Presets settings section
+/// renders exactly this; see `preset_center`.
 async fn preset_snapshot(
     State(state): State<RuntimeApiState>,
 ) -> Result<Json<crate::preset_center::PresetSnapshot>, ApiError> {
     let config = state.config.clone();
     let workspace = state.workspace.clone();
+    let store = state.state_store.clone();
     let config_path = codesmith_config::resolve_config_path(None)
         .map_err(|err| ApiError::internal(format!("config path: {err}")))?;
     let snapshot = tokio::task::spawn_blocking(move || {
-        crate::preset_center::snapshot(&config, &workspace, &config_path)
+        crate::preset_center::snapshot(
+            &config,
+            &workspace,
+            &config_path,
+            &read_model_catalog(store.as_deref()),
+        )
     })
     .await
     .map_err(|err| ApiError::internal(format!("preset snapshot task: {err}")))?
@@ -1871,10 +1902,17 @@ async fn preset_apply(
     }
     let config = state.config.clone();
     let workspace = state.workspace.clone();
+    let store = state.state_store.clone();
     let config_path = codesmith_config::resolve_config_path(None)
         .map_err(|err| ApiError::internal(format!("config path: {err}")))?;
     let snapshot = tokio::task::spawn_blocking(move || {
-        crate::preset_center::apply(&ops, &config, &workspace, &config_path)
+        crate::preset_center::apply(
+            &ops,
+            &config,
+            &workspace,
+            &config_path,
+            &read_model_catalog(store.as_deref()),
+        )
     })
     .await
     .map_err(|err| ApiError::internal(format!("preset apply task: {err}")))?
@@ -1895,7 +1933,7 @@ struct ListModelsQuery {
 async fn list_models(
     State(state): State<RuntimeApiState>,
     Query(query): Query<ListModelsQuery>,
-) -> Json<Vec<ModelEntry>> {
+) -> Result<Json<Vec<ModelEntry>>, ApiError> {
     let registry = ModelRegistry::default();
     // The default a client should offer is the model a new session actually
     // runs (`Config::default_model`: the active provider's slot model, the
@@ -1938,6 +1976,52 @@ async fn list_models(
             supports_reasoning: m.supports_reasoning,
         })
         .collect();
+    // The available-models catalog: a route's cataloged rows are routable
+    // exactly like its registry rows (same key and endpoint, another model
+    // id), so the picker lists them too; an id already listed is not
+    // repeated — an id the registry lists keeps its aliases and capability
+    // flags, but the catalog's explicit window is the user's override, the
+    // way a `[providers.<route>] context_window` is. Read off the async
+    // workers — it is a database query.
+    let catalog_store = state.state_store.clone();
+    let catalog_provider = active_provider.clone();
+    let catalog = match catalog_store {
+        Some(store) => tokio::task::spawn_blocking(move || {
+            store
+                .available_models_for(&catalog_provider)
+                .map_err(|err| format!("{err:#}"))
+        })
+        .await
+        .map_err(|err| ApiError::internal(format!("catalog read join failed: {err}")))?
+        .map_err(ApiError::internal)?,
+        None => Vec::new(),
+    };
+    for row in catalog {
+        if let Some(entry) = entries.iter_mut().find(|entry| entry.id == row.model_id) {
+            if let Some(window) = row
+                .context_window
+                .and_then(|window| u32::try_from(window).ok())
+            {
+                entry.context_window = Some(window);
+            }
+            continue;
+        }
+        entries.push(ModelEntry {
+            default: Some(row.model_id.as_str()) == default_model.as_deref(),
+            context_window: row
+                .context_window
+                .and_then(|window| u32::try_from(window).ok())
+                .or_else(|| codesmith_agent::models::context_window_for_model(&row.model_id)),
+            id: row.model_id,
+            provider: row.provider,
+            aliases: Vec::new(),
+            // The catalog says nothing about tool support; a cataloged model
+            // is assumed tool-capable — the assumption the configured
+            // default row below makes.
+            supports_tools: true,
+            supports_reasoning: false,
+        });
+    }
     if let Some(default_model) = default_model
         && !entries.iter().any(|entry| entry.default)
     {
@@ -1954,7 +2038,106 @@ async fn list_models(
             supports_reasoning: false,
         });
     }
-    Json(entries)
+    Ok(Json(entries))
+}
+
+/// One row of a `PUT /v1/models/catalog/{provider}` body: the identity and
+/// attributes the caller owns; the route, position and timestamp are the
+/// store's to assign.
+#[derive(Debug, Default, Deserialize)]
+struct CatalogRow {
+    model_id: String,
+    #[serde(default)]
+    display_name: Option<String>,
+    #[serde(default)]
+    context_window: Option<i64>,
+    #[serde(default)]
+    vision: bool,
+}
+
+/// The store behind the catalog endpoints: the handle `state_store` carries,
+/// or 503 — the catalog is authored data and does not degrade like the index.
+fn catalog_store(state: &RuntimeApiState) -> Result<Arc<codesmith_state::StateStore>, ApiError> {
+    state.state_store.clone().ok_or_else(|| {
+        ApiError::unavailable(
+            "the available-models catalog lives in ~/.codesmith/code_smith.db, which this process could not open",
+        )
+    })
+}
+
+/// Whether `provider` may carry catalog rows: a builtin provider slug (exact
+/// spelling) or a declared `[[providers.custom]]` id.
+fn route_is_catalogable(config: &Config, provider: &str) -> bool {
+    codesmith_config::ProviderKind::ALL
+        .iter()
+        .any(|kind| kind.as_str() == provider)
+        || config
+            .providers
+            .as_ref()
+            .is_some_and(|providers| providers.custom.iter().any(|entry| entry.id == provider))
+}
+
+/// `GET /v1/models/catalog` — the whole available-models catalog, providers
+/// in lexical order and each provider's rows with its default (first row)
+/// first; the desktop Models page and the preset center's picker read it.
+/// Live: a write landing while the process runs shows here at once (model
+/// resolution itself is a load-time snapshot — see
+/// `Config::load_available_models`).
+async fn models_catalog(
+    State(state): State<RuntimeApiState>,
+) -> Result<Json<Vec<codesmith_state::AvailableModel>>, ApiError> {
+    let store = catalog_store(&state)?;
+    let rows = tokio::task::spawn_blocking(move || {
+        store
+            .list_available_models()
+            .map_err(|err| format!("{err:#}"))
+    })
+    .await
+    .map_err(|err| ApiError::internal(format!("catalog read join failed: {err}")))?
+    .map_err(ApiError::internal)?;
+    Ok(Json(rows))
+}
+
+/// `PUT /v1/models/catalog/{provider}` — replace one route's rows with the
+/// body's list (rows absent from it are dropped). The route must be a builtin
+/// slug or a declared custom id; an empty or repeated model id is refused by
+/// the store before anything is written. Answers the route's stored rows.
+/// Known limitation: config.toml's `[providers.<route>] model` is not written
+/// here — the desktop bridge mirrors the first row there, so a CLI without
+/// the catalog keeps its default.
+async fn replace_models_catalog(
+    State(state): State<RuntimeApiState>,
+    Path(provider): Path<String>,
+    Json(rows): Json<Vec<CatalogRow>>,
+) -> Result<Json<Vec<codesmith_state::AvailableModel>>, ApiError> {
+    let provider = provider.trim().to_string();
+    if !route_is_catalogable(&state.config, &provider) {
+        return Err(ApiError::bad_request(format!(
+            "provider {provider:?} is neither a builtin provider nor a declared [[providers.custom]] entry"
+        )));
+    }
+    let models: Vec<codesmith_state::AvailableModel> = rows
+        .into_iter()
+        .map(|row| codesmith_state::AvailableModel {
+            provider: provider.clone(),
+            model_id: row.model_id,
+            display_name: row.display_name,
+            context_window: row.context_window,
+            vision: row.vision,
+            position: 0,
+            updated_at: 0,
+        })
+        .collect();
+    let store = catalog_store(&state)?;
+    let written = tokio::task::spawn_blocking(move || {
+        store
+            .replace_available_models(&provider, &models)
+            .map_err(|err| format!("{err:#}"))
+    })
+    .await
+    .map_err(|err| ApiError::internal(format!("catalog write join failed: {err}")))?
+    .map_err(ApiError::bad_request)?;
+    Ok(Json(written))
 }
 
 async fn runtime_info(State(state): State<RuntimeApiState>) -> Json<RuntimeInfoResponse> {
@@ -3212,6 +3395,13 @@ impl ApiError {
         }
     }
 
+    fn unavailable(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::SERVICE_UNAVAILABLE,
+            message: message.into(),
+        }
+    }
+
     fn internal(message: impl Into<String>) -> Self {
         Self {
             status: StatusCode::INTERNAL_SERVER_ERROR,
@@ -3556,7 +3746,7 @@ mod tests {
             config,
             // No workspace index in this fixture: the index-backed paths
             // fall back exactly as they did before the field existed.
-            state_index: None,
+            state_store: None,
             workspace: PathBuf::from("."),
             task_manager: manager,
             runtime_threads: runtime_threads.clone(),
@@ -5009,6 +5199,120 @@ mod tests {
         Ok(())
     }
 
+    /// The available-models catalog: a route's rows land in the store, show
+    /// up in `GET /v1/models/catalog` and in that route's `/v1/models` rows
+    /// (a cataloged model is routable like a registry row), and a route that
+    /// is neither a builtin slug nor a declared custom id is refused.
+    #[tokio::test]
+    async fn models_catalog_round_trips_and_joins_the_picker_rows() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("models-catalog-{}", Uuid::new_v4()));
+        let sessions_dir = root.join("sessions");
+        let mut state = direct_state(root.clone(), sessions_dir).await?;
+        state.state_store = Some(Arc::new(codesmith_state::StateStore::open(Some(
+            root.join("code_smith.db"),
+        ))?));
+        let row =
+            |model_id: &str, display_name: Option<&str>, context_window: Option<i64>| CatalogRow {
+                model_id: model_id.to_string(),
+                display_name: display_name.map(str::to_string),
+                context_window,
+                vision: false,
+            };
+
+        // Before any write the catalog is empty.
+        assert!(
+            models_catalog(State(state.clone()))
+                .await
+                .expect("catalog read")
+                .0
+                .is_empty()
+        );
+
+        // An undeclared route is refused before the store is touched.
+        let undeclared = replace_models_catalog(
+            State(state.clone()),
+            Path("acme".to_string()),
+            Json(vec![row("acme-1", None, None)]),
+        )
+        .await;
+        assert_eq!(undeclared.unwrap_err().status, StatusCode::BAD_REQUEST);
+        // A builtin slug takes the rows; position is the list order.
+        let written = replace_models_catalog(
+            State(state.clone()),
+            Path("deepseek".to_string()),
+            Json(vec![
+                row("deepseek-v4-pro", Some("Pro"), Some(999_001)),
+                CatalogRow {
+                    vision: true,
+                    ..row("deepseek-v4-turbo", None, None)
+                },
+            ]),
+        )
+        .await
+        .expect("catalog write")
+        .0;
+        assert_eq!(written.len(), 2);
+        assert_eq!((written[0].position, written[1].position), (0, 1));
+        assert_eq!(written[0].display_name.as_deref(), Some("Pro"));
+        assert!(written[1].vision);
+        // A repeated id is refused and leaves the catalog as it was.
+        let twice = replace_models_catalog(
+            State(state.clone()),
+            Path("deepseek".to_string()),
+            Json(vec![row("x", None, None), row("x", None, None)]),
+        )
+        .await;
+        assert_eq!(twice.unwrap_err().status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            models_catalog(State(state.clone()))
+                .await
+                .expect("catalog read")
+                .0
+                .len(),
+            2
+        );
+
+        // The route's picker rows carry the catalog beside the registry: the
+        // catalog's window wins for its row, and an id the registry does not
+        // know is listed; another route's rows do not leak in.
+        let rows = list_models(
+            State(state.clone()),
+            Query(ListModelsQuery {
+                provider: Some("deepseek".into()),
+            }),
+        )
+        .await
+        .expect("picker rows")
+        .0;
+        let pro = rows
+            .iter()
+            .find(|entry| entry.id == "deepseek-v4-pro")
+            .expect("the registry row");
+        assert_eq!(
+            pro.context_window,
+            Some(999_001),
+            "the catalog's window wins for its row"
+        );
+        assert!(
+            rows.iter()
+                .any(|entry| entry.id == "deepseek-v4-turbo" && entry.provider == "deepseek"),
+            "{rows:?}"
+        );
+        let other = list_models(
+            State(state.clone()),
+            Query(ListModelsQuery {
+                provider: Some("openai".into()),
+            }),
+        )
+        .await
+        .expect("other route's picker rows")
+        .0;
+        assert!(!other.iter().any(|entry| entry.id == "deepseek-v4-turbo"));
+
+        fs::remove_dir_all(&root).ok();
+        Ok(())
+    }
+
     /// Found in the desktop review: `GET /v1/models` answers only the
     /// active provider's rows, so the desktop's model settings — asking for
     /// a builtin they are not switched to — got an empty catalog. A named
@@ -5266,8 +5570,8 @@ mod tests {
         let root = std::env::temp_dir().join(format!("codesmith-summary-index-{}", Uuid::new_v4()));
         let sessions_dir = root.join("sessions");
         let mut state = direct_state(root.clone(), sessions_dir.clone()).await?;
-        state.state_index = Some(Arc::new(codesmith_state::StateStore::open(Some(
-            root.join("state.db"),
+        state.state_store = Some(Arc::new(codesmith_state::StateStore::open(Some(
+            root.join("code_smith.db"),
         ))?));
         let new_thread = || CreateThreadRequest {
             model: None,
@@ -5334,7 +5638,7 @@ mod tests {
         assert!(
             stamped_ok
                 && state
-                    .state_index
+                    .state_store
                     .as_ref()
                     .expect("state index")
                     .workspace_index_is_fresh(&stamps)?,
@@ -6873,7 +7177,7 @@ mod tests {
 
         Ok(RuntimeApiState {
             config,
-            state_index: None,
+            state_store: None,
             workspace: root.clone(),
             task_manager: manager,
             runtime_threads,

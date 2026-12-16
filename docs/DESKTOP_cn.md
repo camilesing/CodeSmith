@@ -313,9 +313,12 @@ fail-loud 并附构建指引；`[desktop] enabled = false` 显式退出。被拉
   推导（不落盘，读时重算；自托管运行时 sglang/vllm/ollama 不带，行就不
   索要 key；自定义路由仅在实际持有凭据时才带——内联 `api_key` 或
   store/env 里的密钥——无 key 的网关因此保持 create card 的
-  provider-native auth 姿态，不显示缺 key 红点）；模型行映射
-  `id→model`、`name→display_model`、`contextWindow→context_window`、
-  `input 含 image→vision=true`。schema 信封
+  provider-native auth 姿态，不显示缺 key 红点）；路由的 `models` 是它在
+  后端可用模型目录里的行（`GET /v1/models/catalog`；目录里没有的路由把
+  config.toml 的单个 `model` 显示为唯一一行），`models` 写入是两次写入——
+  config.toml 落盘后整表 `PUT /v1/models/catalog/{route}`，第一行镜像进
+  `[providers.<route>]`：`id→model`、`name→display_model`、
+  `contextWindow→context_window`、`input 含 image→vision=true`。schema 信封
   带页面要探测的 `providers.<route>.api` 协议 union——只有
   `openai-completions` 一个选项（CodeSmith 的自定义网关走 openai-compat
   后端），`models[].reasoningEfforts` 刻意缺席：CodeSmith 没有按模型的
@@ -342,10 +345,11 @@ fail-loud 并附构建指引；`[desktop] enabled = false` 显式退出。被拉
   `desktop/settings.json`，过期 `expectedRevision` 以 `settings/conflict`
   拒绝。页面内建 welcome-notice 走的 `ui-settings-general` namespace 也已
   服务（默认值即当前版本号——通知默认隐藏，上游升版后出现一次、自 dismissed
-  落盘）。已知限制：config.toml 每 provider 只配一个模型——写两个及以上
-  模型行会被拒绝（不会静默丢）；模型行的 `maxTokens` 无 config 归宿，
-  带它的写入会被拒绝而不是静默丢弃（CodeSmith 由模型的 context window
-  推导输出上限），`llm/discoverModels` 也因此不再返回端点列出的
+  落盘）。已知限制：模型行的 `maxTokens` 无 config 归宿，带它的写入会被
+  拒绝而不是静默丢弃（CodeSmith 由模型的 context window 推导输出上限）；
+  目录写入发生在 config.toml 写入之后，目录被拒时镜像的默认模型已经落盘；
+  `/v1/models` 立刻列出新行，但运行中的后端解析 `main_model` 用的是启动时
+  的目录快照——要选它需重启；`llm/discoverModels` 也因此不再返回端点列出的
   `max_tokens`；config.toml `[providers.<route>] api_key` 里的内联密钥
   读作已配置（绿点，已保存凭据文案），但页面不能替换或移除它，运行时继
   续用内联值——在该路由上从页面输入的 key 会写入存储，却仍被 config 里

@@ -23,12 +23,12 @@
 
 use std::path::PathBuf;
 
-use anyhow::{bail, Context, Result};
-use serde_json::{json, Value};
+use anyhow::{Context, Result, bail};
+use serde_json::{Value, json};
 
+use super::HostState;
 use super::llm;
 use super::permissions;
-use super::HostState;
 
 /// One namespace's static schema envelope + its section of the document.
 struct NamespaceSpec {
@@ -41,7 +41,7 @@ struct NamespaceSpec {
     defaults: Value,
 }
 
-const THEME_SCHEMA: &str = r#"{"uid":29,"refs":{"2":{"type":"const","meta":{"required":true},"value":"light"},"4":{"type":"const","meta":{"required":true},"value":"dark"},"6":{"type":"const","meta":{"required":true},"value":"system"},"7":{"type":"union","meta":{"default":"system"},"list":[2,4,6]},"12":{"type":"number","meta":{"step":1,"min":10,"max":22,"default":14}},"17":{"type":"number","meta":{"step":1,"min":10,"max":16,"default":11}},"22":{"type":"number","meta":{"step":1,"min":10,"max":20,"default":13}},"24":{"type":"string","meta":{"default":""}},"26":{"type":"string","meta":{"default":""}},"28":{"type":"string","meta":{"default":""}},"29":{"type":"object","meta":{"default":{}},"dict":{"preference":7,"fontSize":12,"codeFontSize":17,"terminalFontSize":22,"textFontFamily":24,"codeFontFamily":26,"terminalFontFamily":28}}}}"#;
+const THEME_SCHEMA: &str = r#"{"uid":29,"refs":{"2":{"type":"const","meta":{"required":true},"value":"light"},"4":{"type":"const","meta":{"required":true},"value":"dark"},"6":{"type":"const","meta":{"required":true},"value":"system"},"7":{"type":"union","meta":{"default":"system"},"list":[2,4,6,30,31]},"12":{"type":"number","meta":{"step":1,"min":10,"max":22,"default":14}},"17":{"type":"number","meta":{"step":1,"min":10,"max":16,"default":11}},"22":{"type":"number","meta":{"step":1,"min":10,"max":20,"default":13}},"24":{"type":"string","meta":{"default":""}},"26":{"type":"string","meta":{"default":""}},"28":{"type":"string","meta":{"default":""}},"29":{"type":"object","meta":{"default":{}},"dict":{"preference":7,"fontSize":12,"codeFontSize":17,"terminalFontSize":22,"textFontFamily":24,"codeFontFamily":26,"terminalFontFamily":28}},"30":{"type":"const","meta":{"required":true},"value":"catppuccin-mocha"},"31":{"type":"const","meta":{"required":true},"value":"solarized-light"}}"#;
 const CONVERSATION_SCHEMA: &str = r#"{"uid":27,"refs":{"23":{"type":"const","meta":{"required":true},"value":"queue"},"25":{"type":"const","meta":{"required":true},"value":"steer"},"26":{"type":"union","meta":{"default":"queue"},"list":[23,25]},"27":{"type":"object","meta":{"default":{}},"dict":{"busyEnter":26}}}}"#;
 const CHAT_SCHEMA: &str = r#"{"uid":68,"refs":{"32":{"type":"const","meta":{"required":true},"value":"completion"},"34":{"type":"const","meta":{"required":true},"value":"next-input"},"35":{"type":"union","meta":{"default":"completion"},"list":[32,34]},"38":{"type":"const","meta":{"required":true},"value":"all"},"40":{"type":"const","meta":{"required":true},"value":"final"},"41":{"type":"union","meta":{"default":"all"},"list":[38,40]},"44":{"type":"const","meta":{"required":true},"value":"sidebar"},"46":{"type":"const","meta":{"required":true},"value":"new-tab"},"47":{"type":"union","meta":{"default":"sidebar"},"list":[44,46]},"50":{"type":"const","meta":{"required":true},"value":"compact"},"52":{"type":"const","meta":{"required":true},"value":"detailed"},"53":{"type":"union","meta":{"default":"detailed"},"list":[50,52]},"56":{"type":"const","meta":{"required":true},"value":"compact"},"58":{"type":"const","meta":{"required":true},"value":"standard"},"60":{"type":"const","meta":{"required":true},"value":"detailed"},"62":{"type":"const","meta":{"required":true},"value":"verbose"},"64":{"type":"const","meta":{"required":true},"value":"normal"},"66":{"type":"const","meta":{"required":true},"value":"expanded"},"67":{"type":"union","meta":{"loose":true},"list":[56,58,60,62,64,66]},"68":{"type":"object","meta":{"default":{}},"dict":{"collapseTiming":35,"foldedReplies":41,"linkOpening":47,"performanceUsage":53,"transcriptView":67}}}}"#;
 /// The vendored settings-general plugin's own runtime namespace — upstream
@@ -288,8 +288,28 @@ pub async fn open_document(host: &HostState) -> Result<Value> {
 /// fails the whole read, naming the file. The provider view probes the
 /// credential store for custom-route key presence; the caller runs this
 /// whole read on a blocking thread (store and file I/O).
-pub fn describe(home: &std::path::Path) -> Result<Value> {
-    describe_with(home, &llm::config_path()?, &llm::credential_probe())
+/// `settings/describe` over the backend's available-models catalog (see
+/// [`fetch_model_catalog`]): the provider namespace lists each route's rows.
+pub fn describe_with_catalog(home: &std::path::Path, catalog: &[llm::CatalogRow]) -> Result<Value> {
+    describe_with(
+        home,
+        &llm::config_path()?,
+        &llm::credential_probe(),
+        catalog,
+    )
+}
+
+/// The backend's available-models catalog (`GET /v1/models/catalog`). The
+/// callers decide what an unreachable backend means: the write path refuses
+/// (the catalog is the write's other half), the read path falls back to
+/// config.toml's single model per route.
+pub(crate) async fn fetch_model_catalog(
+    host: &HostState,
+) -> std::result::Result<Vec<llm::CatalogRow>, String> {
+    host.backend
+        .get::<Vec<llm::CatalogRow>>("/v1/models/catalog")
+        .await
+        .map_err(|err| format!("{err:#}"))
 }
 
 /// The new-session permission default (`permission.defaultPreset`), read from
@@ -318,12 +338,18 @@ fn describe_with(
     home: &std::path::Path,
     config_path: &std::path::Path,
     has_secret: &dyn Fn(&str) -> bool,
+    catalog: &[llm::CatalogRow],
 ) -> Result<Value> {
     let document = load_document(home)?;
     let mut namespaces: Vec<Value> = specs().iter().map(|spec| document.view(spec)).collect();
     namespaces.push(
-        llm::namespace_view_at(config_path, document.revision_of(llm::NS), has_secret)
-            .with_context(|| "read the provider config for settings/describe")?,
+        llm::namespace_view_at(
+            config_path,
+            document.revision_of(llm::NS),
+            has_secret,
+            catalog,
+        )
+        .with_context(|| "read the provider config for settings/describe")?,
     );
     Ok(json!({
         "writable": true,
@@ -344,9 +370,11 @@ pub async fn mutate(
     endpoint: &str,
     args: &Value,
 ) -> std::result::Result<Value, WriteError> {
-    // The write folds config.toml and, for the provider namespace, probes the
-    // credential store for custom-route key presence: keep both off the
-    // async worker threads. The event frame waits until the fold landed.
+    if args.get("ns").and_then(Value::as_str) == Some(llm::NS) {
+        return provider_mutate(host, home, endpoint, args).await;
+    }
+    // The write folds the desktop settings document: keep the file I/O off
+    // the async worker threads. The event frame waits until the fold landed.
     let home = home.to_path_buf();
     let endpoint = endpoint.to_string();
     let args = args.clone();
@@ -373,11 +401,7 @@ fn write_view(
     endpoint: &str,
     args: &Value,
 ) -> std::result::Result<Value, WriteError> {
-    if args.get("ns").and_then(Value::as_str) == Some(llm::NS) {
-        provider_fold(endpoint, home, args)
-    } else {
-        fold(home, endpoint, args).map_err(|err| fold_write_error(&format!("{err:#}")))
-    }
+    fold(home, endpoint, args).map_err(|err| fold_write_error(&format!("{err:#}")))
 }
 
 /// `fold`'s one conflict spelling (its stale-revision bail, five lines
@@ -394,13 +418,66 @@ fn fold_write_error(message: &str) -> WriteError {
     }
 }
 
-/// The `llm-pi-ai` write core: check the revision, apply the ops onto
-/// config.toml, bump the revision counter, answer the fresh view.
+/// The `llm-pi-ai` write: config.toml first (surgically — the first catalog
+/// row mirrored into the provider table, so a CLI without the catalog keeps
+/// its default, and a new custom route exists before the backend is asked
+/// to catalog it), then each touched route's whole model list to the
+/// backend's `PUT /v1/models/catalog/{route}`. Known limitation: a catalog
+/// refusal lands after the config write — the page shows it, and the retry
+/// is the same op. The fresh view is built from the backend's catalog, so
+/// the page re-renders from what was stored, not what was drafted.
+async fn provider_mutate(
+    host: &HostState,
+    home: &std::path::Path,
+    endpoint: &str,
+    args: &Value,
+) -> std::result::Result<Value, WriteError> {
+    let home = home.to_path_buf();
+    let endpoint = endpoint.to_string();
+    let args = args.clone();
+    let (writes, next_revision) =
+        tokio::task::spawn_blocking(move || provider_fold(&endpoint, &home, &args))
+            .await
+            .map_err(|err| WriteError::rejected(format!("settings write join failed: {err}")))??;
+    for write in &writes {
+        let path = format!(
+            "/v1/models/catalog/{}",
+            super::sessions::urlencode(&write.route)
+        );
+        host.backend
+            .put::<Value>(&path, &json!(write.rows))
+            .await
+            .map_err(|err| {
+                WriteError::rejected(format!("llm-pi-ai: catalog {}: {err:#}", write.route))
+            })?;
+    }
+    let catalog = fetch_model_catalog(host)
+        .await
+        .map_err(WriteError::rejected)?;
+    let view = tokio::task::spawn_blocking(move || {
+        llm::namespace_view_with_catalog(next_revision, &llm::credential_probe(), &catalog)
+    })
+    .await
+    .map_err(|err| WriteError::rejected(format!("settings view join failed: {err}")))?
+    .map_err(|err| WriteError::rejected(format!("{err:#}")))?;
+    // Invalidate every open client surface the way the Host would.
+    host.push_event_frame(json!({
+        "type": "emit",
+        "event": "settings/document-updated",
+        "args": [llm::NS, next_revision],
+    }))
+    .await;
+    Ok(view)
+}
+
+/// The blocking half of [`provider_mutate`]: check the revision, apply the
+/// ops onto config.toml, bump the revision counter, and name the catalog
+/// writes the batch implied.
 fn provider_fold(
     endpoint: &str,
     home: &std::path::Path,
     args: &Value,
-) -> std::result::Result<Value, WriteError> {
+) -> std::result::Result<(Vec<llm::CatalogWrite>, u64), WriteError> {
     if endpoint != "settings/mutate" {
         return Err(WriteError::rejected(format!(
             "{endpoint} does not serve the {} namespace",
@@ -420,7 +497,7 @@ fn provider_fold(
             return Err(WriteError::conflict(llm::NS, expected, current));
         }
     }
-    llm::apply_ops(&ops).map_err(WriteError::rejected)?;
+    let writes = llm::apply_ops(&ops).map_err(WriteError::rejected)?;
     let next_revision = document.revision_of(llm::NS) + 1;
     document
         .revisions
@@ -428,8 +505,7 @@ fn provider_fold(
     document
         .save()
         .map_err(|err| WriteError::rejected(format!("{err:#}")))?;
-    llm::namespace_view(next_revision, &llm::credential_probe())
-        .map_err(|err| WriteError::rejected(format!("{err:#}")))
+    Ok((writes, next_revision))
 }
 
 /// The pure write core behind `settings/mutate` / `settings/update`. The
@@ -533,7 +609,7 @@ mod tests {
         let path = document_path(&home);
         std::fs::write(&path, "{ not json").unwrap();
         assert!(
-            describe_with(&home, &home.join("no-config.toml"), &|_| false).is_err(),
+            describe_with(&home, &home.join("no-config.toml"), &|_| false, &[]).is_err(),
             "a corrupt document is an error, not a reset"
         );
         let written = fold(
@@ -557,6 +633,28 @@ mod tests {
         );
     }
 
+    /// The theme envelope must list every built-in preference of the vendored
+    /// `theme-settings.ts`: the client validates its writes against the envelope
+    /// the bridge serves, so a theme the registry accepts but this union omits
+    /// is refused on the bridge path and the row snaps back.
+    #[test]
+    fn theme_envelope_lists_every_builtin_preference() {
+        let envelope: Value = serde_json::from_str(THEME_SCHEMA).expect("theme schema envelope");
+        let root = &envelope["refs"][envelope["uid"].to_string()];
+        let union = &envelope["refs"][root["dict"]["preference"].to_string()];
+        assert_eq!(union["type"], "union");
+        let values: Vec<&str> = union["list"]
+            .as_array()
+            .expect("union list")
+            .iter()
+            .map(|id| envelope["refs"][id.to_string()]["value"].as_str().expect("const value"))
+            .collect();
+        assert_eq!(
+            values,
+            ["light", "dark", "system", "catppuccin-mocha", "solarized-light"]
+        );
+    }
+
     #[test]
     fn describe_serves_defaults_with_valid_envelopes() {
         let home = temp_home("describe");
@@ -568,7 +666,7 @@ mod tests {
             "[providers.openai]\nbase_url = \"https://g.example/v1\"\n",
         )
         .unwrap();
-        let value = describe_with(&home, &config, &|_| false).expect("describe");
+        let value = describe_with(&home, &config, &|_| false, &[]).expect("describe");
         let namespaces = value["namespaces"].as_array().unwrap();
         let ids: Vec<&str> = namespaces
             .iter()
@@ -742,7 +840,7 @@ mod tests {
         // The document survives a reload.
         let config = home.join("scratch-config.toml");
         std::fs::write(&config, "").unwrap();
-        let reloaded = describe_with(&home, &config, &|_| false).expect("describe");
+        let reloaded = describe_with(&home, &config, &|_| false, &[]).expect("describe");
         assert_eq!(reloaded["namespaces"][0]["value"]["fontSize"], 18);
         assert_eq!(reloaded["namespaces"][4]["value"]["preference"], "zh-CN");
         assert_eq!(reloaded["namespaces"][5]["value"]["enabled"], false);

@@ -440,6 +440,37 @@ tokens but `0.0` cost.
 }
 ```
 
+**Models and presets**
+- `GET /v1/models[?provider=<route>]`
+- `GET /v1/models/catalog`
+- `PUT /v1/models/catalog/{provider}`
+- `GET /v1/presets`
+- `POST /v1/presets/apply`
+
+The available-models catalog is the per-route model list the desktop Models
+page edits (`~/.codesmith/code_smith.db`, table `available_models`).
+`GET /v1/models/catalog` answers every row — `provider`, `model_id`,
+`display_name`, `context_window`, `vision`, `position`, `updated_at` —
+providers in lexical order, each route's rows in stored order (the first is
+the route's default). `PUT /v1/models/catalog/{provider}` replaces one
+route's list with the body's rows (`model_id`, optional `display_name`,
+`context_window`, `vision`); the route must be a builtin provider slug or a
+declared `[[providers.custom]]` id, and a blank or repeated `model_id` is
+refused (400) before anything is written. `GET /v1/models` lists a route's
+registry rows together with its catalog rows — an id the registry knows
+keeps its aliases and capability flags but takes the catalog's
+`context_window` — so the composer picker offers cataloged models at once;
+the running process resolves `main_model` against a startup snapshot of the
+catalog, so a row added while it runs resolves after a restart. The preset
+snapshot carries `modelCatalog` (the same rows as `{provider, modelId,
+displayName}`) and its `main_model` / `subagents.worker_model` keys are
+`kind: "model"`: `apply` refuses a value the catalog does not list, a
+`main_model` row under another route also writes `provider` (a builtin) or
+`custom_provider` (a custom route; a switch to a builtin drops
+`custom_provider`), and the secondary must be listed under the active
+route. The catalog endpoints answer 503 when the database could not be
+opened.
+
 ## Runtime data model
 
 The runtime uses a durable Thread/Turn/Item lifecycle.

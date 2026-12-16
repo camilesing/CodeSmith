@@ -101,10 +101,11 @@ struct LlmBackend {
 }
 
 fn resolve_llm_backend() -> Result<LlmBackend, RpcError> {
-    let config = Config::load(None, None).map_err(|e| RpcError {
+    let mut config = Config::load(None, None).map_err(|e| RpcError {
         code: -32000,
         message: format!("Failed to load config: {e}"),
     })?;
+    config.load_available_models();
     let client = crate::core::engine::resolve_llm_client(&config).map_err(|e| RpcError {
         code: -32000,
         message: format!("Failed to create LLM client: {e}"),

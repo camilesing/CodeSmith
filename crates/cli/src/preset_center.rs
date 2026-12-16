@@ -71,6 +71,11 @@ pub enum KeyKind {
     Int,
     StringList,
     StringMap,
+    /// A model id from the available-models catalog (the desktop Models
+    /// page's list; `PresetSnapshot::model_catalog`): rendered as a strict
+    /// dropdown, and a value the catalog does not list is refused at apply.
+    /// Not a static `Enum` — the rows are per-install data.
+    Model,
     /// Whole-table passthrough: rendered read-only (dedicated editors own it).
     Table,
 }
@@ -150,14 +155,16 @@ pub fn catalog() -> &'static [CatalogKey] {
         // The primary plans and reviews; the secondary executes
         // (`docs/PRESETS.md`, two-model split). `main_model` is the
         // row for the main turn: `--model` / `CODESMITH_MODEL` / the project
-        // overlay all land there (`[providers.<p>].model` outranks it and
-        // belongs to the Models page). The legacy root `model` key is not
+        // overlay all land there. An explicit value naming a row of the
+        // active route's available-models catalog outranks that route's
+        // configured default (`Config::default_model`); the Models page
+        // owns the catalog. The legacy root `model` key is not
         // cataloged — the running fold never reads it at user level (only the
         // project overlay folds it); it stays visible in the file tree.
-        "main_model", KeyKind::String, PrimaryModel, false, false,
+        "main_model", KeyKind::Model, PrimaryModel, false, false,
         "Primary model", "主模型",
         "Main-turn model id — plans and reviews; --model / CODESMITH_MODEL land here", "主循环模型 id——负责规划与审查；--model / CODESMITH_MODEL 折叠到此";
-        "subagents.worker_model", KeyKind::String, SecondaryModel, true, false,
+        "subagents.worker_model", KeyKind::Model, SecondaryModel, true, false,
         "Secondary model", "副模型",
         "Every executing sub-agent (implementer / worker / verifier / explorer) runs on it; plan / review always inherit the primary — preset subagent_model", "所有执行类子代理（implementer / worker / verifier / explorer）所用模型；plan / review 固定继承主模型——预设 subagent_model";
         // -- session ---------------------------------------------------------
@@ -460,12 +467,40 @@ pub struct SelectionView {
     pub deviated: Vec<String>,
 }
 
+/// One available-models row as the preset center's pickers list it.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelCatalogView {
+    /// Route id: a builtin provider slug or a `[[providers.custom]]` id.
+    pub provider: String,
+    /// Model id as the route's endpoint names it — the value a `model`-kind
+    /// key stores.
+    pub model_id: String,
+    /// Presentation name, when the Models page gave one.
+    pub display_name: Option<String>,
+}
+
+impl From<&codesmith_state::AvailableModel> for ModelCatalogView {
+    fn from(row: &codesmith_state::AvailableModel) -> Self {
+        Self {
+            provider: row.provider.clone(),
+            model_id: row.model_id.clone(),
+            display_name: row.display_name.clone(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PresetSnapshot {
     pub tiers: Vec<TierView>,
     pub selection: SelectionView,
     pub keys: Vec<KeyStateView>,
+    /// The available-models catalog the `model`-kind keys pick from, in
+    /// stored order (providers lexical, each provider's rows with its default
+    /// first). Empty until the desktop Models page writes one — the pickers
+    /// are then empty and a model write is refused.
+    pub model_catalog: Vec<ModelCatalogView>,
     /// Raw user config.toml as a JSON tree (unknown keys visible, secrets
     /// masked) — the generic editor's data.
     pub file_tree: Json,
@@ -957,17 +992,20 @@ fn selection_source(config: &Config, persisted: bool) -> &'static str {
     }
 }
 
-/// Build the full snapshot: tiers, selection, per-key state, file tree.
+/// Build the full snapshot: tiers, selection, per-key state, file tree,
+/// over the available-models `model_catalog` the `model`-kind keys pick from.
 pub fn snapshot(
     startup: &Config,
     workspace: &Path,
     config_path: &Path,
+    model_catalog: &[codesmith_state::AvailableModel],
 ) -> anyhow::Result<PresetSnapshot> {
     snapshot_with(
         startup,
         config_path,
         &PresetCatalog::load(Some(workspace)),
         crate::presets::persisted_selection(),
+        model_catalog,
     )
 }
 
@@ -979,6 +1017,7 @@ fn snapshot_with(
     config_path: &Path,
     preset_catalog: &PresetCatalog,
     persisted: Option<String>,
+    model_catalog: &[codesmith_state::AvailableModel],
 ) -> anyhow::Result<PresetSnapshot> {
     let raw = read_config_or_empty(config_path)
         .map_err(|err| anyhow::anyhow!("read config.toml: {err}"))?;
@@ -1178,6 +1217,7 @@ fn snapshot_with(
             KeyKind::Int => ("int", None),
             KeyKind::StringList => ("string-list", None),
             KeyKind::StringMap => ("string-map", None),
+            KeyKind::Model => ("model", None),
             KeyKind::Table => ("table", None),
         };
         keys.push(KeyStateView {
@@ -1222,6 +1262,7 @@ fn snapshot_with(
             deviated,
         },
         keys,
+        model_catalog: model_catalog.iter().map(ModelCatalogView::from).collect(),
         file_tree: table_to_json(doc.as_table(), ""),
         restart_pending,
         warnings: preset_catalog
@@ -1276,8 +1317,13 @@ fn check_kind(kind: KeyKind, value: &Json) -> Result<(), String> {
         (KeyKind::Enum { .. }, _) => "expected a string".to_string(),
         (KeyKind::Bool, Json::Bool(_)) => return Ok(()),
         (KeyKind::Bool, _) => "expected a boolean".to_string(),
-        (KeyKind::String, Json::String(_)) | (KeyKind::Secret, Json::String(_)) => return Ok(()),
-        (KeyKind::String, _) | (KeyKind::Secret, _) => "expected a string".to_string(),
+        // The catalog check is `check_model_value`'s; this is the type only.
+        (KeyKind::String, Json::String(_))
+        | (KeyKind::Secret, Json::String(_))
+        | (KeyKind::Model, Json::String(_)) => return Ok(()),
+        (KeyKind::String, _) | (KeyKind::Secret, _) | (KeyKind::Model, _) => {
+            "expected a string".to_string()
+        }
         (KeyKind::Int, Json::Number(n)) if n.is_i64() => return Ok(()),
         (KeyKind::Int, _) => "expected an integer".to_string(),
         (KeyKind::StringList, Json::Array(items)) => {
@@ -1301,12 +1347,14 @@ fn check_kind(kind: KeyKind, value: &Json) -> Result<(), String> {
 
 /// Apply a batch of ops to the user's config.toml and return the fresh
 /// snapshot (computed against the *running* fold, so `restartPending`
-/// flips on the first edit).
+/// flips on the first edit). `catalog` is the available-models catalog the
+/// `model`-kind writes are checked against ([`check_model_value`]).
 pub fn apply(
     ops: &[PresetOp],
     startup: &Config,
     workspace: &Path,
     config_path: &Path,
+    model_catalog: &[codesmith_state::AvailableModel],
 ) -> Result<PresetSnapshot, ApplyError> {
     let raw = read_config_or_empty(config_path)
         .map_err(|err| ApplyError::new("io", format!("read config.toml: {err}")))?;
@@ -1360,6 +1408,10 @@ pub fn apply(
                         check_kind(entry.kind, value).map_err(|reason| {
                             ApplyError::new("bad_value", format!("{path}: {reason}"))
                         })?;
+                        if entry.kind == KeyKind::Model {
+                            check_model_value(&mut doc, path, value, model_catalog)
+                                .map_err(|reason| ApplyError::new("bad_value", reason))?;
+                        }
                     }
                     None => {
                         // Not curated: only leaf values already present in
@@ -1414,8 +1466,83 @@ pub fn apply(
     write_config_file_private(config_path, &rendered)
         .map_err(|err| ApplyError::new("io", format!("write config.toml: {err}")))?;
 
-    snapshot(startup, workspace, config_path)
+    snapshot(startup, workspace, config_path, model_catalog)
         .map_err(|err| ApplyError::new("io", format!("re-snapshot: {err}")))
+}
+
+/// The `model`-kind write rule over the available-models catalog: the value
+/// must be a model id the catalog lists. `main_model` carries its row's
+/// route — a row under a route other than the file's active one also writes
+/// `provider` (a builtin slug) or `custom_provider` (a custom id); a
+/// custom-to-builtin switch drops `custom_provider`, which would otherwise
+/// keep outranking `provider`. The secondary (`subagents.worker_model`)
+/// runs on the route the main model resolves to, so a row under another
+/// route is refused rather than written dead. An id listed under several
+/// routes resolves to the active route's row, else the first listed
+/// (providers lexical, rows in stored order).
+fn check_model_value(
+    doc: &mut DocumentMut,
+    path: &str,
+    value: &Json,
+    catalog: &[codesmith_state::AvailableModel],
+) -> Result<(), String> {
+    let Json::String(id) = value else {
+        return Ok(());
+    };
+    let active = active_route_in(doc);
+    let row = catalog
+        .iter()
+        .find(|row| row.model_id == *id && row.provider == active)
+        .or_else(|| catalog.iter().find(|row| row.model_id == *id))
+        .ok_or_else(|| {
+            format!(
+                "{path}: model {id:?} is not in the available-models catalog (catalog it on the Models page first)"
+            )
+        })?;
+    match path {
+        "main_model" if row.provider != active => {
+            if builtin_route(&row.provider) {
+                if doc_has(doc, "custom_provider") {
+                    doc_unset(doc, "custom_provider")?;
+                }
+                doc_set(doc, "provider", toml::Value::String(row.provider.clone()))?;
+            } else {
+                doc_set(
+                    doc,
+                    "custom_provider",
+                    toml::Value::String(row.provider.clone()),
+                )?;
+            }
+            Ok(())
+        }
+        "subagents.worker_model" if row.provider != active => Err(format!(
+            "{path}: model {id:?} is listed under route {:?}, but the active route is {active:?} — the secondary runs on the active route, so pick one of its models",
+            row.provider
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// The route the file's next launch resolves to: its `custom_provider` when
+/// set (it outranks `provider`), else its `provider`, else the loader's
+/// default (`deepseek`).
+fn active_route_in(doc: &DocumentMut) -> String {
+    for key in ["custom_provider", "provider"] {
+        if let Some(value) = doc.get(key).and_then(|item| item.as_str())
+            && !value.trim().is_empty()
+        {
+            return value.trim().to_string();
+        }
+    }
+    "deepseek".to_string()
+}
+
+/// Whether `route` is a builtin provider slug (an exact `ProviderKind`
+/// spelling) rather than a `[[providers.custom]]` id.
+fn builtin_route(route: &str) -> bool {
+    codesmith_config::ProviderKind::ALL
+        .iter()
+        .any(|kind| kind.as_str() == route)
 }
 
 // ---------------------------------------------------------------------------
@@ -1674,7 +1801,7 @@ mod tests {
     fn an_unset_key_presents_its_runtime_default_without_becoming_a_value() {
         let (_dir, path) = temp_config("");
         let startup = Config::default();
-        let snap = snapshot_with(&startup, &path, &builtin_catalog(), None).expect("snapshot");
+        let snap = snapshot_with(&startup, &path, &builtin_catalog(), None, &[]).expect("snapshot");
         let poll = key_state(&snap, "lsp.poll_after_edit_ms");
         assert_eq!(poll.value, Json::Null);
         assert!(!poll.set);
@@ -1683,7 +1810,7 @@ mod tests {
         // Set through the file: the file value is the value; the default
         // rides along untouched, never spliced into the control.
         let (_dir, path) = temp_config("[lsp]\npoll_after_edit_ms = 250\n");
-        let snap = snapshot_with(&startup, &path, &builtin_catalog(), None).expect("snapshot");
+        let snap = snapshot_with(&startup, &path, &builtin_catalog(), None, &[]).expect("snapshot");
         let poll = key_state(&snap, "lsp.poll_after_edit_ms");
         assert_eq!(poll.value, Json::Number(250u64.into()));
         assert_eq!(poll.default, Json::Number(5000u64.into()));
@@ -1701,7 +1828,7 @@ mod tests {
         // layer; the snapshot must still present what a launch folds.
         let (_dir, path) = temp_config("");
         let startup = Config::default();
-        let snap = snapshot_with(&startup, &path, &builtin_catalog(), None).expect("snapshot");
+        let snap = snapshot_with(&startup, &path, &builtin_catalog(), None, &[]).expect("snapshot");
         let index = key_state(&snap, "index.enabled");
         assert_eq!(index.value, Json::Bool(true));
         assert_eq!(index.source, KeySource::Baseline);
@@ -1716,7 +1843,7 @@ mod tests {
         // and does not flag a restart against a process already on `full`.
         let (_dir, path) = temp_config("preset = \"middle\"\n");
         let startup = folded_startup();
-        let snap = snapshot_with(&startup, &path, &builtin_catalog(), None).expect("snapshot");
+        let snap = snapshot_with(&startup, &path, &builtin_catalog(), None, &[]).expect("snapshot");
         assert_eq!(snap.selection.selected, "full");
         assert_eq!(snap.selection.effective, "full");
         assert!(!snap.restart_pending);
@@ -1735,8 +1862,8 @@ mod tests {
         // alias has no card of its own: the page presents `full`, says why,
         // and a process already on `full` has nothing to pick up.
         let (_dir, path) = temp_config("preset = \"all\"\n");
-        let snap =
-            snapshot_with(&Config::default(), &path, &builtin_catalog(), None).expect("snapshot");
+        let snap = snapshot_with(&Config::default(), &path, &builtin_catalog(), None, &[])
+            .expect("snapshot");
         assert_eq!(snap.selection.selected, "full");
         assert_eq!(snap.selection.selected_source, "config");
         assert_eq!(snap.selection.effective, "full");
@@ -1770,12 +1897,12 @@ mod tests {
         // a differing tier is restart-pending like any deviating dial,
         // re-selecting the startup tier is not.
         let (_dir, path) = temp_config("preset = \"simple\"\n");
-        let snap =
-            snapshot_with(&Config::default(), &path, &builtin_catalog(), None).expect("snapshot");
+        let snap = snapshot_with(&Config::default(), &path, &builtin_catalog(), None, &[])
+            .expect("snapshot");
         assert!(snap.restart_pending, "simple selected while running full");
         std::fs::write(&path, "preset = \"full\"\n").expect("rewrite fixture");
-        let snap =
-            snapshot_with(&Config::default(), &path, &builtin_catalog(), None).expect("snapshot");
+        let snap = snapshot_with(&Config::default(), &path, &builtin_catalog(), None, &[])
+            .expect("snapshot");
         assert!(!snap.restart_pending, "the startup tier re-selected");
     }
 
@@ -1784,7 +1911,7 @@ mod tests {
         let (_dir, path) =
             temp_config("# my comment\nstrict_tool_mode = true\n\n[mystery]\nkeep = \"me\"\n");
         let startup = folded_startup();
-        let snap = snapshot_with(&startup, &path, &builtin_catalog(), None).expect("snapshot");
+        let snap = snapshot_with(&startup, &path, &builtin_catalog(), None, &[]).expect("snapshot");
 
         // File-present governed key that disagrees with full's baseline:
         // explicit-file, resettable, and reports diy.
@@ -1830,7 +1957,7 @@ mod tests {
         // it here since the test folds the definition directly.
         startup.preset_deviated |= apply_to_config(&mut startup, &full.definition);
         startup.preset = Some(full.name.clone());
-        let snap = snapshot_with(&startup, &path, &builtin_catalog(), None).expect("snapshot");
+        let snap = snapshot_with(&startup, &path, &builtin_catalog(), None, &[]).expect("snapshot");
         let dial = key_state(&snap, "max_subagents");
         assert_eq!(dial.source, KeySource::ExplicitOther);
         assert!(!dial.resettable);
@@ -1842,7 +1969,7 @@ mod tests {
         let (_dir, path) = temp_config("api_key = \"sk-secret\"\n");
         let mut startup = folded_startup();
         startup.api_key = Some("sk-secret".to_string());
-        let snap = snapshot_with(&startup, &path, &builtin_catalog(), None).expect("snapshot");
+        let snap = snapshot_with(&startup, &path, &builtin_catalog(), None, &[]).expect("snapshot");
         let key = key_state(&snap, "api_key");
         assert!(key.secret);
         assert_eq!(key.value, Json::Null);
@@ -1863,7 +1990,7 @@ mod tests {
              [[providers.custom]]\nid = \"mine\"\napi_key = \"sk-custom\"\n",
         );
         let startup = folded_startup();
-        let snap = snapshot_with(&startup, &path, &builtin_catalog(), None).expect("snapshot");
+        let snap = snapshot_with(&startup, &path, &builtin_catalog(), None, &[]).expect("snapshot");
         assert_eq!(
             snap.file_tree.pointer("/providers/openai/api_key"),
             Some(&Json::String("•••".to_string()))
@@ -1888,8 +2015,8 @@ mod tests {
             "providers.openai = { base_url = \"https://x\", api_key = \"sk-live\" }\n\
              tokens = [\"a\", { api_key = \"sk-nested\", label = \"n\" }]\n",
         );
-        let snap =
-            snapshot_with(&folded_startup(), &path, &builtin_catalog(), None).expect("snapshot");
+        let snap = snapshot_with(&folded_startup(), &path, &builtin_catalog(), None, &[])
+            .expect("snapshot");
         assert_eq!(
             snap.file_tree.pointer("/providers/openai/api_key"),
             Some(&Json::String("•••".to_string()))
@@ -1914,8 +2041,8 @@ mod tests {
     #[test]
     fn file_layer_hook_socket_path_reads_from_the_file() {
         let (_dir, path) = temp_config("[hook_sinks]\nunix_socket_path = \"/tmp/hooks.sock\"\n");
-        let snap =
-            snapshot_with(&Config::default(), &path, &builtin_catalog(), None).expect("snapshot");
+        let snap = snapshot_with(&Config::default(), &path, &builtin_catalog(), None, &[])
+            .expect("snapshot");
         assert_eq!(
             key_state(&snap, "hook_sinks.unix_socket_path").value,
             Json::String("/tmp/hooks.sock".to_string())
@@ -1931,8 +2058,8 @@ mod tests {
     #[test]
     fn unresolved_preset_selection_is_warned_about() {
         let (_dir, path) = temp_config("preset = \"nope\"\n");
-        let snap =
-            snapshot_with(&Config::default(), &path, &builtin_catalog(), None).expect("snapshot");
+        let snap = snapshot_with(&Config::default(), &path, &builtin_catalog(), None, &[])
+            .expect("snapshot");
         assert_eq!(snap.selection.selected, "full");
         assert!(
             snap.warnings.iter().any(|warning| warning.contains("nope")),
@@ -1949,8 +2076,8 @@ mod tests {
         );
 
         std::fs::write(&path, "preset = \"balanced\"\n").expect("rewrite fixture");
-        let snap =
-            snapshot_with(&Config::default(), &path, &builtin_catalog(), None).expect("snapshot");
+        let snap = snapshot_with(&Config::default(), &path, &builtin_catalog(), None, &[])
+            .expect("snapshot");
         assert!(
             snap.warnings
                 .iter()
@@ -1971,6 +2098,7 @@ mod tests {
             &path,
             &builtin_catalog(),
             Some("simple".to_string()),
+            &[],
         )
         .expect("snapshot");
         assert_eq!(snap.selection.selected, "simple");
@@ -1983,12 +2111,124 @@ mod tests {
             &path,
             &builtin_catalog(),
             Some("simple".to_string()),
+            &[],
         )
         .expect("snapshot");
         // The file wins over the persisted selection; the alias presents as
         // its tier (see `alias_all_presents_full_and_is_not_restart_pending`).
         assert_eq!(snap.selection.selected, "full");
         assert_eq!(snap.selection.selected_source, "config");
+    }
+
+    /// A `model`-kind write is strict: the value must be a cataloged model
+    /// id, `main_model` carries its row's route (a custom row sets
+    /// `custom_provider`; a builtin row sets `provider` and drops
+    /// `custom_provider`), and the secondary must belong to the active route.
+    #[test]
+    fn model_keys_pick_from_the_catalog_and_carry_their_route() {
+        let (_dir, path) = temp_config("provider = \"deepseek\"\n");
+        let startup = folded_startup();
+        let ws = Path::new("/nonexistent-workspace");
+        let row = |provider: &str, model_id: &str| codesmith_state::AvailableModel {
+            provider: provider.to_string(),
+            model_id: model_id.to_string(),
+            display_name: None,
+            context_window: None,
+            vision: false,
+            position: 0,
+            updated_at: 0,
+        };
+        let catalog = [
+            row("deepseek", "deepseek-v4-pro"),
+            row("openai", "gpt-5"),
+            row("mine", "mine-1"),
+        ];
+        let set = |path: &str, value: &str| PresetOp::Set {
+            path: path.to_string(),
+            value: Json::String(value.to_string()),
+        };
+        let text = || std::fs::read_to_string(&path).unwrap();
+
+        // Not cataloged: refused, file untouched.
+        let err = apply(
+            &[set("main_model", "gpt-4o")],
+            &startup,
+            ws,
+            &path,
+            &catalog,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "bad_value");
+        assert!(err.message.contains("gpt-4o"), "{}", err.message);
+        assert_eq!(text(), "provider = \"deepseek\"\n");
+
+        // The snapshot lists the catalog and marks the keys.
+        let snap = snapshot_with(&startup, &path, &builtin_catalog(), None, &catalog).unwrap();
+        assert_eq!(key_state(&snap, "main_model").kind, "model");
+        assert_eq!(key_state(&snap, "subagents.worker_model").kind, "model");
+        assert_eq!(
+            snap.model_catalog
+                .iter()
+                .map(|row| (row.provider.as_str(), row.model_id.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("deepseek", "deepseek-v4-pro"),
+                ("openai", "gpt-5"),
+                ("mine", "mine-1")
+            ]
+        );
+
+        // The active route's row: written alone.
+        apply(
+            &[set("main_model", "deepseek-v4-pro")],
+            &startup,
+            ws,
+            &path,
+            &catalog,
+        )
+        .unwrap();
+        assert!(
+            text().contains("main_model = \"deepseek-v4-pro\""),
+            "{}",
+            text()
+        );
+        assert!(!text().contains("custom_provider"), "{}", text());
+
+        // A custom route's row: the selection switches the route.
+        apply(
+            &[set("main_model", "mine-1")],
+            &startup,
+            ws,
+            &path,
+            &catalog,
+        )
+        .unwrap();
+        assert!(text().contains("custom_provider = \"mine\""), "{}", text());
+
+        // A builtin row from a custom route: `custom_provider` goes, so
+        // `provider` is what the launch reads.
+        apply(&[set("main_model", "gpt-5")], &startup, ws, &path, &catalog).unwrap();
+        assert!(text().contains("provider = \"openai\""), "{}", text());
+        assert!(!text().contains("custom_provider"), "{}", text());
+
+        // The secondary must be served by the active route.
+        let err = apply(
+            &[set("subagents.worker_model", "deepseek-v4-pro")],
+            &startup,
+            ws,
+            &path,
+            &catalog,
+        )
+        .unwrap_err();
+        assert!(err.message.contains("openai"), "{}", err.message);
+        apply(
+            &[set("subagents.worker_model", "gpt-5")],
+            &startup,
+            ws,
+            &path,
+            &catalog,
+        )
+        .unwrap();
     }
 
     #[test]
@@ -2001,7 +2241,7 @@ mod tests {
         let bogus = dir.path().join("config.toml");
         std::fs::create_dir_all(&bogus).expect("make dir at config path");
         let startup = folded_startup();
-        assert!(snapshot_with(&startup, &bogus, &builtin_catalog(), None).is_err());
+        assert!(snapshot_with(&startup, &bogus, &builtin_catalog(), None, &[]).is_err());
         let err = apply(
             &[PresetOp::Set {
                 path: "model".to_string(),
@@ -2010,6 +2250,7 @@ mod tests {
             &startup,
             Path::new("/nonexistent-workspace"),
             &bogus,
+            &[],
         )
         .unwrap_err();
         assert_eq!(err.code, "io");
@@ -2033,6 +2274,7 @@ mod tests {
             &startup,
             ws,
             &path,
+            &[],
         )
         .unwrap_err();
         assert_eq!(set_table.code, "read_only");
@@ -2045,6 +2287,7 @@ mod tests {
             &startup,
             ws,
             &path,
+            &[],
         )
         .unwrap_err();
         assert_eq!(null_set_table.code, "read_only");
@@ -2056,6 +2299,7 @@ mod tests {
             &startup,
             ws,
             &path,
+            &[],
         )
         .unwrap_err();
         assert_eq!(unset_table.code, "read_only");
@@ -2069,6 +2313,7 @@ mod tests {
             &startup,
             ws,
             &p2,
+            &[],
         )
         .unwrap_err();
         assert_eq!(err.code, "read_only");
@@ -2086,6 +2331,7 @@ mod tests {
             &startup,
             ws,
             &p3,
+            &[],
         )
         .unwrap_err();
         assert_eq!(err.code, "read_only");
@@ -2108,6 +2354,7 @@ mod tests {
             &startup,
             Path::new("/nonexistent-workspace"),
             &path,
+            &[],
         )
         .expect("apply");
         let text = std::fs::read_to_string(&path).expect("read back");
@@ -2145,6 +2392,7 @@ mod tests {
             &startup,
             Path::new("/nonexistent-workspace"),
             &path,
+            &[],
         )
         .expect("apply");
         let key = key_state(&snap, "reasoning_effort");
@@ -2174,6 +2422,7 @@ mod tests {
             &startup,
             ws,
             &path,
+            &[],
         );
         assert_eq!(unknown.unwrap_err().code, "unknown_key");
 
@@ -2185,6 +2434,7 @@ mod tests {
             &startup,
             ws,
             &path,
+            &[],
         );
         assert_eq!(bad_enum.unwrap_err().code, "bad_value");
 
@@ -2195,6 +2445,7 @@ mod tests {
             &startup,
             ws,
             &path,
+            &[],
         );
         assert_eq!(diy.unwrap_err().code, "bad_preset");
 
@@ -2205,6 +2456,7 @@ mod tests {
             &startup,
             ws,
             &path,
+            &[],
         );
         assert_eq!(unset_absent.unwrap_err().code, "not_resettable");
 
@@ -2234,6 +2486,7 @@ mod tests {
             &startup,
             Path::new("/nonexistent-workspace"),
             &path,
+            &[],
         )
         .expect("apply");
         let text = std::fs::read_to_string(&path).expect("read back");
@@ -2264,6 +2517,7 @@ mod tests {
             &startup,
             Path::new("/nonexistent-workspace"),
             &path,
+            &[],
         )
         .expect("apply");
         let text = std::fs::read_to_string(&path).expect("read back");
@@ -2287,6 +2541,7 @@ mod tests {
             &startup,
             ws,
             &path,
+            &[],
         )
         .expect("apply null-unset");
         assert!(
@@ -2304,6 +2559,7 @@ mod tests {
             &startup,
             ws,
             &p2,
+            &[],
         )
         .expect("generic edit of present key");
 
@@ -2316,6 +2572,7 @@ mod tests {
             &startup,
             ws,
             &p2,
+            &[],
         )
         .unwrap_err();
         assert_eq!(err.code, "unknown_key");

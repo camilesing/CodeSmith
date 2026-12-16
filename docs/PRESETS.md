@@ -310,6 +310,14 @@ deviates reports the effective tier `diy` exactly as at launch, with a
 banner and one-click "reset to baseline" for file-owned overrides. Edits
 apply on the next app launch; running sessions keep their startup fold.
 
+The primary and secondary model dials (`main_model`, `subagents.worker_model`)
+are strict dropdowns over the desktop Models page's available-models catalog
+(`GET /v1/models/catalog`, rows grouped by route, each route's first row its
+default; no free text — `apply` refuses a model the catalog does not list).
+A `main_model` row of another route switches `provider` / `custom_provider`
+alongside it; the secondary must be served by the active route. Until the
+Models page catalogs a model, both pickers are empty.
+
 ## Related CLI Flags
 
 Run `codesmith --help` for the canonical list. Common flags:
