@@ -2509,12 +2509,12 @@ pub fn resolve_former_model_keys(raw: &str) -> (String, Vec<String>) {
         let Some(target) = target else {
             continue;
         };
-        if !target.contains_key(*former) {
+        if !target.contains_key(former) {
             continue;
         }
         let at = if table.is_empty() { "" } else { table };
-        if target.contains_key(*current) {
-            target.remove(*former);
+        if target.contains_key(current) {
+            target.remove(former);
             changed = true;
             warnings.push(format!(
                 "config.toml names both `{at}{at_sep}{current}` and its former name                  `{former}` — `{current}` wins; remove `{former}`",

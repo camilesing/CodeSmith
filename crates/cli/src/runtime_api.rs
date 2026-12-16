@@ -1434,7 +1434,7 @@ async fn build_thread_summaries_from_files(
         .list_threads(ThreadListFilter::IncludeArchived, None)
         .await
         .map_err(|e| ApiError::internal(e.to_string()))?;
-    let mut metas = saved_session_metadata(&state).await?;
+    let mut metas = saved_session_metadata(state).await?;
 
     let mut summaries = Vec::new();
     for mut thread in threads {
@@ -1452,7 +1452,7 @@ async fn build_thread_summaries_from_files(
                 .or_else(|| Some(meta.title.clone()))
                 .unwrap_or_else(|| "New Thread".to_string());
             let preview = match search.as_ref() {
-                Some(_) => match load_saved_session(&state, &meta.id).await? {
+                Some(_) => match load_saved_session(state, &meta.id).await? {
                     Some(session) => session_preview(&session).unwrap_or_else(|| title.clone()),
                     None => title.clone(),
                 },
@@ -1556,7 +1556,7 @@ async fn build_thread_summaries_from_files(
     // store, so these rows need no thread file at all.
     for meta in metas.into_values() {
         let preview = match search.as_ref() {
-            Some(_) => match load_saved_session(&state, &meta.id).await? {
+            Some(_) => match load_saved_session(state, &meta.id).await? {
                 Some(session) => session_preview(&session).unwrap_or_else(|| meta.title.clone()),
                 None => meta.title.clone(),
             },

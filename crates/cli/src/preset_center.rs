@@ -2133,8 +2133,10 @@ mod tests {
         // `low`. Presenting the running `high` made the segmented control snap
         // back on every click — no tier but the startup one could be selected.
         let (_dir, path) = temp_config("reasoning_effort = \"high\"\n");
-        let mut startup = Config::default();
-        startup.reasoning_effort = Some("high".to_string());
+        let startup = Config {
+            reasoning_effort: Some("high".to_string()),
+            ..Config::default()
+        };
         let snap = apply(
             &[PresetOp::Set {
                 path: "reasoning_effort".to_string(),
