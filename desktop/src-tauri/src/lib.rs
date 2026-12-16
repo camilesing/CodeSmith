@@ -6,16 +6,47 @@
 //! Known limitations (see docs/DESKTOP.md):
 //! the bundled UI is a vendored, mechanically rebranded copy of the upstream
 //! client; it is synced by desktop/scripts/vendor_client.py, not tracked
-//! live.
+//! live; the backend is taken down on every exit Tauri reports (`RunEvent::
+//! Exit`) — a shell killed outright (Force Quit, SIGKILL) reports nothing
+//! and its backend outlives it.
 
 mod host;
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex};
 
 use tauri::Manager;
 
-use host::{serve_bridge, HostState};
+use host::{serve_bridge, HostState, SharedHost};
+
+/// The live backend, published by the setup task once it is healthy and read
+/// by the exit hook below. The bridge task owns its own `Arc<HostState>`, so
+/// the hook reaches the child through managed state instead — Tauri ends
+/// `run` with `std::process::exit`, which runs no destructors, so without
+/// the hook `kill_on_drop` never fired on Cmd+Q and every launch left an
+/// orphaned `serve --http` behind.
+#[derive(Default)]
+struct BackendHandle(StdMutex<Option<SharedHost>>);
+
+impl BackendHandle {
+    fn publish(&self, host: SharedHost) {
+        *self.lock() = Some(host);
+    }
+
+    /// Kill the published backend, if any. A poisoned lock still kills;
+    /// nothing on the way out may skip it.
+    fn shutdown(&self) {
+        if let Some(host) = self.lock().take() {
+            host.backend.shutdown();
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<SharedHost>> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
 
 /// The macOS Dock icon for dev runs (`codesmith ui`, bare `cargo run`): an
 /// unbundled binary otherwise shows the generic executable icon. The packed
@@ -124,9 +155,13 @@ pub fn run() {
                 let _ = webview.eval(&inject);
             }
             let app_handle = app.handle().clone();
+            app.manage(BackendHandle::default());
             tauri::async_runtime::spawn(async move {
                 match host::codesmith::CodesmithProcess::spawn(codesmith_path.as_ref()).await {
                     Ok(backend) => {
+                        // `app_handle` moves into the host; the state lookup
+                        // keeps its own clone.
+                        let state_handle = app_handle.clone();
                         let host = Arc::new(HostState {
                             backend,
                             app_handle: Some(app_handle),
@@ -146,6 +181,7 @@ pub fn run() {
                             goal_overlays_loaded: Default::default(),
                             terminals: Default::default(),
                         });
+                        state_handle.state::<BackendHandle>().publish(host.clone());
                         if let Err(err) = serve_bridge(host, port).await {
                             eprintln!("codesmith desktop: bridge failed: {err:#}");
                             // Nothing is left to serve: a window that stayed
@@ -153,6 +189,9 @@ pub fn run() {
                             // the port (a second instance), or fall into the
                             // offline stubs.
                             eprintln!("codesmith desktop: exiting (bridge unavailable)");
+                            // `process::exit` runs no destructors: the healthy
+                            // backend goes down explicitly on the way out.
+                            state_handle.state::<BackendHandle>().shutdown();
                             std::process::exit(1);
                         }
                     }
@@ -167,8 +206,17 @@ pub fn run() {
             });
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|handle, event| {
+            // `run` never returns: Tauri ends it with `std::process::exit`,
+            // running no destructors, so `kill_on_drop` alone never fired on
+            // Cmd+Q / Dock Quit. `Exit` is the last callback before that —
+            // the one place the backend can be taken down.
+            if let tauri::RunEvent::Exit = event {
+                handle.state::<BackendHandle>().shutdown();
+            }
+        });
 }
 
 #[cfg(test)]

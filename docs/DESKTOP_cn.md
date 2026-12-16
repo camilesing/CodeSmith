@@ -24,7 +24,8 @@ Tauri App (desktop/)
     │    surfaceOp 合成、数值化 turn/step 序号）
     ├─ $events waterfall：审批 / 用户问题经
     │   POST /v1/approvals/{id} 与 /v1/user-input/{thread}/{input} 回执
-    └─ 子进程：`codesmith serve --http`（随机端口 + 一次性 token）
+    └─ 子进程：`codesmith serve --http`（随机端口 + 一次性 token；
+       在 `RunEvent::Exit` 时被杀——强制退出的壳不会上报退出，其后端会残留）
 ```
 
 - 前端除 boot 装配、传输适配与第一方工单板 header action（渲染 vendored

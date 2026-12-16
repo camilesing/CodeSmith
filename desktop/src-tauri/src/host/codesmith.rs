@@ -2,10 +2,15 @@
 //!
 //! Known limitations: `--port 0` is not supported by `codesmith serve`, so a
 //! free port is picked by binding :0 and releasing before spawn (a small
-//! loopback race, retried once on bind failure of the child).
+//! loopback race, retried once on bind failure of the child). The child goes
+//! down only through a drop of this handle or an explicit `shutdown`; a shell
+//! killed outright (Force Quit, SIGKILL, an unhandled SIGTERM) runs neither,
+//! and its backend outlives it — closing that needs a parent watch inside
+//! the backend itself (kqueue `NOTE_EXIT` on macOS).
 
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::Mutex as StdMutex;
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
@@ -17,7 +22,9 @@ pub struct CodesmithProcess {
     pub base_url: String,
     pub token: String,
     client: reqwest::Client,
-    child: Option<Child>,
+    /// Behind a lock: the shell's exit hook holds the backend through a
+    /// shared `Arc<HostState>`, never a `&mut`.
+    child: StdMutex<Option<Child>>,
 }
 
 fn pick_free_port() -> Result<u16> {
@@ -53,7 +60,7 @@ impl CodesmithProcess {
             base_url,
             token,
             client: reqwest::Client::new(),
-            child: None,
+            child: StdMutex::new(None),
         }
     }
 
@@ -87,7 +94,7 @@ impl CodesmithProcess {
                 base_url,
                 token,
                 client: reqwest::Client::new(),
-                child: Some(child),
+                child: StdMutex::new(Some(child)),
             };
             match this.wait_healthy().await {
                 Ok(()) => {
@@ -121,6 +128,22 @@ impl CodesmithProcess {
             sleep(Duration::from_millis(100)).await;
         }
         bail!("no /health response within 10s from {}", self.base_url)
+    }
+
+    /// SIGKILL the backend without reaping it. Synchronous — `start_kill`
+    /// reaches `libc::kill` on the calling thread — so it is safe right
+    /// before `std::process::exit`, which is where the shell's exit hook
+    /// calls it: Tauri ends `run` with `process::exit`, running no
+    /// destructors, so `kill_on_drop` alone never fired on a normal quit.
+    /// A poisoned lock still kills; nothing on the way out may skip it.
+    pub fn shutdown(&self) {
+        let mut child = self
+            .child
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(child) = child.as_mut() {
+            let _ = child.start_kill();
+        }
     }
 
     fn auth(&self, builder: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
@@ -370,13 +393,5 @@ impl CodesmithProcess {
                     .map_err(err)
             })
             .boxed())
-    }
-}
-
-impl Drop for CodesmithProcess {
-    fn drop(&mut self) {
-        if let Some(child) = self.child.as_mut() {
-            let _ = child.start_kill();
-        }
     }
 }

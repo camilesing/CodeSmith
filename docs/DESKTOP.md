@@ -24,7 +24,9 @@ Tauri App (desktop/)
     │    surfaceOp synthesis, numeric turn/step ordinals)
     ├─ $events waterfall: approval / user-question requests answered via
     │   POST /v1/approvals/{id} and /v1/user-input/{thread}/{input}
-    └─ child process: `codesmith serve --http` (free port + fresh token)
+    └─ child process: `codesmith serve --http` (free port + fresh token;
+       killed on `RunEvent::Exit` — a Force-Quit shell reports no exit and
+       leaves its backend running)
 ```
 
 - The frontend writes no new page UI beyond the boot assembly, the transport
