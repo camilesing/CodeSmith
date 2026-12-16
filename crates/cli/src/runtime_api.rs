@@ -231,7 +231,7 @@ struct ThreadsQuery {
     archived_only: Option<bool>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 struct ThreadSummaryQuery {
     limit: Option<usize>,
     search: Option<String>,
@@ -1298,21 +1298,17 @@ async fn list_threads_summary(
         }
     }
 
-    // The watermark is the scan's start, not its end: a record written while
-    // the scan ran is at or after it and reads as newer, never as already
-    // indexed (see `reconcile_workspace_index`).
+    // The scan reads every thread, archived ones included: the index it
+    // feeds must not depend on the filter of the request that happened to
+    // rebuild it (an `archived_only` rebuild otherwise left the next default
+    // listing an empty "fresh" index). The client's filter applies to the page.
     let scan_started = chrono::Utc::now().timestamp();
-    let built = build_thread_summaries_from_files(
-        &state,
-        ThreadSummaryBuild {
-            search: search.clone(),
-            filter,
-        },
-    )
-    .await?;
+    let built = build_thread_summaries_from_files(&state, search.clone()).await?;
     // Reconcile the index from the rows just built (no second scan). The
     // index keeps every workspace's recent sessions, so the write uses the
-    // untruncated list; the response is the client's page.
+    // untruncated list; the response is the client's page. The watermark is
+    // the scan's start, not its end: a record written while the scan ran is
+    // at or after it and reads as newer, never as already indexed.
     if search.is_none()
         && let Some(store) = state.state_index.as_ref()
         && let Err(err) = reconcile_workspace_index(store, &built, scan_started)
@@ -1320,6 +1316,7 @@ async fn list_threads_summary(
         tracing::warn!(%err, "workspace index reconcile skipped");
     }
     let mut rows = built;
+    rows.retain(|row| thread_allowed(filter, row.archived));
     rows.truncate(limit);
     Ok(Json(rows))
 }
@@ -1408,20 +1405,15 @@ fn reconcile_workspace_index(
     store.replace_workspace_index(&workspaces, indexed_at)
 }
 
-struct ThreadSummaryBuild {
-    search: Option<String>,
-    filter: ThreadListFilter,
-}
-
-/// The pre-index path, unchanged: read every runtime thread and session
-/// file, overlay, and project (untruncated — the caller pages, and the
-/// reconcile needs every row to count each workspace). Also the reconcile
-/// source when the index is stale.
+/// The file-scan path: read every runtime thread and session file, overlay,
+/// and project — unfiltered and untruncated (the caller pages and filters;
+/// the reconcile needs every row, archived ones included, to count each
+/// workspace and to answer any later filter). Also the reconcile source
+/// when the index is stale.
 async fn build_thread_summaries_from_files(
     state: &RuntimeApiState,
-    build: ThreadSummaryBuild,
+    search: Option<String>,
 ) -> Result<Vec<ThreadSummary>, ApiError> {
-    let ThreadSummaryBuild { search, filter, .. } = build;
     let threads = state
         .runtime_threads
         .list_threads(ThreadListFilter::IncludeArchived, None)
@@ -1434,9 +1426,6 @@ async fn build_thread_summaries_from_files(
         let meta = metas.remove(&thread.id);
         if let Some(meta) = meta.as_ref() {
             overlay_thread_with_session(&mut thread, meta);
-        }
-        if !thread_allowed(filter, thread.archived) {
-            continue;
         }
         // A session-backed row reads the session's own title/clock instead of
         // replaying its whole transcript: the row needs a preview, not the
@@ -1551,9 +1540,6 @@ async fn build_thread_summaries_from_files(
     // Sessions the runtime has never opened: the list is the saved-session
     // store, so these rows need no thread file at all.
     for meta in metas.into_values() {
-        if !thread_allowed(filter, meta.archived) {
-            continue;
-        }
         let preview = match search.as_ref() {
             Some(_) => match load_saved_session(&state, &meta.id).await? {
                 Some(session) => session_preview(&session).unwrap_or_else(|| meta.title.clone()),
@@ -5222,6 +5208,128 @@ mod tests {
         );
 
         handle.abort();
+        Ok(())
+    }
+
+    /// The index is rebuilt by whichever listing found it stale, so it must
+    /// hold every row, archived included: an `archived_only` rebuild used to
+    /// write an archived-only index, and the next default listing — finding
+    /// it fresh — answered empty.
+    #[tokio::test]
+    async fn summary_index_answers_every_filter_whatever_filter_rebuilt_it() -> Result<()> {
+        /// The listing's ids as a set: order is the client's concern.
+        async fn summary_ids(
+            state: &RuntimeApiState,
+            query: &ThreadSummaryQuery,
+        ) -> Result<std::collections::BTreeSet<String>> {
+            let Json(rows) = list_threads_summary(State(state.clone()), Query(query.clone()))
+                .await
+                .map_err(|err| anyhow::anyhow!(err.message))?;
+            Ok(rows.into_iter().map(|row| row.id).collect())
+        }
+        let archived_only = ThreadSummaryQuery {
+            limit: None,
+            search: None,
+            include_archived: None,
+            archived_only: Some(true),
+        };
+        let default_filter = ThreadSummaryQuery {
+            limit: None,
+            search: None,
+            include_archived: None,
+            archived_only: None,
+        };
+        let include_archived = ThreadSummaryQuery {
+            limit: None,
+            search: None,
+            include_archived: Some(true),
+            archived_only: None,
+        };
+
+        let root = std::env::temp_dir().join(format!("codesmith-summary-index-{}", Uuid::new_v4()));
+        let sessions_dir = root.join("sessions");
+        let mut state = direct_state(root.clone(), sessions_dir.clone()).await?;
+        state.state_index = Some(Arc::new(codesmith_state::StateStore::open(Some(
+            root.join("state.db"),
+        ))?));
+        let new_thread = || CreateThreadRequest {
+            model: None,
+            workspace: Some(root.clone()),
+            mode: Some("agent".to_string()),
+            allow_shell: None,
+            trust_mode: None,
+            auto_approve: None,
+            archived: false,
+            system_prompt: None,
+            task_id: None,
+        };
+        let active = state.runtime_threads.create_thread(new_thread()).await?;
+        let archived = state
+            .runtime_threads
+            .update_thread(
+                &state.runtime_threads.create_thread(new_thread()).await?.id,
+                UpdateThreadRequest {
+                    archived: Some(true),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        // Session-backed rows (the session is canonical for the archive flag,
+        // so it carries the thread's), every record predating the reconcile,
+        // so the listing after the rebuild reads the index rather than
+        // rescanning.
+        for thread in [&active, &archived] {
+            let mut session = codesmith_session::store::create_saved_session_with_id_and_mode(
+                thread.id.clone(),
+                &[],
+                DEFAULT_TEXT_MODEL,
+                &root,
+                0,
+                None,
+                Some("agent"),
+            );
+            session.metadata.archived = thread.archived;
+            state.sessions.save_session(&session)?;
+        }
+        let past = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000);
+        let stamped = vec![sessions_dir];
+        for dir in stamped {
+            for entry in fs::read_dir(&dir)? {
+                let path = entry?.path();
+                if path.extension().is_some_and(|ext| ext == "json") {
+                    fs::OpenOptions::new()
+                        .write(true)
+                        .open(&path)?
+                        .set_modified(past)?;
+                }
+            }
+        }
+
+        // A never-written index is rebuilt by the archived-only listing…
+        assert_eq!(
+            summary_ids(&state, &archived_only).await?,
+            std::collections::BTreeSet::from([archived.id.clone()])
+        );
+        // …and the next default listing finds it fresh: it must still see the
+        // active thread, not the archived-only set the rebuild wrote.
+        let (stamps, stamped_ok) = session_file_stamps(&state).await;
+        assert!(
+            stamped_ok
+                && state
+                    .state_index
+                    .as_ref()
+                    .expect("state index")
+                    .workspace_index_is_fresh(&stamps)?,
+            "the rebuild must leave a fresh index for the next listing"
+        );
+        assert_eq!(
+            summary_ids(&state, &default_filter).await?,
+            std::collections::BTreeSet::from([active.id.clone()])
+        );
+        assert_eq!(
+            summary_ids(&state, &include_archived).await?,
+            std::collections::BTreeSet::from([active.id.clone(), archived.id.clone()])
+        );
         Ok(())
     }
 
