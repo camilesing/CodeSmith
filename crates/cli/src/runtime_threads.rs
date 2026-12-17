@@ -1370,6 +1370,16 @@ struct ActiveThreadState {
     goal_state: SharedGoalState,
 }
 
+/// One in-flight runtime turn's row in `codesmith dashboard`, with the
+/// records it is rendered from. Opened by `monitor_turn` when the turn's
+/// first event is read and closed with the turn: an idle desktop thread —
+/// the REPL's `●` — has no row.
+struct TurnRow {
+    live: crate::dashboard::registry::LiveSession,
+    turn: TurnRecord,
+    thread: ThreadRecord,
+}
+
 #[derive(Default)]
 struct ActiveThreads {
     engines: HashMap<String, ActiveThreadState>,
@@ -4856,6 +4866,9 @@ impl RuntimeThreadManager {
         // carries the Arc-shared AppendLog snapshot, so keeping the latest is
         // free; the turn end writes it back to the session store.
         let mut transcript: Option<(Arc<Vec<Message>>, Option<SystemPrompt>)> = None;
+        // This turn's row in `codesmith dashboard`, for the turn's whole
+        // life; `exec` has one per run.
+        let row = self.open_turn_row(&thread_id, &turn_id, &engine).await;
 
         loop {
             let event = match first.take() {
@@ -4895,6 +4908,17 @@ impl RuntimeThreadManager {
                 )
                 .await?;
             }
+
+            // The row follows the transcript and the sub-agent record; the
+            // stream deltas and tool traffic between them leave it to the
+            // heartbeat.
+            let row_stale = matches!(
+                &event,
+                EngineEvent::SessionUpdated { .. }
+                    | EngineEvent::AgentSpawned { .. }
+                    | EngineEvent::AgentProgress { .. }
+                    | EngineEvent::AgentComplete { .. }
+            );
 
             match event {
                 EngineEvent::TurnStarted { .. } => {
@@ -5750,6 +5774,10 @@ impl RuntimeThreadManager {
                 }
                 _ => {}
             }
+            if row_stale && let Some(row) = row.as_ref() {
+                self.publish_turn_row(row, transcript.as_ref(), &engine)
+                    .await;
+            }
         }
 
         if self
@@ -5932,7 +5960,81 @@ impl RuntimeThreadManager {
             touch_lru(&mut active.lru, &thread_id);
         }
 
+        // The row goes with the turn rather than expiring as a stale beat.
+        if let Some(row) = row {
+            row.live.close().await;
+        }
+
         finalized
+    }
+
+    /// Open an in-flight runtime turn's row in `codesmith dashboard`, from
+    /// the records its claim saved: model and start from the turn, id and
+    /// workspace from its thread. Only for a manager that carries the
+    /// saved-session store (the host `serve --http` and the task manager
+    /// build): the row is filed under the id that store files the
+    /// conversation under, and a host without it keeps no presence in the
+    /// sessions directory the dashboard reads. `None` when the claim's
+    /// records are gone or the sessions directory cannot be resolved — the
+    /// dashboard is presentation, so the turn runs on without a row.
+    async fn open_turn_row(
+        &self,
+        thread_id: &str,
+        turn_id: &str,
+        engine: &EngineHandle,
+    ) -> Option<TurnRow> {
+        self.sessions.as_ref()?;
+        let turn = self.store.load_turn(turn_id).ok()?;
+        let thread = self.get_thread(thread_id).await.ok()?;
+        let agents = engine.subagent_api.list().await;
+        let live = crate::dashboard::registry::LiveSession::start(
+            self.turn_live_snapshot(&turn, &thread, None, &agents),
+        )?;
+        Some(TurnRow { live, turn, thread })
+    }
+
+    /// Fold the latest transcript the engine reported and the sub-agent
+    /// record as it stands into the row.
+    async fn publish_turn_row(
+        &self,
+        row: &TurnRow,
+        transcript: Option<&(Arc<Vec<Message>>, Option<SystemPrompt>)>,
+        engine: &EngineHandle,
+    ) {
+        let agents = engine.subagent_api.list().await;
+        row.live
+            .publish(self.turn_live_snapshot(&row.turn, &row.thread, transcript, &agents));
+    }
+
+    /// A runtime turn as the dashboard shows it. The row's session id is the
+    /// thread id: the saved session the turn writes back to is filed under
+    /// it, so it is the id `codesmith resume` takes. Before the engine's
+    /// first `SessionUpdated` there is no transcript, hence no title and no
+    /// occupancy yet — as `exec`'s row.
+    fn turn_live_snapshot<'a>(
+        &self,
+        turn: &'a TurnRecord,
+        thread: &'a ThreadRecord,
+        transcript: Option<&'a (Arc<Vec<Message>>, Option<SystemPrompt>)>,
+        agents: &'a [crate::tools::subagent::SubAgentResult],
+    ) -> crate::dashboard::registry::LiveSnapshot<'a> {
+        let no_transcript: &'static [Message] = &[];
+        let (messages, system_prompt) = transcript
+            .map_or((no_transcript, None), |(messages, prompt)| {
+                (messages.as_slice(), prompt.as_ref())
+            });
+        let model = turn.model.as_deref().unwrap_or(&thread.model);
+        crate::dashboard::registry::LiveSnapshot {
+            session_id: Some(&thread.id),
+            workspace: &thread.workspace,
+            messages,
+            system_prompt,
+            model: model.to_string(),
+            turn_started_at: turn.started_at,
+            context_window: self.config.effective_context_window(model),
+            last_prompt_tokens: None,
+            agents,
+        }
     }
 
     fn attach_item_to_turn(&self, turn_id: &str, item_id: &str) -> Result<()> {
@@ -9242,6 +9344,143 @@ pub(crate) mod tests {
             .count();
         assert_eq!(started, 2);
         assert_eq!(completed, 2);
+        Ok(())
+    }
+
+    /// An in-flight runtime turn is one `codesmith dashboard` row for as
+    /// long as it runs — filed under the thread id (the id the saved session
+    /// is filed under), titled from the transcript the engine reports — and
+    /// it goes with the turn instead of expiring as a stale beat. The
+    /// manager must carry the saved-session store: a host without one keeps
+    /// no presence in the sessions directory the dashboard reads.
+    #[tokio::test]
+    async fn an_in_flight_turn_holds_a_dashboard_row_under_its_thread_id() -> Result<()> {
+        let _lock = codesmith_agent_runtime::test_support::lock_test_env();
+        let home = tempfile::TempDir::new()?;
+        let _smith_home = codesmith_agent_runtime::test_support::EnvVarGuard::set(
+            "CODESMITH_HOME",
+            home.path().join(".codesmith"),
+        );
+        let manager = test_manager(test_runtime_dir())?.with_session_store(Arc::new(
+            codesmith_session::store::FileSessionStore::new(home.path().join("sessions"))?,
+        ));
+        let thread = manager
+            .create_thread(CreateThreadRequest {
+                model: None,
+                workspace: None,
+                mode: None,
+                allow_shell: None,
+                trust_mode: None,
+                auto_approve: None,
+                archived: false,
+                system_prompt: None,
+                task_id: None,
+            })
+            .await?;
+
+        let harness = install_mock_engine(&manager, &thread.id).await;
+        let mut rx_op = harness.rx_op;
+        let tx_event = harness.tx_event;
+        let (release_tx, release_rx) = oneshot::channel::<()>();
+        let session_id = thread.id.clone();
+        tokio::spawn(async move {
+            while let Some(op) = rx_op.recv().await {
+                if !matches!(op, Op::SendMessage { .. }) {
+                    continue;
+                }
+                let _ = tx_event
+                    .send(EngineEvent::TurnStarted {
+                        turn_id: "engine_turn_1".to_string(),
+                        synthesized: false,
+                    })
+                    .await;
+                // `SessionChatHistory::push` reports the filed user message.
+                let _ = tx_event
+                    .send(EngineEvent::SessionUpdated {
+                        session_id,
+                        messages: Arc::new(vec![Message {
+                            role: "user".to_string(),
+                            content: vec![ContentBlock::Text {
+                                text: "fix the dashboard".to_string(),
+                                cache_control: None,
+                            }],
+                        }]),
+                        system_prompt: None,
+                        model: String::new(),
+                        workspace: std::path::PathBuf::new(),
+                    })
+                    .await;
+                // The turn stays in flight until the test has read its row.
+                let _ = release_rx.await;
+                let _ = tx_event
+                    .send(EngineEvent::TurnComplete {
+                        usage: Usage::default(),
+                        status: TurnOutcomeStatus::Completed,
+                        error: None,
+                        tool_catalog: None,
+                        base_url: None,
+                        reported_model: None,
+                        failed_attempts: Vec::new(),
+                    })
+                    .await;
+                break;
+            }
+        });
+
+        let turn = manager
+            .start_turn(
+                &thread.id,
+                StartTurnRequest {
+                    prompt: "fix the dashboard".to_string(),
+                    input_summary: None,
+                    model: None,
+                    mode: None,
+                    allow_shell: None,
+                    trust_mode: None,
+                    auto_approve: None,
+                    attachments: Vec::new(),
+                },
+            )
+            .await?;
+
+        let row = home
+            .path()
+            .join(".codesmith")
+            .join("sessions")
+            .join("live")
+            .join(format!("{}.json", thread.id));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let record = loop {
+            let read = std::fs::read(&row).ok().and_then(|bytes| {
+                serde_json::from_slice::<crate::dashboard::registry::LiveRecord>(&bytes).ok()
+            });
+            // Before the engine's `SessionUpdated` the row carries no title.
+            if let Some(record) = read.filter(|record| record.title.is_some()) {
+                break record;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the turn's dashboard row never appeared"
+            );
+            sleep(Duration::from_millis(20)).await;
+        };
+        assert_eq!(record.session_id.as_deref(), Some(thread.id.as_str()));
+        assert_eq!(record.workspace, thread.workspace);
+        assert_eq!(record.title.as_deref(), Some("fix the dashboard"));
+        assert!(record.turn_started_at.is_some(), "the row is working");
+        assert!(
+            record.context.is_some(),
+            "occupancy once there is a transcript"
+        );
+
+        let _ = release_tx.send(());
+        let turn = wait_for_terminal_turn(&manager, &turn.id, Duration::from_secs(2)).await?;
+        assert_eq!(turn.status, RuntimeTurnStatus::Completed);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while row.exists() {
+            assert!(Instant::now() < deadline, "the row outlived its turn");
+            sleep(Duration::from_millis(10)).await;
+        }
         Ok(())
     }
 
