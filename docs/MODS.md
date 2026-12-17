@@ -139,7 +139,7 @@ You've now touched all four registration surfaces: event hooks, tools, commands,
 | `provider-request-error` | `failure` (`#{category, message}`), `attempt`, `plan` (`#{action: "retry" \| "give-up", delay_ms}`) |
 | `tool-call` | `id`, `name`, `input` (JSON value) |
 | `tool-result` | `id`, `name`, `content`, `success`, `is_error`, `canonical` (JSON value, `()` when the tool produced none) |
-| `turn-start` / `turn-end` | `turn_id`; `turn-end` also `reason` plus the activity summary `steps` (loop iterations begun), `tool_calls`, `usage` (`#{input_tokens, output_tokens}`) |
+| `turn-start` / `turn-end` | `turn_id`; `turn-end` also `reason` (`no-tool-calls`, `max-steps`, `max-tokens`, `interrupted`, `error`) plus the activity summary `steps` (loop iterations begun), `tool_calls`, `usage` (`#{input_tokens, output_tokens}`) |
 | `turn-stopping` | `reason` (why the turn would end — `no-tool-calls` at the only emit site); fires just before the turn ends on no tool calls; `cancel("note")` steers — the note is appended as a user message and the turn resumes (capped at 3 steers per turn) |
 | `assistant-stream` | `text` (one incremental chunk; fires per text delta, emit-only) |
 | `tool-execution-update` | `id`, `name`, `message` |

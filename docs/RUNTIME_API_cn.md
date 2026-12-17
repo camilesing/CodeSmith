@@ -456,7 +456,9 @@ provider 显示的那一行），其 `main_model` / `subagents.worker_model` 键
   `latest_response_bookmark`、`archived`、`queue`、`language`（线程首条用户消息
   判定出的语言主标签——见「审批模型」）
 - **TurnRecord** —— `id`、`thread_id`、`status`（`queued|in_progress|completed|
-  failed|interrupted|canceled`）、时间戳、时长、用量、错误摘要
+  failed|interrupted|canceled`）、时间戳、时长、用量、错误摘要、
+  `end_reason`（`max_tokens`：provider 在响应携带工具调用前撞上输出 token 上限——
+  桌面端渲染为 `max-tokens` 的回合结束；普通完成时不带该字段）
 - **TurnItemRecord** —— `id`、`turn_id`、`kind`（`user_message|agent_message|
   tool_call|file_change|command_execution|context_compaction|status|error`）、
   生命周期 `status`、`metadata`

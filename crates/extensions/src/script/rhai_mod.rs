@@ -303,6 +303,7 @@ fn turn_end_reason(r: codesmith_agent::extension::TurnEndReason) -> &'static str
     match r {
         codesmith_agent::extension::TurnEndReason::NoToolCalls => "no-tool-calls",
         codesmith_agent::extension::TurnEndReason::MaxSteps => "max-steps",
+        codesmith_agent::extension::TurnEndReason::MaxTokens => "max-tokens",
         codesmith_agent::extension::TurnEndReason::Interrupted => "interrupted",
         codesmith_agent::extension::TurnEndReason::Error => "error",
     }

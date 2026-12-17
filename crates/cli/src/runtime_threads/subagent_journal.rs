@@ -258,6 +258,7 @@ impl RuntimeChildJournal {
             duration_ms: None,
             usage: None,
             error: None,
+            end_reason: None,
             item_ids: Vec::new(),
             steer_count: 0,
             tool_catalog: None,

@@ -1030,9 +1030,17 @@ fn replay_workflow_run(events: &mut Vec<Value>, seq: &mut WireSeq, run: &Value, 
 /// turn finished" and renders that failure, so only a restart-closed turn —
 /// the runtime stamps `error` on exactly those — maps there. A turn the
 /// user stopped carries no `error` and is `aborted` (live and replay).
+///
+/// A completed turn the provider cut at its output token limit carries the
+/// runtime's `end_reason: "max_tokens"` and maps to the client's
+/// `max-tokens` kind: its persistent notice says the reply was cut, where
+/// `completed` would read as a finished answer.
 fn turn_end_reason(turn: Option<&Value>) -> Option<&'static str> {
     let turn = turn?;
     Some(match turn.get("status").and_then(Value::as_str)? {
+        "completed" if turn.get("end_reason").and_then(Value::as_str) == Some("max_tokens") => {
+            "max-tokens"
+        }
         "completed" => "completed",
         "interrupted" | "canceled" => {
             let restart_closed = turn
@@ -1843,6 +1851,51 @@ mod tests {
             process_exit,
             "replay: restart-closed"
         );
+    }
+
+    /// The runtime's `end_reason` on a completed turn: an output-limit cut
+    /// is the client's `max-tokens` end (its persistent notice), never a
+    /// bare `completed` — live and replay agree, and an ordinary completion
+    /// or an unknown reason stays `completed`.
+    #[test]
+    fn an_output_limit_cut_turn_ends_max_tokens_live_and_replayed() {
+        let live = |turn: Value| {
+            let mut mapper = SessionMapper::default();
+            let _ = mapper.map_envelope(&json!({
+                "event": "turn.started", "turn_id": "turn_1", "timestamp": "2026-11-06T10:00:00Z", "payload": {}
+            }));
+            mapper
+                .map_envelope(&json!({
+                    "event": "turn.completed", "turn_id": "turn_1", "timestamp": "2026-11-06T10:00:03Z",
+                    "payload": { "turn": turn }
+                }))
+                .into_iter()
+                .find_map(|frame| match frame {
+                    Frame::Event(event) if event["type"] == "turn/end" => {
+                        Some(event["data"]["reason"].clone())
+                    }
+                    _ => None,
+                })
+                .expect("turn/end")
+        };
+        let replay = |turn: Value| {
+            replay_events(&json!({ "turns": [turn], "items": [] }))
+                .into_iter()
+                .find(|event| event["type"] == "turn/end")
+                .map(|event| event["data"]["reason"].clone())
+                .expect("replayed turn/end")
+        };
+        let cut = json!({ "id": "turn_1", "status": "completed", "end_reason": "max_tokens" });
+        let plain = json!({ "id": "turn_1", "status": "completed" });
+        let unknown = json!({ "id": "turn_1", "status": "completed", "end_reason": "something-new" });
+        let max_tokens = json!({ "kind": "max-tokens" });
+        let completed = json!({ "kind": "completed" });
+        assert_eq!(live(cut.clone()), max_tokens, "live: an output-limit cut");
+        assert_eq!(replay(cut.clone()), max_tokens, "replay: an output-limit cut");
+        assert_eq!(live(plain.clone()), completed, "live: an ordinary completion");
+        assert_eq!(replay(plain.clone()), completed, "replay: an ordinary completion");
+        assert_eq!(live(unknown.clone()), completed, "live: an unknown end reason");
+        assert_eq!(replay(unknown.clone()), completed, "replay: an unknown end reason");
     }
 
     #[test]

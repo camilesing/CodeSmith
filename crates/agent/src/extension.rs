@@ -211,6 +211,11 @@ pub enum SessionReason {
 pub enum TurnEndReason {
     NoToolCalls,
     MaxSteps,
+    /// The provider stopped on its output token limit before the response
+    /// carried a tool call (`StopReason::MaxTokens`): the turn ended on a
+    /// message the model never finished. A mod may steer the next turn from
+    /// it; the turn itself is over.
+    MaxTokens,
     Interrupted,
     Error,
 }

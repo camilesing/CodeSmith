@@ -44,6 +44,31 @@ pub enum StopReason {
     /// brings is built at the *next* turn's start. Hosts should surface it as
     /// a completed turn that hands back to the user, not as a failure.
     PlanApproved,
+    /// The provider stopped on its output token limit before the response
+    /// carried a tool call, so the turn ends on a message the model never
+    /// finished — a final answer cut mid-sentence, or reasoning that never
+    /// reached the tool call it announced. Neither the model's decision nor
+    /// an error: hosts surface it as an unexpected stop (the desktop maps it
+    /// to the client's `max-tokens` turn end), never as a clean completion.
+    MaxTokens,
+}
+
+impl StopReason {
+    /// The extension-facing reason for this stop: the same taxonomy without
+    /// the error payload. `PlanApproved` ends a turn the model left without
+    /// tool calls, so it reports `NoToolCalls`.
+    #[must_use]
+    pub fn turn_end_reason(&self) -> crate::extension::TurnEndReason {
+        match self {
+            StopReason::NoToolCalls | StopReason::PlanApproved => {
+                crate::extension::TurnEndReason::NoToolCalls
+            }
+            StopReason::MaxSteps => crate::extension::TurnEndReason::MaxSteps,
+            StopReason::MaxTokens => crate::extension::TurnEndReason::MaxTokens,
+            StopReason::Interrupted => crate::extension::TurnEndReason::Interrupted,
+            StopReason::Error(_) => crate::extension::TurnEndReason::Error,
+        }
+    }
 }
 
 /// A UI-relevant streaming event, emitted by the inline stream reducer in real

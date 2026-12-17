@@ -4716,7 +4716,8 @@ impl HostAgentExecutor {
                 // indistinguishable from a completed one. Known limitation: it
                 // reports the cut and ends the turn — it does not resume it,
                 // and the stream still runs to the provider cap first.
-                if output_truncated && !self.is_cancelled() {
+                let output_cut = output_truncated && !self.is_cancelled();
+                if output_cut {
                     self.emit_status(
                         "Model output was cut off by the output token limit before it made a \
                          tool call; the turn ended mid-response. Send a follow-up to continue."
@@ -4724,7 +4725,15 @@ impl HostAgentExecutor {
                     )
                     .await;
                 }
-                callback.on_complete(&StopReason::NoToolCalls).await;
+                // The cut is its own stop reason: a host reading only
+                // `Completed` would show a finished turn (the desktop maps
+                // `MaxTokens` to the client's `max-tokens` turn end).
+                let stop = if output_cut {
+                    StopReason::MaxTokens
+                } else {
+                    StopReason::NoToolCalls
+                };
+                callback.on_complete(&stop).await;
                 if let Some(runner) = &extension {
                     // Bind before the emit so the usage mutex guard drops at
                     // the `;` — the guard is not `Send` across the await.
@@ -4734,7 +4743,7 @@ impl HostAgentExecutor {
                             self.dispatch_scope.clone(),
                             codesmith_agent::extension::ExtensionEvent::TurnEnd {
                                 turn_id: turn_id.clone(),
-                                reason: codesmith_agent::extension::TurnEndReason::NoToolCalls,
+                                reason: stop.turn_end_reason(),
                                 steps: step,
                                 tool_calls: tool_call_ids_this_run.len() as u32,
                                 usage,
@@ -4749,7 +4758,7 @@ impl HostAgentExecutor {
                         )
                         .await;
                 }
-                return Ok(StopReason::NoToolCalls);
+                return Ok(stop);
             }
 
             // Execute the parsed tool calls and feed each result back as a
@@ -11653,7 +11662,11 @@ mod tests {
             .run(&mut history, "go".to_string())
             .await
             .expect("run");
-        assert_eq!(reason, StopReason::NoToolCalls);
+        assert_eq!(
+            reason,
+            StopReason::MaxTokens,
+            "an output-limit cut is its own stop reason, not a clean NoToolCalls"
+        );
         // What the user saw is still the record: [user, assistant].
         assert_eq!(history.len(), 2);
 
@@ -11709,7 +11722,7 @@ mod tests {
             .run(&mut history, "go".to_string())
             .await
             .expect("run");
-        assert_eq!(reason, StopReason::NoToolCalls);
+        assert_eq!(reason, StopReason::MaxTokens);
         assert_eq!(
             history.len(),
             1,

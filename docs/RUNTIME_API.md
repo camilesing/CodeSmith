@@ -485,7 +485,10 @@ The runtime uses a durable Thread/Turn/Item lifecycle.
   `latest_response_bookmark`, `archived`, `queue`, `language` (the primary
   tag its first user message was classified as — see Approval model)
 - **TurnRecord** — `id`, `thread_id`, `status` (`queued|in_progress|completed|
-  failed|interrupted|canceled`), timestamps, duration, usage, error summary
+  failed|interrupted|canceled`), timestamps, duration, usage, error summary,
+  `end_reason` (`max_tokens`: the provider stopped on the output token limit
+  before the response carried a tool call — the desktop renders its
+  `max-tokens` turn end; absent on ordinary completions)
 - **TurnItemRecord** — `id`, `turn_id`, `kind` (`user_message|agent_message|
   tool_call|file_change|command_execution|context_compaction|status|error`),
   lifecycle `status`, `metadata`

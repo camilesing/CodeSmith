@@ -139,6 +139,30 @@ pub enum RuntimeTurnStatus {
     Canceled,
 }
 
+/// The unexpected end a completed turn stopped on, when it stopped on one.
+/// `max_tokens`: the provider stopped on the output token limit before the
+/// response carried a tool call (`StopReason::MaxTokens`), so the turn ends
+/// on a message the model never finished. The desktop maps it to the
+/// client's `max-tokens` turn end — a notice, not a completed-looking turn.
+/// Every ordinary completion carries none.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnEndReason {
+    MaxTokens,
+}
+
+impl TurnEndReason {
+    /// The record's reason for an executor stop: `None` for every ordinary
+    /// end (`NoToolCalls`, `MaxSteps`) and for the ends `status` and
+    /// `error` already name (`Interrupted`, `Error`).
+    fn from_extension_reason(reason: codesmith_agent::extension::TurnEndReason) -> Option<Self> {
+        match reason {
+            codesmith_agent::extension::TurnEndReason::MaxTokens => Some(Self::MaxTokens),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum TurnItemKind {
@@ -352,6 +376,12 @@ pub struct TurnRecord {
     pub usage: Option<Usage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The unexpected end a completed turn stopped on ([TurnEndReason]);
+    /// `None` on every ordinary completion and on records written before
+    /// the field existed. `turn.completed` carries it so the desktop shows
+    /// the cut as a notice, not a completed turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_reason: Option<TurnEndReason>,
     #[serde(default)]
     pub item_ids: Vec<String>,
     #[serde(default)]
@@ -3146,6 +3176,7 @@ pub fn project_saved_session_detail(
             duration_ms: Some(0),
             usage: None,
             error: None,
+            end_reason: None,
             item_ids,
             steer_count: 0,
             tool_catalog: None,
@@ -3421,6 +3452,7 @@ impl RuntimeThreadManager {
             duration_ms: None,
             usage: None,
             error: None,
+            end_reason: None,
             item_ids: Vec::new(),
             steer_count: 0,
             tool_catalog: None,
@@ -4056,6 +4088,7 @@ impl RuntimeThreadManager {
             duration_ms: None,
             usage: None,
             error: None,
+            end_reason: None,
             item_ids: Vec::new(),
             steer_count: 0,
             tool_catalog: None,
@@ -4610,6 +4643,7 @@ impl RuntimeThreadManager {
             duration_ms: None,
             usage: None,
             error: None,
+            end_reason: None,
             item_ids: Vec::new(),
             steer_count: 0,
             tool_catalog: None,
@@ -4862,6 +4896,7 @@ impl RuntimeThreadManager {
         let mut turn_reported_model = None;
         let mut turn_status = RuntimeTurnStatus::Completed;
         let mut turn_error: Option<String> = None;
+        let mut turn_end_reason: Option<TurnEndReason> = None;
         // The last settled transcript the engine reported. `SessionUpdated`
         // carries the Arc-shared AppendLog snapshot, so keeping the latest is
         // free; the turn end writes it back to the session store.
@@ -5747,6 +5782,7 @@ impl RuntimeThreadManager {
                     usage,
                     status,
                     error,
+                    end_reason,
                     tool_catalog,
                     base_url,
                     // The model the turn actually ran on, registry fallback
@@ -5757,6 +5793,7 @@ impl RuntimeThreadManager {
                     failed_attempts: _,
                 } => {
                     turn_usage = Some(usage);
+                    turn_end_reason = end_reason.and_then(TurnEndReason::from_extension_reason);
                     // Event-sourcing slice 2 — stop dropping the envelope:
                     // persist what the turn's model request actually carried.
                     turn_tool_catalog = tool_catalog;
@@ -5887,6 +5924,7 @@ impl RuntimeThreadManager {
             turn.duration_ms = turn.started_at.map(|start| duration_ms(start, ended_at));
             turn.usage = turn_usage;
             turn.error = turn_error;
+            turn.end_reason = turn_end_reason;
             turn.tool_catalog = turn_tool_catalog;
             turn.base_url = turn_base_url;
             turn.model = turn_reported_model.or(turn.model);
@@ -6544,6 +6582,7 @@ pub(crate) mod tests {
             duration_ms: None,
             usage: None,
             error: None,
+            end_reason: None,
             item_ids: Vec::new(),
             steer_count: 0,
             tool_catalog: Some(vec![crate::models::Tool {
@@ -6992,6 +7031,7 @@ pub(crate) mod tests {
             duration_ms: None,
             usage: None,
             error: None,
+            end_reason: None,
             item_ids: Vec::new(),
             steer_count: 0,
             tool_catalog: None,
@@ -7411,6 +7451,7 @@ pub(crate) mod tests {
                         },
                         status: TurnOutcomeStatus::Completed,
                         error: None,
+                        end_reason: None,
                         tool_catalog: None,
                         base_url: None,
                         reported_model: None,
@@ -7537,6 +7578,7 @@ pub(crate) mod tests {
                         },
                         status: TurnOutcomeStatus::Completed,
                         error: None,
+                        end_reason: None,
                         tool_catalog: None,
                         base_url: None,
                         reported_model: None,
@@ -7695,6 +7737,7 @@ pub(crate) mod tests {
                         },
                         status: TurnOutcomeStatus::Completed,
                         error: None,
+                        end_reason: None,
                         tool_catalog: None,
                         base_url: None,
                         reported_model: None,
@@ -8410,6 +8453,7 @@ pub(crate) mod tests {
                     usage: Usage::default(),
                     status: TurnOutcomeStatus::Completed,
                     error: None,
+                    end_reason: None,
                     tool_catalog: None,
                     base_url: None,
                     reported_model: None,
@@ -8906,6 +8950,7 @@ pub(crate) mod tests {
                 usage: Usage::default(),
                 status: TurnOutcomeStatus::Completed,
                 error: None,
+                end_reason: None,
                 tool_catalog: None,
                 base_url: None,
                 reported_model: None,
@@ -8975,6 +9020,7 @@ pub(crate) mod tests {
             usage: Usage::default(),
             status: TurnOutcomeStatus::Completed,
             error: None,
+            end_reason: None,
             tool_catalog: None,
             base_url: None,
             reported_model: None,
@@ -9037,6 +9083,7 @@ pub(crate) mod tests {
                 usage: Usage::default(),
                 status: TurnOutcomeStatus::Completed,
                 error: None,
+                end_reason: None,
                 tool_catalog: None,
                 base_url: None,
                 reported_model: None,
@@ -9272,6 +9319,7 @@ pub(crate) mod tests {
                         },
                         status: TurnOutcomeStatus::Completed,
                         error: None,
+                        end_reason: None,
                         tool_catalog: None,
                         base_url: None,
                         reported_model: None,
@@ -9417,6 +9465,7 @@ pub(crate) mod tests {
                         usage: Usage::default(),
                         status: TurnOutcomeStatus::Completed,
                         error: None,
+                        end_reason: None,
                         tool_catalog: None,
                         base_url: None,
                         reported_model: None,
@@ -9516,6 +9565,7 @@ pub(crate) mod tests {
             usage: Usage::default(),
             status,
             error: None,
+            end_reason: None,
             tool_catalog: None,
             base_url: None,
             reported_model: None,
@@ -10126,6 +10176,7 @@ pub(crate) mod tests {
                 },
                 status: TurnOutcomeStatus::Completed,
                 error: None,
+                end_reason: None,
                 tool_catalog: None,
                 base_url: None,
                 reported_model: None,
@@ -10219,6 +10270,7 @@ pub(crate) mod tests {
                 },
                 status: TurnOutcomeStatus::Completed,
                 error: None,
+                end_reason: None,
                 tool_catalog: None,
                 base_url: None,
                 reported_model: None,
@@ -10328,6 +10380,7 @@ pub(crate) mod tests {
                 },
                 status: TurnOutcomeStatus::Completed,
                 error: None,
+                end_reason: None,
                 tool_catalog: None,
                 base_url: None,
                 reported_model: None,
@@ -10428,6 +10481,7 @@ pub(crate) mod tests {
                 usage: Usage::default(),
                 status: TurnOutcomeStatus::Completed,
                 error: None,
+                end_reason: None,
                 tool_catalog: None,
                 base_url: None,
                 reported_model: None,
@@ -10493,12 +10547,78 @@ pub(crate) mod tests {
                 usage: Usage::default(),
                 status: TurnOutcomeStatus::Completed,
                 error: None,
+                end_reason: None,
                 tool_catalog: None,
                 base_url: None,
                 reported_model: None,
                 failed_attempts: Vec::new(),
             })
             .await?;
+        Ok(())
+    }
+
+    /// An output-limit cut reaches the record: the executor's `MaxTokens`
+    /// stop lands on the turn as `end_reason: max_tokens` — persisted on the
+    /// record and carried on `turn.completed` — so the desktop shows the cut
+    /// as its `max-tokens` notice; an ordinary completion stores none.
+    #[tokio::test]
+    async fn an_output_limit_cut_is_recorded_as_the_turn_end_reason() -> Result<()> {
+        let manager = test_manager(test_runtime_dir())?;
+        let thread = manager
+            .create_thread(CreateThreadRequest {
+                model: None,
+                workspace: None,
+                mode: None,
+                allow_shell: None,
+                trust_mode: None,
+                auto_approve: None,
+                archived: false,
+                system_prompt: None,
+                task_id: None,
+            })
+            .await?;
+        let mut harness = install_mock_engine(&manager, &thread.id).await;
+        let cut = start_test_turn(&manager, &thread.id, "cut off").await?;
+        assert!(matches!(
+            harness.rx_op.recv().await,
+            Some(Op::SendMessage { .. })
+        ));
+        harness
+            .tx_event
+            .send(EngineEvent::TurnComplete {
+                usage: Usage::default(),
+                status: TurnOutcomeStatus::Completed,
+                error: None,
+                end_reason: Some(codesmith_agent::extension::TurnEndReason::MaxTokens),
+                tool_catalog: None,
+                base_url: None,
+                reported_model: None,
+                failed_attempts: Vec::new(),
+            })
+            .await?;
+        let terminal = wait_for_terminal_turn(&manager, &cut.id, Duration::from_secs(2)).await?;
+        assert_eq!(terminal.status, RuntimeTurnStatus::Completed);
+        assert_eq!(terminal.end_reason, Some(TurnEndReason::MaxTokens));
+        let events = manager.events_since(&thread.id, None)?;
+        let completed = events
+            .iter()
+            .find(|event| event.event == "turn.completed")
+            .expect("turn.completed");
+        assert_eq!(
+            completed.payload["turn"]["end_reason"],
+            serde_json::json!("max_tokens"),
+            "the completion event carries the cut for live clients"
+        );
+
+        // An ordinary completion right after stores none.
+        let plain = start_test_turn(&manager, &thread.id, "clean").await?;
+        assert!(matches!(
+            harness.rx_op.recv().await,
+            Some(Op::SendMessage { .. })
+        ));
+        complete_turn(&mut harness).await?;
+        let terminal = wait_for_terminal_turn(&manager, &plain.id, Duration::from_secs(2)).await?;
+        assert_eq!(terminal.end_reason, None);
         Ok(())
     }
 
@@ -10780,6 +10900,7 @@ pub(crate) mod tests {
                 usage: Usage::default(),
                 status: TurnOutcomeStatus::Completed,
                 error: None,
+                end_reason: None,
                 tool_catalog: None,
                 base_url: None,
                 reported_model: None,
@@ -11073,6 +11194,7 @@ pub(crate) mod tests {
                 usage: Usage::default(),
                 status: TurnOutcomeStatus::Completed,
                 error: None,
+                end_reason: None,
                 tool_catalog: None,
                 base_url: None,
                 reported_model: None,
@@ -11218,6 +11340,7 @@ pub(crate) mod tests {
                 usage: Usage::default(),
                 status: TurnOutcomeStatus::Completed,
                 error: None,
+                end_reason: None,
                 tool_catalog: None,
                 base_url: None,
                 reported_model: None,
@@ -11316,6 +11439,7 @@ pub(crate) mod tests {
                 },
                 status: TurnOutcomeStatus::Completed,
                 error: None,
+                end_reason: None,
                 tool_catalog: None,
                 base_url: None,
                 reported_model: None,
@@ -11382,6 +11506,7 @@ pub(crate) mod tests {
                         },
                         status: TurnOutcomeStatus::Completed,
                         error: None,
+                        end_reason: None,
                         tool_catalog: None,
                         base_url: None,
                         reported_model: None,
@@ -11592,6 +11717,7 @@ pub(crate) mod tests {
                                 },
                                 status: TurnOutcomeStatus::Completed,
                                 error: None,
+                                end_reason: None,
                                 tool_catalog: None,
                                 base_url: None,
                                 reported_model: None,
@@ -11626,6 +11752,7 @@ pub(crate) mod tests {
                                 },
                                 status: TurnOutcomeStatus::Completed,
                                 error: None,
+                                end_reason: None,
                                 tool_catalog: None,
                                 base_url: None,
                                 reported_model: None,
@@ -11828,6 +11955,7 @@ pub(crate) mod tests {
             duration_ms: None,
             usage: None,
             error: None,
+            end_reason: None,
             item_ids: vec![completed_item.id.clone(), in_progress_item.id.clone()],
             steer_count: 0,
             tool_catalog: None,
@@ -11846,6 +11974,7 @@ pub(crate) mod tests {
             duration_ms: None,
             usage: None,
             error: None,
+            end_reason: None,
             item_ids: vec![queued_item.id.clone()],
             steer_count: 0,
             tool_catalog: None,
@@ -12058,6 +12187,7 @@ pub(crate) mod tests {
                 duration_ms: Some(0),
                 usage: None,
                 error: None,
+                end_reason: None,
                 item_ids: vec![user_item_id, asst_item_id],
                 steer_count: 0,
                 tool_catalog: None,

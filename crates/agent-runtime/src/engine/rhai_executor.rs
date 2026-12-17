@@ -448,12 +448,10 @@ impl RhaiTurnExecutor {
 
         // --- Epilogue: TurnEnd + AgentEnd with the same payload shape the
         // builtin loop emits.
-        let reason = match &stop {
-            Ok(StopReason::NoToolCalls) => codesmith_agent::extension::TurnEndReason::NoToolCalls,
-            Ok(StopReason::Interrupted) => codesmith_agent::extension::TurnEndReason::Interrupted,
-            Ok(_) => codesmith_agent::extension::TurnEndReason::NoToolCalls,
-            Err(_) => codesmith_agent::extension::TurnEndReason::Error,
-        };
+        let reason = stop
+            .as_ref()
+            .map(StopReason::turn_end_reason)
+            .unwrap_or(codesmith_agent::extension::TurnEndReason::Error);
         if let Some(runner) = &extension {
             let usage = self.host.take_usage();
             let _ = runner
