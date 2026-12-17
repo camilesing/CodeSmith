@@ -9065,9 +9065,10 @@ async fn engine_capacity_controller_decides_compaction_for_loaded_session() {
 
     let config = EngineConfig {
         workspace: tmp.path().to_path_buf(),
-        // Use a model that maps to 128K context window so 100 messages
-        // easily exceed the 1% threshold. "mock-model" is unrecognized
-        // and falls back to DEFAULT_CONTEXT_WINDOW_TOKENS (128K).
+        // "mock-model" is unrecognized, so it takes the 1M default window
+        // (DEFAULT_CONTEXT_WINDOW_TOKENS). The decision below is driven by
+        // the 0.01 model prior, not by the window: 100 messages occupy
+        // well under 1% of it.
         model: "mock-model".to_string(),
         capacity: capacity_config,
         snapshots_enabled: false,
@@ -9075,9 +9076,10 @@ async fn engine_capacity_controller_decides_compaction_for_loaded_session() {
     };
     let (mut engine, _handle) = Engine::new_with_client(config, &Config::default(), client);
 
-    // Pre-fill the session with many messages to exceed the very low threshold.
-    // Each message is ~200 chars ≈ ~50 tokens; 100 msgs ≈ 5000 estimated
-    // tokens, well above 1% of the 128K context window (= 1280 tokens).
+    // Pre-fill the session so the refresh has a transcript to act on. Each
+    // message is ~200 chars ≈ ~50 tokens; 100 msgs ≈ 5000 estimated tokens,
+    // about 0.5% of the 1M window — under `fallback_default`, whose tiny
+    // prior is what forces the decision.
     for i in 0..100 {
         let msg = Message {
             role: if i % 2 == 0 {
