@@ -8,7 +8,7 @@
 //! whole); a set through an inline-table intermediate is refused — only
 //! real tables are descended into.
 
-use toml_edit::{DocumentMut, Item, Table, Value};
+use toml_edit::{DocumentMut, Item, Key, Table, Value};
 
 /// Split a dotted path, rejecting the shapes this module cannot address:
 /// empty segments and array indexing (`a[0]`).
@@ -62,7 +62,13 @@ pub fn doc_set(doc: &mut DocumentMut, path: &str, value: toml::Value) -> Result<
     let mut table = doc.as_table_mut();
     for (index, segment) in segments.iter().enumerate() {
         if index + 1 == segments.len() {
-            table.insert(segment, Item::Value(to_edit_value(value)));
+            // `Table::insert` re-formats an existing key, which drops the
+            // comment block above its line; a surgical edit keeps that decor.
+            let mut key = Key::new(*segment);
+            if let Some((existing, _)) = table.get_key_value(segment) {
+                key = key.with_leaf_decor(existing.leaf_decor().clone());
+            }
+            table.insert_formatted(&key, Item::Value(to_edit_value(value)));
             return Ok(());
         }
         let entry = table
@@ -219,6 +225,15 @@ mod tests {
         assert!(doc_set(&mut doc, "model.nested", "y".into()).is_err());
         assert!(doc_unset(&mut doc, "").is_err());
     }
+    /// A value change keeps the comment block above the edited key —
+    /// `Table::insert` re-formats the key and drops it.
+    #[test]
+    fn set_keeps_the_comment_above_an_edited_key() {
+        let mut doc = doc("# Main model\nmain_model = \"a\"\n");
+        doc_set(&mut doc, "main_model", "b".into()).expect("set succeeds");
+        assert_eq!(doc.to_string(), "# Main model\nmain_model = \"b\"\n");
+    }
+
 
     #[test]
     fn set_accepts_composite_values() {
