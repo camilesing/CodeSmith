@@ -31,10 +31,10 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
-use super::{rpc_error, rpc_ok, HostState};
+use super::{HostState, rpc_error, rpc_ok};
 
 /// The fixed category vocabulary the vendored dialog offers.
 const CATEGORIES: [&str; 7] = [
@@ -193,7 +193,7 @@ pub async fn message_list(host: &HostState, args: &Value) -> Value {
             return rpc_error(
                 "gateway/internal",
                 format!("messageFeedback/list session check: {err:#}"),
-            )
+            );
         }
     }
     let session_id = session_id.to_string();
@@ -269,7 +269,7 @@ pub async fn message_put(host: &HostState, args: &Value) -> Value {
             return rpc_error(
                 "gateway/arguments-invalid",
                 "messageFeedback/put note must be a string",
-            )
+            );
         }
     };
     let category = category.map(str::to_string);
@@ -280,20 +280,20 @@ pub async fn message_put(host: &HostState, args: &Value) -> Value {
             return rpc_error(
                 "gateway/arguments-invalid",
                 "messageFeedback/put without ifVersion (string or null)",
-            )
+            );
         }
     };
     match thread_detail(host, session_id).await {
         Ok(None) => return session_not_found(session_id),
         Ok(Some(detail)) if !is_assistant_message(&detail, message_id) => {
-            return target_not_found(session_id, message_id)
+            return target_not_found(session_id, message_id);
         }
         Ok(Some(_)) => {}
         Err(err) => {
             return rpc_error(
                 "gateway/internal",
                 format!("messageFeedback/put session check: {err:#}"),
-            )
+            );
         }
     }
 
@@ -359,7 +359,7 @@ pub async fn message_delete(host: &HostState, args: &Value) -> Value {
             return rpc_error(
                 "gateway/internal",
                 format!("messageFeedback/delete session check: {err:#}"),
-            )
+            );
         }
     }
     let path = store_path(host);
@@ -470,7 +470,7 @@ pub async fn session_record(host: &HostState, args: &Value) -> Value {
             return rpc_error(
                 "gateway/arguments-invalid",
                 "sessionFeedback/record text must be a string",
-            )
+            );
         }
     };
     match append_session_record(host, session_id, text, category.map(str::to_string)).await {

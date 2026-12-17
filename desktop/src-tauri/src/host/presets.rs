@@ -10,9 +10,9 @@
 //! caller that expects it.
 
 use anyhow::Result;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use super::{rpc_error, rpc_ok, HostState};
+use super::{HostState, rpc_error, rpc_ok};
 
 /// `agentPresets/describe` → `GET /v1/presets`.
 pub async fn describe(host: &HostState) -> Value {

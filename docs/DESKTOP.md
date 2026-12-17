@@ -474,7 +474,10 @@ Known limitations of the current implementation:
   persists across reloads), `ui-settings` (developer tools; default on, which
   restores the Trajectory tab, the changed-files card and scripted HTML
   previews), and `permission` (the new-session default below). The General
-  page's own sub-surfaces are all live: appearance and typography, the
+  page's own sub-surfaces are all live: appearance (light/dark/system plus
+  the Catppuccin Mocha and Solarized Light color themes — alias-token
+  tables in `theme-settings.ts` applied by the same presenter; the terminal's
+  ANSI 16 colors stay xterm's defaults either way) and typography, the
   expanded font/code-font/terminal settings, work-step display and folding,
   transcript view, language, the shortcuts editor, busy-send behavior, and
   performance/usage detail. `settings/openSettingsDocument` creates the
@@ -944,6 +947,20 @@ Known limitations of the current implementation:
   `GET /v1/models`'s per-model `context_window` estimate (absent when the
   runtime can't estimate one — the meter then stays hidden); CodeSmith
   reports no cache-write bucket, so that row never appears.
+- The activity pill's live agent-concurrency reading rides the `agentActivity`
+  projection: `running` = the main agent while its turn is open plus the
+  running sub-agents of `GET /v1/threads/{id}/subagents` (`status == running`,
+  the child journal's record — the REPL status line's 🤖 count),
+  `subagents` the sub-agent share alone. The bridge re-reads the catalog and
+  pushes the projection where the REPL re-reads its count: `turn.started`,
+  `agent.spawned` / `agent.completed`, a settled `agent_*` tool call
+  (`agent_cancel` moves the record without an event of its own), the turn's
+  settle (the whole control projection refreshes there), and the follow
+  baseline on every (re)connect; a background child that outlives the turn
+  keeps counting. The pill shows the reading while anything runs (Compact and
+  Detailed alike) and nothing at rest. Known limitation: the catalog is the
+  durable journal, so a child whose process died mid-turn reads `running`
+  until the restart marks it interrupted.
 - The usage pill's whole-log total and the context meter's prompt size read
   the saved session's per-turn usage ledger (`metadata.turn_usages` on
   `~/.codesmith/sessions/*.json`: one provider sample appended at every
@@ -975,9 +992,17 @@ Known limitations of the current implementation:
 - Desktop sessions follow the same shell rule as every host — the thread's
   mode decides, there is no config key: an `agent` session has the shell, and
   a command the sandbox confines to the workspace runs without an approval
-  card. Approval cards come from write tools (`write_file`/`edit_file`), the
-  RLM kernel and any command the sandbox does not confine. A thread stored by
-  an earlier build keeps its recorded `allow_shell` until its mode is patched.
+  card, and so does an ordinary workspace file write under the `workspace-write`
+  preset (`write_file`/`edit_file`), as in the REPL. Approval cards come from a
+  write to a path outside the workspace, under `.git/` or in the agent control
+  plane, the RLM kernel and any command the sandbox does not confine. The
+  runtime composes the card's request in the thread's language (the tag its
+  first user message was classified as); the buttons — 拒绝 / 允许一次 /
+  始终允许 — follow the UI language. 始终允许 is the REPL's `[a]`: the host
+  answers `allow` with `remember: true` and the runtime remembers the call's
+  family for the process; the plan gate (`exit_plan_mode`) offers no
+  remember-key, as in the REPL. A thread stored by an earlier build keeps its
+  recorded `allow_shell` until its mode is patched.
 - Streams ride one WebSocket per client at `/api/remote.mux` (the vendored
   mux client's protocol; unary calls stay HTTP POSTs, as upstream's do), so a
   client holds one bridge connection however many streams it opens — the
@@ -1023,7 +1048,10 @@ Known limitations of the current implementation:
   writes the file and the denied one leaves it byte-identical) and the live
   UI (the approval card renders from the waterfall, 允许一次 executes the
   write and 拒绝 feeds the denial back, the card and the sidebar's pending
-  badge retiring after either decision).
+  badge retiring after either decision; 始终允许 posts the same allow with
+  `remember: true`). Under the default `workspace-write`
+  preset an in-workspace `write_file` now runs unprompted (see above), so
+  reproducing that round takes a path outside the workspace.
 - The rebrand rewrite is textual (see the audit note in `vendor_client.py`'s
   doc comment): a future upstream offset that depends on a brand string's
   length would not be caught by the script — `check_brand.py` catches the

@@ -208,10 +208,10 @@ context_window = 131072                # 后端真正接受的 token 数
 字符串，而请求载荷、会话元数据和日志仍保留真实模型 id。`context_window`
 是唯一的有效窗口：它驱动 `🧭` 分母、`/context`、`/tokens`、
 `doctor --json` 的 `capability.context_window`、自动压缩阈值，以及引擎的
-容量预检与压缩限额。未设置时按 provider 能力（Anthropic 200,000、
-Ollama 8,192 等）→ 静态模型名表（例如任何 `claude-*` id 都会解析为
-200,000）→ 128K 兜底的顺序解析。两个键都属于 provider，因此在该 provider
-上 `/model` 切换到别的 id 后依然生效。
+容量预检与压缩限额。未设置时按 provider 能力（除 Ollama 的 8,192 外各行
+均为 1,000,000 默认值；`openai` / AtlasCloud / Moonshot 行先查静态模型名表，
+例如任何 `claude-*` id 在那里解析为 200,000）→ 同样的 1M 默认值的顺序解析。
+两个键都属于 provider，因此在该 provider 上 `/model` 切换到别的 id 后依然生效。
 
 显式 `main_model` 若命中当前路由的可用模型目录（桌面 Models 页维护的列表，
 存于 `~/.codesmith/state.db`）中的某一行，则优先于该路由的 `model`：
@@ -893,7 +893,7 @@ DeepSeek V4 前缀缓存使得 token 标签很重要。这些数量是分开维�
   （`[providers.<name>].auth_mode`）接受相同的值；环境变量
   `CODESMITH_AUTH_MODE` 可覆盖。
 - `base_url`（字符串，可选）：对 DeepSeek 的 OpenAI 兼容 Chat Completions API 默认为 `https://api.deepseek.com/beta`，包括旧版 `provider = "deepseek-cn"` 配置。其他默认值：`nvidia-nim` 为 `https://integrate.api.nvidia.com/v1`，`openai` 为 `https://api.openai.com/v1`，`atlascloud` 为 `https://api.atlascloud.ai/v1`，`wanjie-ark` 为 `https://maas-openapi.wanjiedata.com/api/v1`，`openrouter` 为 `https://openrouter.ai/api/v1`，`xiaomi-mimo` 为 `https://api.xiaomimimo.com/v1`，`novita` 为 `https://api.novita.ai/v1`，`fireworks` 为 `https://api.fireworks.ai/inference/v1`，`siliconflow` 为 `https://api.siliconflow.com/v1`，`moonshot` 为 `https://api.moonshot.ai/v1`，`sglang` 为 `http://localhost:30000/v1`，`vllm` 为 `http://localhost:8000/v1`，`ollama` 为 `http://localhost:11434/v1`，`volcengine` 为 `https://ark.cn-beijing.volces.com/api/coding/v3`。显式设置 `https://api.deepseek.com` 或 `https://api.deepseek.com/v1` 可退出 DeepSeek beta 功能。
-- `main_model`（字符串，可选）：DeepSeek 默认为 `deepseek-v4-pro`，`openai` 为 `gpt-5`，`[[providers.custom]]` 条目以 `deepseek-v4-pro` 作为通用回退（带自定义 `base_url` 且未显式指定模型的 `openai` provider 会启动失败），NVIDIA NIM 为 `deepseek-ai/deepseek-v4-pro`，AtlasCloud 为 `deepseek-ai/deepseek-v4-flash`，Wanjie Ark 为 `deepseek-reasoner`，OpenRouter 和 Novita 为 `deepseek/deepseek-v4-pro`，小米 MiMo 为 `mimo-v2.5-pro`，Fireworks 为 `accounts/fireworks/models/deepseek-v4-pro`，SiliconFlow 为 `deepseek-ai/DeepSeek-V4-Pro`，Moonshot 为 `kimi-k2.6`，SGLang/vLLM 为 `deepseek-ai/DeepSeek-V4-Pro`，Ollama 为 `deepseek-coder:1.3b`，Volcengine 为 `DeepSeek-V4-Pro`。当前公开的 DeepSeek ID 是 `deepseek-v4-pro` 和 `deepseek-v4-flash`，两者都具有 1M 上下文窗口、384K 最大输出，并且默认启用思考模式。`deepseek-chat` 和 `deepseek-reasoner` 是 `deepseek-v4-flash` 的兼容别名，但 SiliconFlow 除外：它将 `deepseek-reasoner` 和 `deepseek-r1` 映射到其 Pro 模型，而 `deepseek-chat` 和 `deepseek-v3` 映射到 Flash。Provider 专属映射会在支持的情况下将 `deepseek-v4-pro` / `deepseek-v4-flash` 转换为各 provider 的模型 ID。OpenRouter 还识别较新的大型 ID，如 `arcee-ai/trinity-large-thinking`、`qwen/qwen3.7-max`、`xiaomi/mimo-v2.5-pro`、`qwen/qwen3.6-35b-a3b`、`google/gemma-4-31b-it` 和 `moonshotai/kimi-k2.6`。通用 `openai`、`atlascloud`、`wanjie-ark`、`xiaomi-mimo` 以及 Ollama 的模型 ID 会原样透传。带有自定义 `base_url` 的 OpenRouter 和 SiliconFlow provider 配置也会保留显式模型值，这使得 OpenAI 兼容网关可以接受裸模型 ID。使用 `/models` 或 `codesmith models` 从你配置的端点发现可用 ID。`CODESMITH_MODEL` 可为单个进程覆盖此项。命中当前路由可用模型目录中某一行的值，优先于 `[providers.<route>] model`（见 `display_model` 下的目录说明）。
+- `main_model`（字符串，可选；旧名 `default_text_model`，仍可读取——预设中心首次编辑时会原地改名为 `main_model`）：DeepSeek 默认为 `deepseek-v4-pro`，`openai` 为 `gpt-5`，`[[providers.custom]]` 条目以 `deepseek-v4-pro` 作为通用回退（带自定义 `base_url` 且未显式指定模型的 `openai` provider 会启动失败），NVIDIA NIM 为 `deepseek-ai/deepseek-v4-pro`，AtlasCloud 为 `deepseek-ai/deepseek-v4-flash`，Wanjie Ark 为 `deepseek-reasoner`，OpenRouter 和 Novita 为 `deepseek/deepseek-v4-pro`，小米 MiMo 为 `mimo-v2.5-pro`，Fireworks 为 `accounts/fireworks/models/deepseek-v4-pro`，SiliconFlow 为 `deepseek-ai/DeepSeek-V4-Pro`，Moonshot 为 `kimi-k2.6`，SGLang/vLLM 为 `deepseek-ai/DeepSeek-V4-Pro`，Ollama 为 `deepseek-coder:1.3b`，Volcengine 为 `DeepSeek-V4-Pro`。当前公开的 DeepSeek ID 是 `deepseek-v4-pro` 和 `deepseek-v4-flash`，两者都具有 1M 上下文窗口、384K 最大输出，并且默认启用思考模式。`deepseek-chat` 和 `deepseek-reasoner` 是 `deepseek-v4-flash` 的兼容别名，但 SiliconFlow 除外：它将 `deepseek-reasoner` 和 `deepseek-r1` 映射到其 Pro 模型，而 `deepseek-chat` 和 `deepseek-v3` 映射到 Flash。Provider 专属映射会在支持的情况下将 `deepseek-v4-pro` / `deepseek-v4-flash` 转换为各 provider 的模型 ID。OpenRouter 还识别较新的大型 ID，如 `arcee-ai/trinity-large-thinking`、`qwen/qwen3.7-max`、`xiaomi/mimo-v2.5-pro`、`qwen/qwen3.6-35b-a3b`、`google/gemma-4-31b-it` 和 `moonshotai/kimi-k2.6`。通用 `openai`、`atlascloud`、`wanjie-ark`、`xiaomi-mimo` 以及 Ollama 的模型 ID 会原样透传。带有自定义 `base_url` 的 OpenRouter 和 SiliconFlow provider 配置也会保留显式模型值，这使得 OpenAI 兼容网关可以接受裸模型 ID。使用 `/models` 或 `codesmith models` 从你配置的端点发现可用 ID。`CODESMITH_MODEL` 可为单个进程覆盖此项。命中当前路由可用模型目录中某一行的值，优先于 `[providers.<route>] model`（见 `display_model` 下的目录说明）。
 - `model`（字符串，可选）：通用模型覆盖槽位，由项目
   overlay 消费；其环境变量等价物是 `CODESMITH_MODEL`。
   手写配置中优先使用明确的 `main_model` 或
@@ -1020,7 +1020,8 @@ DeepSeek V4 前缀缓存使得 token 标签很重要。这些数量是分开维�
   30 秒超时）都退化为一条安静的 `·` 行；`--json` 模式不新增实连调用。
   设为 `false`（或不设置）让 doctor 完全确定性。
 - `subagents.*`（可选）：`agent_open` 及相关持久子代理会话的调优。模型
-  选择是两级的：`worker_model`（旧名 `default_model`）是所有执行类子代理
+  选择是两级的：`worker_model`（旧名 `default_model`，预设中心首次编辑时会原地
+  改名）是所有执行类子代理
   运行的副模型；`plan` / `review` 子代理固定继承主模型——没有按角色的
   模型键。显式工具 `model` 值优先，其次是 `worker_model`，再次是父运行时
   模型。预设的 `subagent_model` 为 `worker_model` 提供基线
@@ -1647,8 +1648,10 @@ allowed_sandbox_modes = ["read-only", "workspace-write"]
 值，包括已废弃别名的映射（DeepSeek `deepseek-chat` → V4 的窗口）。
 
 在 CI 脚本中使用 `capability.context_window` 和 `capability.max_output`
-进行模型上限检查；不要把 `capability.max_output` 当作每轮请求预算。
-使用 `capability.thinking_supported` 决定是否配置推理力度。
+进行模型上限检查。一轮请求的 `max_tokens` 由 `capability.max_output` 推导——
+不超过 128K 的 `API_MAX_OUTPUT_TOKENS`，且窗口低于 500K 时不超过窗口的一半——
+除非 `CODESMITH_MAX_OUTPUT_TOKENS` 覆盖它。使用 `capability.thinking_supported`
+决定是否配置推理力度。
 
 ## setup 的 status、clean 与扩展目录
 

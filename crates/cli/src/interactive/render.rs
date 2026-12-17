@@ -478,7 +478,9 @@ const GROUPING_PART_SEPARATOR: &str = " + ";
 /// status` — only the first carries the prefix), so every part is returned in
 /// the `shell:<family>` shape the engine keys a single command by (and that
 /// `/permissions` writes): a later plain `git status` must match its part.
-fn grouping_parts(grouping_key: &str) -> Vec<String> {
+/// Shared with the runtime thread reader, whose "always allow" answers
+/// record the same parts.
+pub(crate) fn grouping_parts(grouping_key: &str) -> Vec<String> {
     let shell = grouping_key.starts_with("shell:");
     grouping_key
         .split(GROUPING_PART_SEPARATOR)
@@ -495,10 +497,21 @@ fn grouping_parts(grouping_key: &str) -> Vec<String> {
 /// A multi-part key records each part on its own, so a later command that uses
 /// *some* of those families still matches (the same rule the engine's key
 /// encodes), rather than needing a byte-identical chain.
-fn record_always_approved(approved: &mut HashSet<String>, grouping_key: &str) {
+pub(crate) fn record_always_approved(approved: &mut HashSet<String>, grouping_key: &str) {
     for part in grouping_parts(grouping_key) {
         approved.insert(part);
     }
+}
+
+/// The in-memory half of [`approval_always_granted`]: whether the session's
+/// own `[a]` answers cover `grouping_key`, with no persisted grants consulted.
+/// The runtime thread reader applies it to the per-thread set an "always
+/// allow" answer records, before it raises an approval card.
+pub(crate) fn approval_session_granted(approved: &HashSet<String>, grouping_key: &str) -> bool {
+    approved.contains(grouping_key)
+        || grouping_parts(grouping_key)
+            .into_iter()
+            .all(|part| approved.contains(&part))
 }
 
 /// Whether a call is covered by the session's `[a]` answers or a persisted
@@ -1240,6 +1253,7 @@ pub async fn pump_turn(state: &mut ReplState) -> anyhow::Result<PumpExit> {
                 usage,
                 status,
                 error,
+                end_reason: _,
                 tool_catalog,
                 base_url,
                 reported_model,
@@ -4432,6 +4446,7 @@ mod tests {
                 usage: Default::default(),
                 status: TurnOutcomeStatus::Completed,
                 error: None,
+                end_reason: None,
                 tool_catalog: None,
                 base_url: None,
                 reported_model: None,
@@ -4474,6 +4489,7 @@ mod tests {
                 usage: Default::default(),
                 status,
                 error: None,
+                end_reason: None,
                 tool_catalog: None,
                 base_url: None,
                 reported_model: None,

@@ -398,9 +398,15 @@ pub async fn run_child_turn(spec: ChildTurnSpec) -> ChildTurnOutcome {
         events.progress(&agent_id, format!("cancelled: {reason}"));
     }
     let status = match stop {
-        Ok(StopReason::NoToolCalls | StopReason::MaxSteps | StopReason::PlanApproved) => {
-            ChildTurnStatus::Completed
-        }
+        // An output-limit cut (`MaxTokens`) completes the child like any other
+        // no-tool-call end; known limitation: the parent's completion record
+        // does not name the cut.
+        Ok(
+            StopReason::NoToolCalls
+            | StopReason::MaxSteps
+            | StopReason::PlanApproved
+            | StopReason::MaxTokens,
+        ) => ChildTurnStatus::Completed,
         Ok(StopReason::Interrupted) => ChildTurnStatus::Cancelled,
         Ok(StopReason::Error(message)) => ChildTurnStatus::Failed(message),
         Err(err) => ChildTurnStatus::Failed(err.to_string()),

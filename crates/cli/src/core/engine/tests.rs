@@ -3112,14 +3112,11 @@ fn effective_max_output_tokens_caps_api_request_for_large_window_models() {
     // Serialize with other tests that mutate output-token env vars so
     // v4_cap and flash_cap below see the same env state.
     let _lock = lock_test_env();
-    // V4 models have a 1M context window but the API request cap must stay
-    // well below common provider limits (e.g., 131K total on self-hosted
-    // vLLM/SGLang). The cap should never exceed 65K.
+    // V4 models have a 1M context window; the API request cap is the 128K
+    // output default (founder decision 2026-12-17), never the model table's
+    // 384K ceiling.
     let v4_cap = effective_max_output_tokens("deepseek-v4-pro");
-    assert!(
-        v4_cap <= 65_536,
-        "V4 API request cap should be ≤64K, got {v4_cap}"
-    );
+    assert_eq!(v4_cap, 131_072, "V4 API request cap is the 128K default");
     assert!(
         v4_cap > 0,
         "V4 API request cap should be positive, got {v4_cap}"
@@ -3182,16 +3179,32 @@ fn effective_max_output_tokens_env_override_returns_positive_value() {
 }
 
 #[test]
-fn effective_max_output_tokens_for_provider_uses_anthropic_cap() {
+fn effective_max_output_tokens_for_provider_uses_the_default_cap() {
     let _lock = lock_test_env();
     let _codesmith_guard = ScopedMaxOutputTokens::unset("CODESMITH_MAX_OUTPUT_TOKENS");
 
+    // The Anthropic row carries the 128K default, unbounded on its 1M window.
     assert_eq!(
         effective_max_output_tokens_for_provider(
             ApiProvider::Anthropic,
             "claude-sonnet-4-20250514"
         ),
-        8_192
+        131_072
+    );
+    // Below the large-window threshold the same default is bounded at half
+    // the window, so a 128K window keeps an input budget.
+    assert_eq!(
+        codesmith_agent_runtime::engine::effective_max_output_tokens_for_window(
+            ApiProvider::Anthropic,
+            "claude-sonnet-4-20250514",
+            128_000,
+        ),
+        64_000
+    );
+    // Ollama's own 4K row is untouched by the default.
+    assert_eq!(
+        effective_max_output_tokens_for_provider(ApiProvider::Ollama, "llama3"),
+        4_096
     );
 }
 
@@ -3219,10 +3232,12 @@ fn effective_max_output_tokens_env_override_rejects_zero_and_invalid() {
 #[test]
 fn provider_aware_context_budget_uses_provider_capability_window_and_output() {
     let _lock = lock_test_env();
+    // A 1M window reserves the full 262K turn output whatever the request
+    // asks for.
     let anthropic_budget =
         context_input_budget_for_provider(ApiProvider::Anthropic, "claude-sonnet-4-20250514")
             .expect("Anthropic capability should provide a window");
-    assert_eq!(anthropic_budget, 200_000 - 8_192 - 1_024);
+    assert_eq!(anthropic_budget, 1_000_000 - 262_144 - 1_024);
 
     let ollama_budget = context_input_budget_for_provider(ApiProvider::Ollama, "llama3")
         .expect("Ollama capability should provide a window");
@@ -7325,16 +7340,17 @@ async fn narrow_window_model_answer_does_not_advance_a_cycle() {
 /// request a real 128K provider would reject as prompt-too-long.
 ///
 /// The compaction threshold mirrors the production assembly
-/// (`compaction_threshold_for_model`), whose tightened small-window formula
-/// yields 63,333 raw tokens — below the preflight trip point, so clean
-/// auto-compaction runs before any budget gate or provider rejection.
+/// (`compaction_threshold_for_model`): the 128K window bounds the 128K
+/// request cap at 64K, and the budget-bound trigger (32,464 raw tokens) sits
+/// below the preflight trip point, so clean auto-compaction runs before any
+/// budget gate or provider rejection.
 #[tokio::test]
 async fn engine_128k_window_long_session_compacts_without_prompt_too_long() {
     let _env = HermeticEnv::new();
     let tmp = tempdir().expect("tempdir");
 
     let threshold = crate::models::compaction_threshold_for_model("test-128k");
-    assert_eq!(threshold, 63_333);
+    assert_eq!(threshold, 32_464);
 
     let config = EngineConfig {
         workspace: tmp.path().to_path_buf(),
@@ -7360,7 +7376,7 @@ async fn engine_128k_window_long_session_compacts_without_prompt_too_long() {
     // the turn. A gate-compliant fixture exercises the happy path this
     // acceptance test owns.
     let gate_compliant_summary = [
-        "### Decisions & Confirmed Facts\n- seeded 70 filler messages",
+        "### Decisions & Confirmed Facts\n- seeded 36 filler messages",
         "### Failed Approaches\n- none",
         "### Brief Process\n- filler session for capacity acceptance",
         "### Refuted Assumptions & Invariants\n- none",
@@ -7385,12 +7401,12 @@ async fn engine_128k_window_long_session_compacts_without_prompt_too_long() {
     let client: LlmClientHandle = mock_arc.clone();
     let (mut engine, handle) = Engine::new_with_client(config, &Config::default(), client);
 
-    // Seed a long session: 70 × 4,200-char messages ≈ 73,500 summarizable
-    // raw tokens (chars/4 heuristic) — over the 63,333 trigger, under the
-    // preflight budget (121,600 conservative), and under a real provider's
+    // Seed a long session: 36 × 4,200-char messages ≈ 33,600 summarizable
+    // raw tokens (chars/4 heuristic) — over the 32,464 trigger, under the
+    // preflight budget (61,696 conservative), and under a real provider's
     // raw limit.
     let body = "x".repeat(4_200);
-    for i in 0..70 {
+    for i in 0..36 {
         engine
             .add_session_message(Message {
                 role: if i % 2 == 0 {
@@ -7449,7 +7465,7 @@ async fn engine_128k_window_long_session_compacts_without_prompt_too_long() {
         );
     }
     // Compaction ran before the request: the first streamed request carries
-    // a compacted transcript, not the 70 seeded + turn messages.
+    // a compacted transcript, not the 36 seeded + turn messages.
     let captured = mock_arc.captured_requests();
     let first = captured.first().expect("at least one streamed request");
     assert!(
@@ -9051,7 +9067,7 @@ async fn engine_capacity_controller_decides_compaction_for_loaded_session() {
         workspace: tmp.path().to_path_buf(),
         // Use a model that maps to 128K context window so 100 messages
         // easily exceed the 1% threshold. "mock-model" is unrecognized
-        // and falls back to LEGACY_MODEL_CONTEXT_WINDOW_TOKENS (128K).
+        // and falls back to DEFAULT_CONTEXT_WINDOW_TOKENS (128K).
         model: "mock-model".to_string(),
         capacity: capacity_config,
         snapshots_enabled: false,

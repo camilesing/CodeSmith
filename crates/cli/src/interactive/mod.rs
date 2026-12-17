@@ -2407,6 +2407,7 @@ mod coverage_tests {
             usage: Default::default(),
             status: TurnOutcomeStatus::Completed,
             error: None,
+            end_reason: None,
             tool_catalog: None,
             base_url: None,
             reported_model: None,

@@ -73,7 +73,7 @@ pub struct EngineConfig {
     /// Explicit context-window override from the host config (the active
     /// provider's `context_window` key). `None` resolves through
     /// [`crate::config_types::effective_context_window`]'s provider
-    /// capability → static table → 128K ladder. The engine resolves the
+    /// capability → static table → the 1M default ladder. The engine resolves the
     /// window once at construction (and again when the model changes) and
     /// every budget/limit reads that value, so the status line and the
     /// engine cannot disagree.

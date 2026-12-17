@@ -39,16 +39,16 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use axum::Json;
 use axum::extract::Path as AxumPath;
 use axum::extract::State;
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::Json;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
+use super::SharedHost;
 use super::log::dlog;
 use super::mux;
-use super::SharedHost;
 
 /// Launch-argument token carrying the workspace directory.
 const PATH_TOKEN: &str = "{path}";
@@ -571,11 +571,7 @@ fn largest_png_entry(icns: &[u8]) -> Option<&[u8]> {
         }
         offset += length;
     }
-    if best.is_empty() {
-        None
-    } else {
-        Some(best)
-    }
+    if best.is_empty() { None } else { Some(best) }
 }
 
 #[derive(Debug)]

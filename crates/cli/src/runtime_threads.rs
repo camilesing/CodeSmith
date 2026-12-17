@@ -139,6 +139,30 @@ pub enum RuntimeTurnStatus {
     Canceled,
 }
 
+/// The unexpected end a completed turn stopped on, when it stopped on one.
+/// `max_tokens`: the provider stopped on the output token limit before the
+/// response carried a tool call (`StopReason::MaxTokens`), so the turn ends
+/// on a message the model never finished. The desktop maps it to the
+/// client's `max-tokens` turn end — a notice, not a completed-looking turn.
+/// Every ordinary completion carries none.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnEndReason {
+    MaxTokens,
+}
+
+impl TurnEndReason {
+    /// The record's reason for an executor stop: `None` for every ordinary
+    /// end (`NoToolCalls`, `MaxSteps`) and for the ends `status` and
+    /// `error` already name (`Interrupted`, `Error`).
+    fn from_extension_reason(reason: codesmith_agent::extension::TurnEndReason) -> Option<Self> {
+        match reason {
+            codesmith_agent::extension::TurnEndReason::MaxTokens => Some(Self::MaxTokens),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum TurnItemKind {
@@ -194,6 +218,15 @@ pub struct ThreadRecord {
     /// additive metadata — older readers ignore it without misinterpretation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// The language the thread's first user message was written in (a
+    /// primary tag: `zh`, `en`, `ja`, …), classified once by
+    /// `approval_copy::detect_language` on the first turn. Host-composed copy
+    /// the runtime shows for this thread — the approval request — follows it,
+    /// the rule the base prompt gives the model's replies. Additive like
+    /// `title`: `None` on records written before it existed, filled by the
+    /// next turn; a sub-agent child inherits its parent's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
     #[serde(default)]
     pub coherence_state: CoherenceState,
     /// Prompts parked while another turn owns the thread — the runtime's
@@ -343,6 +376,12 @@ pub struct TurnRecord {
     pub usage: Option<Usage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The unexpected end a completed turn stopped on ([TurnEndReason]);
+    /// `None` on every ordinary completion and on records written before
+    /// the field existed. `turn.completed` carries it so the desktop shows
+    /// the cut as a notice, not a completed turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_reason: Option<TurnEndReason>,
     #[serde(default)]
     pub item_ids: Vec<String>,
     #[serde(default)]
@@ -1361,6 +1400,16 @@ struct ActiveThreadState {
     goal_state: SharedGoalState,
 }
 
+/// One in-flight runtime turn's row in `codesmith dashboard`, with the
+/// records it is rendered from. Opened by `monitor_turn` when the turn's
+/// first event is read and closed with the turn: an idle desktop thread —
+/// the REPL's `●` — has no row.
+struct TurnRow {
+    live: crate::dashboard::registry::LiveSession,
+    turn: TurnRecord,
+    thread: ThreadRecord,
+}
+
 #[derive(Default)]
 struct ActiveThreads {
     engines: HashMap<String, ActiveThreadState>,
@@ -1412,6 +1461,12 @@ pub struct RuntimeThreadManager {
     task_manager: Arc<StdMutex<Option<crate::task_manager::SharedTaskManager>>>,
     automations: Arc<StdMutex<Option<crate::automation_manager::SharedAutomationManager>>>,
     pending_approvals: Arc<StdMutex<HashMap<String, PendingApproval>>>,
+    /// Per thread, the grouping keys its "always allow" answers covered —
+    /// command families, hosts, patch paths or whole tools, as the engine
+    /// keyed the call. The REPL's `[a]` scope: this process, nothing
+    /// persisted. Checked before an approval card is raised; a thread's
+    /// grants outlive its engine's eviction from the LRU.
+    always_allowed: Arc<StdMutex<HashMap<String, HashSet<String>>>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1455,6 +1510,7 @@ impl RuntimeThreadManager {
             task_manager: Arc::new(StdMutex::new(None)),
             automations: Arc::new(StdMutex::new(None)),
             pending_approvals: Arc::new(StdMutex::new(HashMap::new())),
+            always_allowed: Arc::new(StdMutex::new(HashMap::new())),
         };
         manager.recover_interrupted_state()?;
         Ok(manager)
@@ -1661,31 +1717,40 @@ impl RuntimeThreadManager {
         self.register_pending_approval(approval_id, "")
     }
 
-    async fn remember_thread_auto_approve(&self, thread_id: &str) {
-        let flipped = self
-            .update_thread_record(thread_id, |thread| {
-                if !thread.auto_approve {
-                    thread.auto_approve = true;
-                    thread.updated_at = Utc::now();
-                }
-            })
-            .await;
-        if let Err(err) = flipped {
-            tracing::warn!(
-                "Failed to persist auto_approve flip for thread {}: {}",
-                thread_id,
-                err
-            );
-        }
+    /// The thread's language for copy the runtime composes: the tag its first
+    /// user message was classified as, English for a record that predates the
+    /// field (or no longer loads — an approval must not fail over copy).
+    fn thread_language(&self, thread_id: &str) -> String {
+        self.store
+            .load_thread(thread_id)
+            .ok()
+            .and_then(|thread| thread.language)
+            .unwrap_or_else(|| "en".to_string())
+    }
 
-        {
-            let mut active = self.active.lock().await;
-            if let Some(state) = active.engines.get_mut(thread_id)
-                && let Some(turn) = state.active_turn.as_mut()
-            {
-                turn.auto_approve = true;
-            }
+    /// Record an "always allow" answer: the call's grouping key, for the rest
+    /// of this process — the REPL's `[a]` scope (command family, host, patch
+    /// paths or the whole tool, as the engine keyed the call). The plan gate
+    /// is excluded, as in the REPL's legend: a grant that outlived the plan it
+    /// answered would silence every revision of it.
+    fn remember_always_allowed(&self, thread_id: &str, tool_name: &str, grouping_key: &str) {
+        if tool_name == "exit_plan_mode" {
+            return;
         }
+        if let Ok(mut grants) = self.always_allowed.lock() {
+            let granted = grants.entry(thread_id.to_string()).or_default();
+            crate::interactive::render::record_always_approved(granted, grouping_key);
+        }
+    }
+
+    /// Whether an earlier "always allow" in this process covers a call keyed
+    /// by `grouping_key` (every part of a compound key, as in the REPL).
+    fn always_allowed_for(&self, thread_id: &str, grouping_key: &str) -> bool {
+        self.always_allowed.lock().is_ok_and(|grants| {
+            grants.get(thread_id).is_some_and(|granted| {
+                crate::interactive::render::approval_session_granted(granted, grouping_key)
+            })
+        })
     }
 
     /// Persist an external path the user answered `remember` to a
@@ -1880,6 +1945,7 @@ impl RuntimeThreadManager {
             system_prompt: req.system_prompt,
             task_id: req.task_id,
             title: None,
+            language: None,
             coherence_state: CoherenceState::default(),
             queue: Vec::new(),
             origin: None,
@@ -2937,6 +3003,7 @@ pub fn thread_record_from_session_meta(
         system_prompt,
         task_id: None,
         title: Some(meta.title.trim().to_string()).filter(|t| !t.is_empty()),
+        language: None,
         coherence_state: CoherenceState::default(),
         queue: Vec::new(),
         origin: None,
@@ -3109,6 +3176,7 @@ pub fn project_saved_session_detail(
             duration_ms: Some(0),
             usage: None,
             error: None,
+            end_reason: None,
             item_ids,
             steer_count: 0,
             tool_catalog: None,
@@ -3341,6 +3409,12 @@ impl RuntimeThreadManager {
         // waited on the engine load or the route must govern the turn it
         // launches — turning `auto_approve` off is the case that matters.
         thread = self.get_thread(thread_id).await?;
+        // The first user message fixes the thread's language, for the copy the
+        // runtime composes for it (the approval request).
+        let language = thread
+            .language
+            .is_none()
+            .then(|| crate::approval_copy::detect_language(&content));
         let mode = parse_mode(req_mode.as_deref().unwrap_or(&thread.mode));
         // The turn's mode decides its shell. A request that states
         // `allow_shell` itself wins, and a turn that switches mode takes the
@@ -3378,6 +3452,7 @@ impl RuntimeThreadManager {
             duration_ms: None,
             usage: None,
             error: None,
+            end_reason: None,
             item_ids: Vec::new(),
             steer_count: 0,
             tool_catalog: None,
@@ -3434,6 +3509,9 @@ impl RuntimeThreadManager {
             self.update_thread_record(thread_id, |thread| {
                 thread.latest_turn_id = Some(turn_id.clone());
                 thread.updated_at = now;
+                if let Some(language) = language {
+                    thread.language.get_or_insert_with(|| language.to_string());
+                }
             })
             .await?;
 
@@ -4010,6 +4088,7 @@ impl RuntimeThreadManager {
             duration_ms: None,
             usage: None,
             error: None,
+            end_reason: None,
             item_ids: Vec::new(),
             steer_count: 0,
             tool_catalog: None,
@@ -4101,25 +4180,6 @@ impl RuntimeThreadManager {
             }
         }
 
-        // Provider-neutral automatic compaction is enabled by default so
-        // smaller-context thread engines compact before provider hard limits.
-        let compaction = CompactionConfig {
-            enabled: true,
-            model: thread.model.clone(),
-            token_threshold: self.config.compaction_threshold(&thread.model),
-            strategy: self.config.compaction_strategy(),
-            summary_model: self.config.compaction_summary_model(),
-            ..Default::default()
-        };
-        let network_policy = Some(self.config.network_policy_decider());
-        let lsp_config = self
-            .config
-            .lsp
-            .clone()
-            .map(crate::config::LspConfigToml::into_runtime);
-        let settings = crate::settings::Settings::load_off_runtime()
-            .await
-            .unwrap_or_default();
         let runtime_services = crate::tools::spec::RuntimeToolServices {
             task_manager: self
                 .task_manager
@@ -4173,6 +4233,161 @@ impl RuntimeThreadManager {
                 new_shared_goal_state_from_host(Some(objective), budget, completed)
             })
             .unwrap_or_else(new_shared_goal_state);
+        let engine_cfg = self
+            .thread_engine_config(thread, goal_state.clone())
+            .await?;
+
+        let engine = spawn_engine(
+            engine_cfg,
+            &self.config,
+            crate::core::engine::EngineHost {
+                runtime_services,
+                hooks: None,
+                // One engine per thread, one private policy store per
+                // engine: a thread's mod-policy flush must not clobber
+                // another thread's set. The process default stays whatever
+                // a single-engine host, if any, published.
+                policy_store: Some(codesmith_agent::policy::PolicyStore::new()),
+                ..Default::default()
+            },
+        );
+
+        let turns = self.store.list_turns_for_thread(&thread.id)?;
+        // A session-backed thread loads the canonical transcript — tool
+        // calls and compaction edits included — rather than the lossy
+        // text-only projection the turn records hold. Threads with no saved
+        // session (a host without the store, or a pre-write-back thread)
+        // keep the old reconstruction path.
+        let (session_messages, sys_prompt) = match self.load_saved_session(&thread.id).await {
+            Some(saved) => {
+                let system_prompt = saved
+                    .system_prompt
+                    .as_ref()
+                    .map(|text| SystemPrompt::Text(text.clone()))
+                    .or_else(|| {
+                        thread
+                            .system_prompt
+                            .as_ref()
+                            .map(|text| SystemPrompt::Text(text.clone()))
+                    });
+                (saved.messages, system_prompt)
+            }
+            None => (
+                self.reconstruct_messages_from_turns(&turns)?,
+                thread
+                    .system_prompt
+                    .as_ref()
+                    .map(|s| SystemPrompt::Text(s.clone())),
+            ),
+        };
+        // Stored turns were written by another engine (often another
+        // process): their RLM contexts, handles, background work and file
+        // reads are not loaded here, and the next turn tells the model so.
+        let resumed = !session_messages.is_empty();
+        if resumed || sys_prompt.is_some() {
+            engine
+                .send(Op::SyncSession {
+                    session_id: None,
+                    messages: session_messages,
+                    system_prompt: sys_prompt,
+                    system_prompt_override: thread.system_prompt.is_some(),
+                    model: thread.model.clone(),
+                    workspace: thread.workspace.clone(),
+                })
+                .await
+                .map_err(|e| anyhow!("Failed to sync thread session: {e}"))?;
+            if resumed {
+                engine
+                    .send(Op::SessionResumed)
+                    .await
+                    .map_err(|e| anyhow!("Failed to mark the thread resumed: {e}"))?;
+            }
+        }
+
+        let mut active = self.active.lock().await;
+        // Two callers can pass the loaded check above and each build an
+        // engine (the build spans awaits). One engine per thread: the
+        // later build stands down and both share the first. Replacing the
+        // entry instead orphaned the first engine — its reader never
+        // exited, and a turn claimed on it ran with no journal.
+        if let Some(loaded) = active
+            .engines
+            .get(thread.id.as_str())
+            .map(|state| state.engine.clone())
+        {
+            drop(active);
+            let _ = engine.send(Op::Shutdown).await;
+            return Ok(loaded);
+        }
+        let evicted = enforce_lru_capacity(&mut active, self.manager_cfg.max_active_threads);
+        active.engines.insert(
+            thread.id.clone(),
+            ActiveThreadState {
+                engine: engine.clone(),
+                active_turn: None,
+                // Seed the mirror from the record; a restored queue stays
+                // idle until the next enqueue or turn end (resume-idle).
+                queue: thread.queue.clone(),
+                goal_state: goal_state.clone(),
+            },
+        );
+        touch_lru(&mut active.lru, &thread.id);
+        drop(active);
+        for handle in evicted {
+            let _ = handle.send(Op::Shutdown).await;
+        }
+        // The thread's single event reader (round 10 TODO-69b, round 12
+        // TODO-78): owns the engine's event channel for the engine's whole
+        // life, attributes each turn to its claim or materializes it as an
+        // idle-wake record, and forwards idle-time background events into
+        // the thread's event stream.
+        {
+            let manager = Arc::new(self.clone());
+            let thread = thread.clone();
+            let engine = engine.clone();
+            codesmith_agent_runtime::utils::spawn_supervised(
+                "thread-idle-monitor",
+                std::panic::Location::caller(),
+                async move {
+                    manager.run_idle_monitor(thread, engine).await;
+                },
+            );
+        }
+        Ok(engine)
+    }
+
+    /// The `EngineConfig` one runtime thread's engine is built from.
+    ///
+    /// The Agent posture's standing rule on ordinary workspace file writes
+    /// is on for every runtime thread: the desktop's `workspace-write` preset
+    /// (thread mode `agent`, `auto_approve: false`) promised it by name, and
+    /// `tool_setup` scopes the flag to `Agent` + `Suggest` — a write to a
+    /// path outside the workspace, under `.git/` or in the agent control
+    /// plane still asks (`ToolContext::is_unprompted_workspace_write`).
+    async fn thread_engine_config(
+        &self,
+        thread: &ThreadRecord,
+        goal_state: SharedGoalState,
+    ) -> Result<EngineConfig> {
+        // Provider-neutral automatic compaction is enabled by default so
+        // smaller-context thread engines compact before provider hard limits.
+        let compaction = CompactionConfig {
+            enabled: true,
+            model: thread.model.clone(),
+            token_threshold: self.config.compaction_threshold(&thread.model),
+            strategy: self.config.compaction_strategy(),
+            summary_model: self.config.compaction_summary_model(),
+            ..Default::default()
+        };
+        let network_policy = Some(self.config.network_policy_decider());
+        let lsp_config = self
+            .config
+            .lsp
+            .clone()
+            .map(crate::config::LspConfigToml::into_runtime);
+        let settings = crate::settings::Settings::load_off_runtime()
+            .await
+            .unwrap_or_default();
         let engine_cfg = EngineConfig {
             model: thread.model.clone(),
             context_window_override: self.config.context_window_override(),
@@ -4183,9 +4398,7 @@ impl RuntimeThreadManager {
             // monitor below: the monitor owns the engine's event channel
             // while no client turn is running.
             idle_wake: true,
-            // Runtime-API clients supervise approvals over the event stream;
-            // a workspace write still asks them.
-            unprompted_workspace_writes: false,
+            unprompted_workspace_writes: true,
             turn_executor: self.config.turn_executor_id(),
             rhai_loop: self.config.rhai_loop_settings(),
             notes_path: self.config.notes_path(),
@@ -4315,124 +4528,7 @@ impl RuntimeThreadManager {
             // completeness.
             open_tickets_note: None,
         };
-
-        let engine = spawn_engine(
-            engine_cfg,
-            &self.config,
-            crate::core::engine::EngineHost {
-                runtime_services,
-                hooks: None,
-                // One engine per thread, one private policy store per
-                // engine: a thread's mod-policy flush must not clobber
-                // another thread's set. The process default stays whatever
-                // a single-engine host, if any, published.
-                policy_store: Some(codesmith_agent::policy::PolicyStore::new()),
-                ..Default::default()
-            },
-        );
-
-        let turns = self.store.list_turns_for_thread(&thread.id)?;
-        // A session-backed thread loads the canonical transcript — tool
-        // calls and compaction edits included — rather than the lossy
-        // text-only projection the turn records hold. Threads with no saved
-        // session (a host without the store, or a pre-write-back thread)
-        // keep the old reconstruction path.
-        let (session_messages, sys_prompt) = match self.load_saved_session(&thread.id).await {
-            Some(saved) => {
-                let system_prompt = saved
-                    .system_prompt
-                    .as_ref()
-                    .map(|text| SystemPrompt::Text(text.clone()))
-                    .or_else(|| {
-                        thread
-                            .system_prompt
-                            .as_ref()
-                            .map(|text| SystemPrompt::Text(text.clone()))
-                    });
-                (saved.messages, system_prompt)
-            }
-            None => (
-                self.reconstruct_messages_from_turns(&turns)?,
-                thread
-                    .system_prompt
-                    .as_ref()
-                    .map(|s| SystemPrompt::Text(s.clone())),
-            ),
-        };
-        // Stored turns were written by another engine (often another
-        // process): their RLM contexts, handles, background work and file
-        // reads are not loaded here, and the next turn tells the model so.
-        let resumed = !session_messages.is_empty();
-        if resumed || sys_prompt.is_some() {
-            engine
-                .send(Op::SyncSession {
-                    session_id: None,
-                    messages: session_messages,
-                    system_prompt: sys_prompt,
-                    system_prompt_override: thread.system_prompt.is_some(),
-                    model: thread.model.clone(),
-                    workspace: thread.workspace.clone(),
-                })
-                .await
-                .map_err(|e| anyhow!("Failed to sync thread session: {e}"))?;
-            if resumed {
-                engine
-                    .send(Op::SessionResumed)
-                    .await
-                    .map_err(|e| anyhow!("Failed to mark the thread resumed: {e}"))?;
-            }
-        }
-
-        let mut active = self.active.lock().await;
-        // Two callers can pass the loaded check above and each build an
-        // engine (the build spans awaits). One engine per thread: the
-        // later build stands down and both share the first. Replacing the
-        // entry instead orphaned the first engine — its reader never
-        // exited, and a turn claimed on it ran with no journal.
-        if let Some(loaded) = active
-            .engines
-            .get(thread.id.as_str())
-            .map(|state| state.engine.clone())
-        {
-            drop(active);
-            let _ = engine.send(Op::Shutdown).await;
-            return Ok(loaded);
-        }
-        let evicted = enforce_lru_capacity(&mut active, self.manager_cfg.max_active_threads);
-        active.engines.insert(
-            thread.id.clone(),
-            ActiveThreadState {
-                engine: engine.clone(),
-                active_turn: None,
-                // Seed the mirror from the record; a restored queue stays
-                // idle until the next enqueue or turn end (resume-idle).
-                queue: thread.queue.clone(),
-                goal_state: goal_state.clone(),
-            },
-        );
-        touch_lru(&mut active.lru, &thread.id);
-        drop(active);
-        for handle in evicted {
-            let _ = handle.send(Op::Shutdown).await;
-        }
-        // The thread's single event reader (round 10 TODO-69b, round 12
-        // TODO-78): owns the engine's event channel for the engine's whole
-        // life, attributes each turn to its claim or materializes it as an
-        // idle-wake record, and forwards idle-time background events into
-        // the thread's event stream.
-        {
-            let manager = Arc::new(self.clone());
-            let thread = thread.clone();
-            let engine = engine.clone();
-            codesmith_agent_runtime::utils::spawn_supervised(
-                "thread-idle-monitor",
-                std::panic::Location::caller(),
-                async move {
-                    manager.run_idle_monitor(thread, engine).await;
-                },
-            );
-        }
-        Ok(engine)
+        Ok(engine_cfg)
     }
 
     /// The live goal state of one thread, loading its engine when evicted.
@@ -4547,6 +4643,7 @@ impl RuntimeThreadManager {
             duration_ms: None,
             usage: None,
             error: None,
+            end_reason: None,
             item_ids: Vec::new(),
             steer_count: 0,
             tool_catalog: None,
@@ -4799,10 +4896,14 @@ impl RuntimeThreadManager {
         let mut turn_reported_model = None;
         let mut turn_status = RuntimeTurnStatus::Completed;
         let mut turn_error: Option<String> = None;
+        let mut turn_end_reason: Option<TurnEndReason> = None;
         // The last settled transcript the engine reported. `SessionUpdated`
         // carries the Arc-shared AppendLog snapshot, so keeping the latest is
         // free; the turn end writes it back to the session store.
         let mut transcript: Option<(Arc<Vec<Message>>, Option<SystemPrompt>)> = None;
+        // This turn's row in `codesmith dashboard`, for the turn's whole
+        // life; `exec` has one per run.
+        let row = self.open_turn_row(&thread_id, &turn_id, &engine).await;
 
         loop {
             let event = match first.take() {
@@ -4842,6 +4943,17 @@ impl RuntimeThreadManager {
                 )
                 .await?;
             }
+
+            // The row follows the transcript and the sub-agent record; the
+            // stream deltas and tool traffic between them leave it to the
+            // heartbeat.
+            let row_stale = matches!(
+                &event,
+                EngineEvent::SessionUpdated { .. }
+                    | EngineEvent::AgentSpawned { .. }
+                    | EngineEvent::AgentProgress { .. }
+                    | EngineEvent::AgentComplete { .. }
+            );
 
             match event {
                 EngineEvent::TurnStarted { .. } => {
@@ -5390,8 +5502,10 @@ impl RuntimeThreadManager {
                     // answer it through POST /v1/approvals/{id} like any other
                     // approval, instead of the runtime refusing on arrival.
                     let path_text = path.display().to_string();
-                    let description = format!(
-                        "Allow {tool_name} to access a path outside the workspace: {path_text}"
+                    let description = crate::approval_copy::path_request(
+                        &self.thread_language(&thread_id),
+                        &tool_name,
+                        &path_text,
                     );
                     self.emit_event(
                         &thread_id,
@@ -5426,8 +5540,12 @@ impl RuntimeThreadManager {
                 EngineEvent::ApprovalRequired {
                     id,
                     tool_name,
-                    description,
+                    // The tool's own description is English model-facing
+                    // text; the request the user reads is composed below, in
+                    // the thread's language.
+                    description: _,
                     intent_summary,
+                    approval_grouping_key,
                     ..
                 } => {
                     let Some((auto_approve, trust_mode)) =
@@ -5459,6 +5577,15 @@ impl RuntimeThreadManager {
                         continue;
                     }
 
+                    // An "always allow" answered earlier in this process
+                    // covers the call's family — the REPL's `[a]` rule,
+                    // checked before the prompt there too — so no card is
+                    // raised for it.
+                    if self.always_allowed_for(&thread_id, &approval_grouping_key) {
+                        let _ = engine.approve_tool_call(id).await;
+                        continue;
+                    }
+
                     // The user decides: raise the card first, then park.
                     self.emit_event(
                         &thread_id,
@@ -5469,7 +5596,10 @@ impl RuntimeThreadManager {
                             "id": id,
                             "approval_id": id,
                             "tool_name": tool_name,
-                            "description": description,
+                            "description": crate::approval_copy::tool_request(
+                                &self.thread_language(&thread_id),
+                                &tool_name,
+                            ),
                             "intent_summary": intent_summary,
                         }),
                     )
@@ -5481,7 +5611,11 @@ impl RuntimeThreadManager {
                     {
                         Some(ExternalApprovalDecision::Allow { remember }) => {
                             if remember {
-                                self.remember_thread_auto_approve(&thread_id).await;
+                                self.remember_always_allowed(
+                                    &thread_id,
+                                    &tool_name,
+                                    &approval_grouping_key,
+                                );
                             }
                             let _ = engine.approve_tool_call(id).await;
                         }
@@ -5648,6 +5782,7 @@ impl RuntimeThreadManager {
                     usage,
                     status,
                     error,
+                    end_reason,
                     tool_catalog,
                     base_url,
                     // The model the turn actually ran on, registry fallback
@@ -5658,6 +5793,7 @@ impl RuntimeThreadManager {
                     failed_attempts: _,
                 } => {
                     turn_usage = Some(usage);
+                    turn_end_reason = end_reason.and_then(TurnEndReason::from_extension_reason);
                     // Event-sourcing slice 2 — stop dropping the envelope:
                     // persist what the turn's model request actually carried.
                     turn_tool_catalog = tool_catalog;
@@ -5674,6 +5810,10 @@ impl RuntimeThreadManager {
                     break;
                 }
                 _ => {}
+            }
+            if row_stale && let Some(row) = row.as_ref() {
+                self.publish_turn_row(row, transcript.as_ref(), &engine)
+                    .await;
             }
         }
 
@@ -5784,6 +5924,7 @@ impl RuntimeThreadManager {
             turn.duration_ms = turn.started_at.map(|start| duration_ms(start, ended_at));
             turn.usage = turn_usage;
             turn.error = turn_error;
+            turn.end_reason = turn_end_reason;
             turn.tool_catalog = turn_tool_catalog;
             turn.base_url = turn_base_url;
             turn.model = turn_reported_model.or(turn.model);
@@ -5857,7 +5998,81 @@ impl RuntimeThreadManager {
             touch_lru(&mut active.lru, &thread_id);
         }
 
+        // The row goes with the turn rather than expiring as a stale beat.
+        if let Some(row) = row {
+            row.live.close().await;
+        }
+
         finalized
+    }
+
+    /// Open an in-flight runtime turn's row in `codesmith dashboard`, from
+    /// the records its claim saved: model and start from the turn, id and
+    /// workspace from its thread. Only for a manager that carries the
+    /// saved-session store (the host `serve --http` and the task manager
+    /// build): the row is filed under the id that store files the
+    /// conversation under, and a host without it keeps no presence in the
+    /// sessions directory the dashboard reads. `None` when the claim's
+    /// records are gone or the sessions directory cannot be resolved — the
+    /// dashboard is presentation, so the turn runs on without a row.
+    async fn open_turn_row(
+        &self,
+        thread_id: &str,
+        turn_id: &str,
+        engine: &EngineHandle,
+    ) -> Option<TurnRow> {
+        self.sessions.as_ref()?;
+        let turn = self.store.load_turn(turn_id).ok()?;
+        let thread = self.get_thread(thread_id).await.ok()?;
+        let agents = engine.subagent_api.list().await;
+        let live = crate::dashboard::registry::LiveSession::start(
+            self.turn_live_snapshot(&turn, &thread, None, &agents),
+        )?;
+        Some(TurnRow { live, turn, thread })
+    }
+
+    /// Fold the latest transcript the engine reported and the sub-agent
+    /// record as it stands into the row.
+    async fn publish_turn_row(
+        &self,
+        row: &TurnRow,
+        transcript: Option<&(Arc<Vec<Message>>, Option<SystemPrompt>)>,
+        engine: &EngineHandle,
+    ) {
+        let agents = engine.subagent_api.list().await;
+        row.live
+            .publish(self.turn_live_snapshot(&row.turn, &row.thread, transcript, &agents));
+    }
+
+    /// A runtime turn as the dashboard shows it. The row's session id is the
+    /// thread id: the saved session the turn writes back to is filed under
+    /// it, so it is the id `codesmith resume` takes. Before the engine's
+    /// first `SessionUpdated` there is no transcript, hence no title and no
+    /// occupancy yet — as `exec`'s row.
+    fn turn_live_snapshot<'a>(
+        &self,
+        turn: &'a TurnRecord,
+        thread: &'a ThreadRecord,
+        transcript: Option<&'a (Arc<Vec<Message>>, Option<SystemPrompt>)>,
+        agents: &'a [crate::tools::subagent::SubAgentResult],
+    ) -> crate::dashboard::registry::LiveSnapshot<'a> {
+        let no_transcript: &'static [Message] = &[];
+        let (messages, system_prompt) = transcript
+            .map_or((no_transcript, None), |(messages, prompt)| {
+                (messages.as_slice(), prompt.as_ref())
+            });
+        let model = turn.model.as_deref().unwrap_or(&thread.model);
+        crate::dashboard::registry::LiveSnapshot {
+            session_id: Some(&thread.id),
+            workspace: &thread.workspace,
+            messages,
+            system_prompt,
+            model: model.to_string(),
+            turn_started_at: turn.started_at,
+            context_window: self.config.effective_context_window(model),
+            last_prompt_tokens: None,
+            agents,
+        }
     }
 
     fn attach_item_to_turn(&self, turn_id: &str, item_id: &str) -> Result<()> {
@@ -6367,6 +6582,7 @@ pub(crate) mod tests {
             duration_ms: None,
             usage: None,
             error: None,
+            end_reason: None,
             item_ids: Vec::new(),
             steer_count: 0,
             tool_catalog: Some(vec![crate::models::Tool {
@@ -6788,6 +7004,7 @@ pub(crate) mod tests {
             system_prompt: None,
             task_id: None,
             title: None,
+            language: None,
             coherence_state: CoherenceState::default(),
             queue: Vec::new(),
             origin: None,
@@ -6814,6 +7031,7 @@ pub(crate) mod tests {
             duration_ms: None,
             usage: None,
             error: None,
+            end_reason: None,
             item_ids: Vec::new(),
             steer_count: 0,
             tool_catalog: None,
@@ -7233,6 +7451,7 @@ pub(crate) mod tests {
                         },
                         status: TurnOutcomeStatus::Completed,
                         error: None,
+                        end_reason: None,
                         tool_catalog: None,
                         base_url: None,
                         reported_model: None,
@@ -7359,6 +7578,7 @@ pub(crate) mod tests {
                         },
                         status: TurnOutcomeStatus::Completed,
                         error: None,
+                        end_reason: None,
                         tool_catalog: None,
                         base_url: None,
                         reported_model: None,
@@ -7517,6 +7737,7 @@ pub(crate) mod tests {
                         },
                         status: TurnOutcomeStatus::Completed,
                         error: None,
+                        end_reason: None,
                         tool_catalog: None,
                         base_url: None,
                         reported_model: None,
@@ -7808,6 +8029,28 @@ pub(crate) mod tests {
         Ok(())
     }
 
+    /// A runtime thread's engine opts into the Agent posture's standing rule
+    /// on ordinary workspace file writes. `tool_setup` scopes the flag to
+    /// `Agent` + `Suggest` — the desktop's `workspace-write` preset (thread
+    /// mode `agent`, `auto_approve: false`) — so its `edit_file` on a
+    /// workspace path no longer raises `approval.required`; a path outside
+    /// the workspace, under `.git/` or in the control plane still asks.
+    #[tokio::test]
+    async fn a_runtime_thread_engine_leaves_ordinary_workspace_writes_unprompted() -> Result<()> {
+        let manager = test_manager(test_runtime_dir())?;
+        let thread = manager.create_thread(create_request(Some(false))).await?;
+        assert_eq!(thread.mode, "agent");
+
+        let engine_cfg = manager
+            .thread_engine_config(&thread, new_shared_goal_state())
+            .await?;
+
+        assert!(
+            engine_cfg.unprompted_workspace_writes,
+            "the workspace-write posture must not ask for ordinary workspace writes"
+        );
+        Ok(())
+    }
     /// A posture `PATCH` on a loaded thread reaches the engine without a
     /// turn. The reader's approval auto-decision already read the record
     /// (`idle_wake_turn_honours_a_later_patch_of_auto_approve`), but the
@@ -8210,6 +8453,7 @@ pub(crate) mod tests {
                     usage: Usage::default(),
                     status: TurnOutcomeStatus::Completed,
                     error: None,
+                    end_reason: None,
                     tool_catalog: None,
                     base_url: None,
                     reported_model: None,
@@ -8706,6 +8950,7 @@ pub(crate) mod tests {
                 usage: Usage::default(),
                 status: TurnOutcomeStatus::Completed,
                 error: None,
+                end_reason: None,
                 tool_catalog: None,
                 base_url: None,
                 reported_model: None,
@@ -8775,6 +9020,7 @@ pub(crate) mod tests {
             usage: Usage::default(),
             status: TurnOutcomeStatus::Completed,
             error: None,
+            end_reason: None,
             tool_catalog: None,
             base_url: None,
             reported_model: None,
@@ -8837,6 +9083,7 @@ pub(crate) mod tests {
                 usage: Usage::default(),
                 status: TurnOutcomeStatus::Completed,
                 error: None,
+                end_reason: None,
                 tool_catalog: None,
                 base_url: None,
                 reported_model: None,
@@ -9072,6 +9319,7 @@ pub(crate) mod tests {
                         },
                         status: TurnOutcomeStatus::Completed,
                         error: None,
+                        end_reason: None,
                         tool_catalog: None,
                         base_url: None,
                         reported_model: None,
@@ -9147,6 +9395,144 @@ pub(crate) mod tests {
         Ok(())
     }
 
+    /// An in-flight runtime turn is one `codesmith dashboard` row for as
+    /// long as it runs — filed under the thread id (the id the saved session
+    /// is filed under), titled from the transcript the engine reports — and
+    /// it goes with the turn instead of expiring as a stale beat. The
+    /// manager must carry the saved-session store: a host without one keeps
+    /// no presence in the sessions directory the dashboard reads.
+    #[tokio::test]
+    async fn an_in_flight_turn_holds_a_dashboard_row_under_its_thread_id() -> Result<()> {
+        let _lock = codesmith_agent_runtime::test_support::lock_test_env();
+        let home = tempfile::TempDir::new()?;
+        let _smith_home = codesmith_agent_runtime::test_support::EnvVarGuard::set(
+            "CODESMITH_HOME",
+            home.path().join(".codesmith"),
+        );
+        let manager = test_manager(test_runtime_dir())?.with_session_store(Arc::new(
+            codesmith_session::store::FileSessionStore::new(home.path().join("sessions"))?,
+        ));
+        let thread = manager
+            .create_thread(CreateThreadRequest {
+                model: None,
+                workspace: None,
+                mode: None,
+                allow_shell: None,
+                trust_mode: None,
+                auto_approve: None,
+                archived: false,
+                system_prompt: None,
+                task_id: None,
+            })
+            .await?;
+
+        let harness = install_mock_engine(&manager, &thread.id).await;
+        let mut rx_op = harness.rx_op;
+        let tx_event = harness.tx_event;
+        let (release_tx, release_rx) = oneshot::channel::<()>();
+        let session_id = thread.id.clone();
+        tokio::spawn(async move {
+            while let Some(op) = rx_op.recv().await {
+                if !matches!(op, Op::SendMessage { .. }) {
+                    continue;
+                }
+                let _ = tx_event
+                    .send(EngineEvent::TurnStarted {
+                        turn_id: "engine_turn_1".to_string(),
+                        synthesized: false,
+                    })
+                    .await;
+                // `SessionChatHistory::push` reports the filed user message.
+                let _ = tx_event
+                    .send(EngineEvent::SessionUpdated {
+                        session_id,
+                        messages: Arc::new(vec![Message {
+                            role: "user".to_string(),
+                            content: vec![ContentBlock::Text {
+                                text: "fix the dashboard".to_string(),
+                                cache_control: None,
+                            }],
+                        }]),
+                        system_prompt: None,
+                        model: String::new(),
+                        workspace: std::path::PathBuf::new(),
+                    })
+                    .await;
+                // The turn stays in flight until the test has read its row.
+                let _ = release_rx.await;
+                let _ = tx_event
+                    .send(EngineEvent::TurnComplete {
+                        usage: Usage::default(),
+                        status: TurnOutcomeStatus::Completed,
+                        error: None,
+                        end_reason: None,
+                        tool_catalog: None,
+                        base_url: None,
+                        reported_model: None,
+                        failed_attempts: Vec::new(),
+                    })
+                    .await;
+                break;
+            }
+        });
+
+        let turn = manager
+            .start_turn(
+                &thread.id,
+                StartTurnRequest {
+                    prompt: "fix the dashboard".to_string(),
+                    input_summary: None,
+                    model: None,
+                    mode: None,
+                    allow_shell: None,
+                    trust_mode: None,
+                    auto_approve: None,
+                    attachments: Vec::new(),
+                },
+            )
+            .await?;
+
+        let row = home
+            .path()
+            .join(".codesmith")
+            .join("sessions")
+            .join("live")
+            .join(format!("{}.json", thread.id));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let record = loop {
+            let read = std::fs::read(&row).ok().and_then(|bytes| {
+                serde_json::from_slice::<crate::dashboard::registry::LiveRecord>(&bytes).ok()
+            });
+            // Before the engine's `SessionUpdated` the row carries no title.
+            if let Some(record) = read.filter(|record| record.title.is_some()) {
+                break record;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the turn's dashboard row never appeared"
+            );
+            sleep(Duration::from_millis(20)).await;
+        };
+        assert_eq!(record.session_id.as_deref(), Some(thread.id.as_str()));
+        assert_eq!(record.workspace, thread.workspace);
+        assert_eq!(record.title.as_deref(), Some("fix the dashboard"));
+        assert!(record.turn_started_at.is_some(), "the row is working");
+        assert!(
+            record.context.is_some(),
+            "occupancy once there is a transcript"
+        );
+
+        let _ = release_tx.send(());
+        let turn = wait_for_terminal_turn(&manager, &turn.id, Duration::from_secs(2)).await?;
+        assert_eq!(turn.status, RuntimeTurnStatus::Completed);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while row.exists() {
+            assert!(Instant::now() < deadline, "the row outlived its turn");
+            sleep(Duration::from_millis(10)).await;
+        }
+        Ok(())
+    }
+
     fn create_request(auto_approve: Option<bool>) -> CreateThreadRequest {
         CreateThreadRequest {
             model: None,
@@ -9179,6 +9565,7 @@ pub(crate) mod tests {
             usage: Usage::default(),
             status,
             error: None,
+            end_reason: None,
             tool_catalog: None,
             base_url: None,
             reported_model: None,
@@ -9789,6 +10176,7 @@ pub(crate) mod tests {
                 },
                 status: TurnOutcomeStatus::Completed,
                 error: None,
+                end_reason: None,
                 tool_catalog: None,
                 base_url: None,
                 reported_model: None,
@@ -9882,6 +10270,7 @@ pub(crate) mod tests {
                 },
                 status: TurnOutcomeStatus::Completed,
                 error: None,
+                end_reason: None,
                 tool_catalog: None,
                 base_url: None,
                 reported_model: None,
@@ -9991,6 +10380,7 @@ pub(crate) mod tests {
                 },
                 status: TurnOutcomeStatus::Completed,
                 error: None,
+                end_reason: None,
                 tool_catalog: None,
                 base_url: None,
                 reported_model: None,
@@ -10091,12 +10481,348 @@ pub(crate) mod tests {
                 usage: Usage::default(),
                 status: TurnOutcomeStatus::Completed,
                 error: None,
+                end_reason: None,
                 tool_catalog: None,
                 base_url: None,
                 reported_model: None,
                 failed_attempts: Vec::new(),
             })
             .await?;
+        Ok(())
+    }
+
+    /// Poll until the thread has `count` approvals parked on the client.
+    async fn wait_pending_approvals(manager: &RuntimeThreadManager, count: usize) -> Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline && manager.pending_approvals_count() != count {
+            sleep(Duration::from_millis(20)).await;
+        }
+        anyhow::ensure!(
+            manager.pending_approvals_count() == count,
+            "expected {count} pending approvals"
+        );
+        Ok(())
+    }
+
+    /// One gated `tool_name` call keyed `grouping_key`, as the engine raises
+    /// it: the English tool description is the only copy the event carries.
+    fn gated_call(id: &str, tool_name: &str, grouping_key: &str) -> EngineEvent {
+        EngineEvent::ApprovalRequired {
+            approval_key: format!("exact:{id}"),
+            approval_grouping_key: grouping_key.to_string(),
+            id: id.to_string(),
+            tool_name: tool_name.to_string(),
+            description: "the tool's English, model-facing description".to_string(),
+            input: serde_json::json!({}),
+            intent_summary: None,
+        }
+    }
+
+    async fn start_test_turn(
+        manager: &RuntimeThreadManager,
+        thread_id: &str,
+        prompt: &str,
+    ) -> Result<TurnRecord> {
+        manager
+            .start_turn(
+                thread_id,
+                StartTurnRequest {
+                    prompt: prompt.to_string(),
+                    input_summary: None,
+                    model: None,
+                    mode: None,
+                    allow_shell: None,
+                    trust_mode: None,
+                    auto_approve: None,
+                    attachments: Vec::new(),
+                },
+            )
+            .await
+    }
+
+    async fn complete_turn(harness: &mut crate::core::engine::MockEngineHandle) -> Result<()> {
+        harness
+            .tx_event
+            .send(EngineEvent::TurnComplete {
+                usage: Usage::default(),
+                status: TurnOutcomeStatus::Completed,
+                error: None,
+                end_reason: None,
+                tool_catalog: None,
+                base_url: None,
+                reported_model: None,
+                failed_attempts: Vec::new(),
+            })
+            .await?;
+        Ok(())
+    }
+
+    /// An output-limit cut reaches the record: the executor's `MaxTokens`
+    /// stop lands on the turn as `end_reason: max_tokens` — persisted on the
+    /// record and carried on `turn.completed` — so the desktop shows the cut
+    /// as its `max-tokens` notice; an ordinary completion stores none.
+    #[tokio::test]
+    async fn an_output_limit_cut_is_recorded_as_the_turn_end_reason() -> Result<()> {
+        let manager = test_manager(test_runtime_dir())?;
+        let thread = manager
+            .create_thread(CreateThreadRequest {
+                model: None,
+                workspace: None,
+                mode: None,
+                allow_shell: None,
+                trust_mode: None,
+                auto_approve: None,
+                archived: false,
+                system_prompt: None,
+                task_id: None,
+            })
+            .await?;
+        let mut harness = install_mock_engine(&manager, &thread.id).await;
+        let cut = start_test_turn(&manager, &thread.id, "cut off").await?;
+        assert!(matches!(
+            harness.rx_op.recv().await,
+            Some(Op::SendMessage { .. })
+        ));
+        harness
+            .tx_event
+            .send(EngineEvent::TurnComplete {
+                usage: Usage::default(),
+                status: TurnOutcomeStatus::Completed,
+                error: None,
+                end_reason: Some(codesmith_agent::extension::TurnEndReason::MaxTokens),
+                tool_catalog: None,
+                base_url: None,
+                reported_model: None,
+                failed_attempts: Vec::new(),
+            })
+            .await?;
+        let terminal = wait_for_terminal_turn(&manager, &cut.id, Duration::from_secs(2)).await?;
+        assert_eq!(terminal.status, RuntimeTurnStatus::Completed);
+        assert_eq!(terminal.end_reason, Some(TurnEndReason::MaxTokens));
+        let events = manager.events_since(&thread.id, None)?;
+        let completed = events
+            .iter()
+            .find(|event| event.event == "turn.completed")
+            .expect("turn.completed");
+        assert_eq!(
+            completed.payload["turn"]["end_reason"],
+            serde_json::json!("max_tokens"),
+            "the completion event carries the cut for live clients"
+        );
+
+        // An ordinary completion right after stores none.
+        let plain = start_test_turn(&manager, &thread.id, "clean").await?;
+        assert!(matches!(
+            harness.rx_op.recv().await,
+            Some(Op::SendMessage { .. })
+        ));
+        complete_turn(&mut harness).await?;
+        let terminal = wait_for_terminal_turn(&manager, &plain.id, Duration::from_secs(2)).await?;
+        assert_eq!(terminal.end_reason, None);
+        Ok(())
+    }
+
+    /// The approval request is the one piece of host-composed prose the user
+    /// reads; it follows the language of the thread's first message, not the
+    /// tool's English description.
+    #[tokio::test]
+    async fn first_turn_fixes_the_thread_language_and_approval_requests_follow_it() -> Result<()> {
+        let manager = test_manager(test_runtime_dir())?;
+        let thread = manager
+            .create_thread(CreateThreadRequest {
+                model: None,
+                workspace: None,
+                mode: None,
+                allow_shell: None,
+                trust_mode: None,
+                auto_approve: None,
+                archived: false,
+                system_prompt: None,
+                task_id: None,
+            })
+            .await?;
+        let mut harness = install_mock_engine(&manager, &thread.id).await;
+        let turn = start_test_turn(&manager, &thread.id, "帮我跑一下 cargo test").await?;
+        assert!(matches!(
+            harness.rx_op.recv().await,
+            Some(Op::SendMessage { .. })
+        ));
+        assert_eq!(
+            manager.get_thread(&thread.id).await?.language.as_deref(),
+            Some("zh")
+        );
+
+        harness
+            .tx_event
+            .send(gated_call("tool_zh", "rlm_eval", "tool:rlm_eval"))
+            .await?;
+        wait_pending_approvals(&manager, 1).await?;
+        let events = manager.events_since(&thread.id, None)?;
+        let request = events
+            .iter()
+            .rev()
+            .find(|event| event.event == "approval.required")
+            .context("missing approval.required")?;
+        assert_eq!(
+            request.payload["description"],
+            serde_json::json!(crate::approval_copy::tool_request("zh", "rlm_eval"))
+        );
+        assert_eq!(request.payload["tool_name"], "rlm_eval");
+        assert!(manager.deliver_external_approval(
+            "tool_zh",
+            ExternalApprovalDecision::Allow { remember: false },
+        ));
+        assert_eq!(
+            harness.recv_approval_event().await,
+            Some(MockApprovalEvent::Approved {
+                id: "tool_zh".to_string()
+            })
+        );
+
+        harness
+            .tx_event
+            .send(EngineEvent::PathAccessRequired {
+                id: "tool_path".to_string(),
+                tool_name: "read_file".to_string(),
+                path: PathBuf::from("/etc/hosts"),
+            })
+            .await?;
+        wait_pending_approvals(&manager, 1).await?;
+        let events = manager.events_since(&thread.id, None)?;
+        let request = events
+            .iter()
+            .rev()
+            .find(|event| event.event == "approval.required")
+            .context("missing path approval.required")?;
+        assert_eq!(
+            request.payload["description"],
+            serde_json::json!(crate::approval_copy::path_request(
+                "zh",
+                "read_file",
+                "/etc/hosts"
+            ))
+        );
+        assert_eq!(request.payload["path"], "/etc/hosts");
+        assert!(manager.deliver_external_approval(
+            "tool_path",
+            ExternalApprovalDecision::Allow { remember: false },
+        ));
+        assert_eq!(
+            harness.recv_approval_event().await,
+            Some(MockApprovalEvent::Approved {
+                id: "tool_path".to_string()
+            })
+        );
+
+        complete_turn(&mut harness).await?;
+        wait_for_terminal_turn(&manager, &turn.id, Duration::from_secs(2)).await?;
+        // The first message decides: a later English turn keeps the language.
+        let turn = start_test_turn(&manager, &thread.id, "now run clippy").await?;
+        assert!(matches!(
+            harness.rx_op.recv().await,
+            Some(Op::SendMessage { .. })
+        ));
+        assert_eq!(
+            manager.get_thread(&thread.id).await?.language.as_deref(),
+            Some("zh")
+        );
+        complete_turn(&mut harness).await?;
+        wait_for_terminal_turn(&manager, &turn.id, Duration::from_secs(2)).await?;
+        Ok(())
+    }
+
+    /// "Always allow" is the REPL's `[a]`: the call's family stops asking for
+    /// the rest of the process, other families still do, and the plan gate
+    /// never remembers.
+    #[tokio::test]
+    async fn always_allow_grants_the_call_family_for_the_process() -> Result<()> {
+        let manager = test_manager(test_runtime_dir())?;
+        let thread = manager
+            .create_thread(CreateThreadRequest {
+                model: None,
+                workspace: None,
+                mode: None,
+                allow_shell: None,
+                trust_mode: None,
+                auto_approve: None,
+                archived: false,
+                system_prompt: None,
+                task_id: None,
+            })
+            .await?;
+        let mut harness = install_mock_engine(&manager, &thread.id).await;
+        let turn = start_test_turn(&manager, &thread.id, "build it").await?;
+        assert!(matches!(
+            harness.rx_op.recv().await,
+            Some(Op::SendMessage { .. })
+        ));
+
+        harness
+            .tx_event
+            .send(gated_call("tool_build", "exec_shell", "shell:cargo build"))
+            .await?;
+        wait_pending_approvals(&manager, 1).await?;
+        assert!(manager.deliver_external_approval(
+            "tool_build",
+            ExternalApprovalDecision::Allow { remember: true },
+        ));
+        assert_eq!(
+            harness.recv_approval_event().await,
+            Some(MockApprovalEvent::Approved {
+                id: "tool_build".to_string()
+            })
+        );
+
+        // A later call of the same family runs with no card: nothing parks.
+        harness
+            .tx_event
+            .send(gated_call(
+                "tool_build_release",
+                "exec_shell",
+                "shell:cargo build",
+            ))
+            .await?;
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), harness.recv_approval_event()).await?,
+            Some(MockApprovalEvent::Approved {
+                id: "tool_build_release".to_string()
+            })
+        );
+        assert_eq!(manager.pending_approvals_count(), 0);
+
+        // Another family, and every revision of the plan, still ask — even
+        // when answered "always".
+        for (id, tool, key) in [
+            ("tool_push", "exec_shell", "shell:git push"),
+            ("tool_plan_1", "exit_plan_mode", "tool:exit_plan_mode"),
+            ("tool_plan_2", "exit_plan_mode", "tool:exit_plan_mode"),
+        ] {
+            harness.tx_event.send(gated_call(id, tool, key)).await?;
+            wait_pending_approvals(&manager, 1).await?;
+            assert!(
+                manager.deliver_external_approval(
+                    id,
+                    ExternalApprovalDecision::Allow { remember: true },
+                )
+            );
+            assert_eq!(
+                harness.recv_approval_event().await,
+                Some(MockApprovalEvent::Approved { id: id.to_string() })
+            );
+        }
+        let events = manager.events_since(&thread.id, None)?;
+        let raised: Vec<&str> = events
+            .iter()
+            .filter(|event| event.event == "approval.required")
+            .filter_map(|event| event.payload["id"].as_str())
+            .collect();
+        assert_eq!(
+            raised,
+            ["tool_build", "tool_push", "tool_plan_1", "tool_plan_2"]
+        );
+
+        complete_turn(&mut harness).await?;
+        wait_for_terminal_turn(&manager, &turn.id, Duration::from_secs(2)).await?;
         Ok(())
     }
 
@@ -10174,6 +10900,7 @@ pub(crate) mod tests {
                 usage: Usage::default(),
                 status: TurnOutcomeStatus::Completed,
                 error: None,
+                end_reason: None,
                 tool_catalog: None,
                 base_url: None,
                 reported_model: None,
@@ -10467,6 +11194,7 @@ pub(crate) mod tests {
                 usage: Usage::default(),
                 status: TurnOutcomeStatus::Completed,
                 error: None,
+                end_reason: None,
                 tool_catalog: None,
                 base_url: None,
                 reported_model: None,
@@ -10530,7 +11258,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn approval_required_remember_flips_thread_auto_approve() -> Result<()> {
+    async fn approval_required_remember_scopes_to_the_call_family_not_the_thread() -> Result<()> {
         let manager = test_manager(test_runtime_dir())?;
         let thread = manager
             .create_thread(CreateThreadRequest {
@@ -10591,15 +11319,20 @@ pub(crate) mod tests {
         ));
         let _ = harness.recv_approval_event().await;
 
+        // The grant covers the call's family (the REPL's `[a]`), never the
+        // whole thread: one "always allow" must not turn every later gated
+        // call in the thread yolo.
         assert!(
-            manager.store.load_thread(&thread.id)?.auto_approve,
-            "remember=true should flip thread auto_approve"
+            !manager.store.load_thread(&thread.id)?.auto_approve,
+            "remember=true must not flip thread auto_approve"
         );
         assert_eq!(
             manager.active_turn_flags(&thread.id, &turn.id).await,
-            Some((true, false)),
-            "remember=true should update the active turn used by subsequent approvals"
+            Some((false, false)),
+            "remember=true leaves the active turn's flags alone"
         );
+        assert!(manager.always_allowed_for(&thread.id, "key3"));
+        assert!(!manager.always_allowed_for(&thread.id, "tool:other"));
 
         harness
             .tx_event
@@ -10607,6 +11340,7 @@ pub(crate) mod tests {
                 usage: Usage::default(),
                 status: TurnOutcomeStatus::Completed,
                 error: None,
+                end_reason: None,
                 tool_catalog: None,
                 base_url: None,
                 reported_model: None,
@@ -10705,6 +11439,7 @@ pub(crate) mod tests {
                 },
                 status: TurnOutcomeStatus::Completed,
                 error: None,
+                end_reason: None,
                 tool_catalog: None,
                 base_url: None,
                 reported_model: None,
@@ -10771,6 +11506,7 @@ pub(crate) mod tests {
                         },
                         status: TurnOutcomeStatus::Completed,
                         error: None,
+                        end_reason: None,
                         tool_catalog: None,
                         base_url: None,
                         reported_model: None,
@@ -10981,6 +11717,7 @@ pub(crate) mod tests {
                                 },
                                 status: TurnOutcomeStatus::Completed,
                                 error: None,
+                                end_reason: None,
                                 tool_catalog: None,
                                 base_url: None,
                                 reported_model: None,
@@ -11015,6 +11752,7 @@ pub(crate) mod tests {
                                 },
                                 status: TurnOutcomeStatus::Completed,
                                 error: None,
+                                end_reason: None,
                                 tool_catalog: None,
                                 base_url: None,
                                 reported_model: None,
@@ -11149,6 +11887,7 @@ pub(crate) mod tests {
             system_prompt: None,
             task_id: None,
             title: None,
+            language: None,
             coherence_state: CoherenceState::default(),
             queue: Vec::new(),
             origin: None,
@@ -11216,6 +11955,7 @@ pub(crate) mod tests {
             duration_ms: None,
             usage: None,
             error: None,
+            end_reason: None,
             item_ids: vec![completed_item.id.clone(), in_progress_item.id.clone()],
             steer_count: 0,
             tool_catalog: None,
@@ -11234,6 +11974,7 @@ pub(crate) mod tests {
             duration_ms: None,
             usage: None,
             error: None,
+            end_reason: None,
             item_ids: vec![queued_item.id.clone()],
             steer_count: 0,
             tool_catalog: None,
@@ -11446,6 +12187,7 @@ pub(crate) mod tests {
                 duration_ms: Some(0),
                 usage: None,
                 error: None,
+                end_reason: None,
                 item_ids: vec![user_item_id, asst_item_id],
                 steer_count: 0,
                 tool_catalog: None,

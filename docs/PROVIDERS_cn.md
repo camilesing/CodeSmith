@@ -214,7 +214,7 @@ Chat Completions 请求载荷模式。
 
 ```toml
 [providers.anthropic]
-context_window = 131072                # 替换 claude-* 行的 200,000
+context_window = 131072                # 替换该路由的 1,000,000 默认值
 display_model = "GLM-4.6 (BigModel)"   # REPL 为该 provider 打印的名称
 ```
 
@@ -224,19 +224,26 @@ display_model = "GLM-4.6 (BigModel)"   # REPL 为该 provider 打印的名称
 执行的预算不会再出现分歧。`display_model` 只影响呈现——请求、会话元数据
 和日志仍保留真实模型 id。
 
+矩阵没有官方元数据的行使用产品默认值（founder 决策 2026-12-17）：
+1,000,000 token 的窗口和 128K 的输出上限。请求的 `max_tokens` 由所在行
+推导——不超过 `API_MAX_OUTPUT_TOKENS`（131,072），且窗口低于 500K 时不超过
+窗口的一半，因此有界窗口仍留有输入预算；`CODESMITH_MAX_OUTPUT_TOKENS`
+直接覆盖它。已知限制：真实的 Claude 端点按自身上限（Sonnet 4.5 为 64K）
+限制 `max_tokens` 并拒绝更大的请求，需要该覆盖。
+
 | 提供商/模型类别 | 上下文窗口 | 最大输出元数据 | 推理支持 | 缓存遥测 | FIM 端点 |
 | --- | --- | --- | --- | --- | --- |
 | DeepSeek V4（`deepseek-v4-pro`、`deepseek-v4-flash`） | 1,000,000 | 384,000 | 是 | 是 | 仅 DeepSeek beta |
 | DeepSeek 兼容别名（`deepseek-chat`、`deepseek-reasoner`） | 1,000,000 | 384,000 | 是 | 是 | 仅 DeepSeek beta |
-| Anthropic（`claude-*` 模型） | 200,000 | 8,192 | 是（仅 Claude 3.7 与 4 系列名称） | 是 | 代码中未记录 |
+| Anthropic（`claude-*` 模型，以及经 Messages 方言接入的 GLM / Qwen / Kimi 网关） | 1,000,000 | 131,072 | 是（仅 Claude 3.7 与 4 系列名称） | 是 | 代码中未记录 |
 | NVIDIA NIM V4 注册表模型 | 1,000,000 | 384,000 | 是 | 是 | 代码中未记录 |
 | Volcengine Ark V4 模型 ID | 1,000,000 | 384,000 | 是 | 是 | 代码中未记录 |
 | OpenRouter、Novita、Fireworks、SiliconFlow、SGLang 和 vLLM 的 V4 模型 ID | 1,000,000 | 384,000 | 是 | 否 | 代码中未记录 |
 | 小米 MiMo 模型 | 1,000,000 | 128,000 | 是 | 否 | 代码中未记录 |
-| 万捷 Ark `reasoner` / `r1` 模型 ID | 128,000 | 4,096 | 是 | 否 | 代码中未记录 |
-| 通用 `openai`、AtlasCloud 和 Moonshot/Kimi | 128,000 | 4,096 | doctor 能力元数据中为否 | 否 | 代码中未记录 |
+| 万捷 Ark `reasoner` / `r1` 模型 ID | 1,000,000 | 131,072 | 是 | 否 | 代码中未记录 |
+| 通用 `openai`、AtlasCloud 和 Moonshot/Kimi | 静态表中已知 id 的窗口（含 `_Nk` served-name 提示），否则 1,000,000 | 131,072 | doctor 能力元数据中为否 | 否 | 代码中未记录 |
 | Ollama | 8,192 | 4,096 | 否 | 否 | 代码中未记录 |
-| 其他已识别的 DeepSeek 模型 ID | 128,000，除非模型名带有显式 `Nk` 提示 | 4,096 | 否，除非匹配 V4/reasoner 逻辑 | 仅 DeepSeek/NIM | 仅 DeepSeek beta |
+| 其他已识别的 DeepSeek 模型 ID | 1,000,000，除非模型名带有显式 `Nk` 提示 | 131,072 | 否，除非匹配 V4/reasoner 逻辑 | 仅 DeepSeek/NIM | 仅 DeepSeek beta |
 
 工具调用支持由静态 `ModelRegistry` 以及端点接受 OpenAI 兼容 `tools`
 载荷的能力单独跟踪。自定义的

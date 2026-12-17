@@ -443,8 +443,9 @@ More detail: [PRESETS.md — Branching and Rollback](PRESETS.md#branching-and-ro
 ## Dashboard: running sessions
 
 `codesmith dashboard` is a live table of the sessions this machine is running
-right now — the interactive REPL, `exec`, and `serve --acp` — redrawn in place
-every 5 seconds until Ctrl+C:
+right now — the interactive REPL, `exec`, `serve --acp`, and each in-flight
+turn of the desktop's `serve --http` backend (`codes ui`), one row per turn —
+redrawn in place every 5 seconds until Ctrl+C:
 
 ```text
 Running sessions: 2 · refresh 5s · Ctrl+C to quit
@@ -467,7 +468,9 @@ every 5 seconds, removed on a clean exit. A record nobody has rewritten for 15
 seconds (a crash, `kill -9`) is treated as gone. With stdout redirected the
 command prints one snapshot and exits instead of redrawing.
 
-Not covered: `serve --http` threads and `app-server` threads; a grandchild
+A `serve --http` turn's row exists only while the turn runs: an idle desktop
+conversation has none, and its id is the thread id (`thr_` and four
+characters in the table). Not covered: `app-server` threads; a grandchild
 lists beside its parent (the sub-agent record keeps no depth); a sub-agent's
 context occupancy; a terminal narrower than the table wraps the rows.
 

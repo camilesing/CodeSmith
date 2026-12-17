@@ -59,7 +59,7 @@ export interface ApprovalPresentationRequest {
     readonly signal?: AbortSignal;
 }
 /** Decisions this interactive Client presentation can return. */
-export type ApprovalDecision = 'allowed-once' | 'rejected';
+export type ApprovalDecision = 'allowed-once' | 'allowed-always' | 'rejected';
 /** Domain discriminator literal carried by {@link PendingApproval.kind}. */
 export type ApprovalInteractionKind = 'approval';
 /** One answerable Client presentation of a pending Host waterfall. */

@@ -15,5 +15,6 @@ pub use codesmith_agent::models::{
 // (llm_client::mock, config tests, runtime_api tests, engine tests).
 #[cfg(test)]
 pub use codesmith_agent::models::{
-    DEEPSEEK_V4_CONTEXT_WINDOW_TOKENS, LEGACY_MODEL_CONTEXT_WINDOW_TOKENS, ToolCaller,
+    DEEPSEEK_V4_CONTEXT_WINDOW_TOKENS, DEFAULT_CONTEXT_WINDOW_TOKENS,
+    DEFAULT_MODEL_MAX_OUTPUT_TOKENS, ToolCaller,
 };

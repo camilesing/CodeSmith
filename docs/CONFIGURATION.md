@@ -230,10 +230,11 @@ logs keep the real model id. `context_window` is the one effective window: it
 drives the `🧭` denominator, `/context`, `/tokens`, `doctor --json`'s
 `capability.context_window`, the auto-compaction trigger, and the engine's
 capacity preflight and compaction limits. Without it the window resolves in
-order from the provider's capability (Anthropic 200,000, Ollama 8,192, …),
-the static model-name table (any `claude-*` id, for instance, resolves to
-200,000), then the 128K floor. Both keys belong to the provider, so a `/model`
-switch to another id on it keeps them.
+order from the provider's capability — the 1,000,000 default on every row
+but Ollama's 8,192; the `openai` / AtlasCloud / Moonshot rows ask the static
+model-name table first (any `claude-*` id there resolves to 200,000) — then
+the same 1M default. Both keys belong to the provider, so a `/model` switch
+to another id on it keeps them.
 
 An explicit `main_model` naming a row of the active route's available-models
 catalog (the desktop Models page's list, kept in `~/.codesmith/state.db`)
@@ -996,7 +997,7 @@ and the capacity controller remains disabled unless configured.
   tables (`[providers.<name>].auth_mode`) accept the same values, and
   `CODESMITH_AUTH_MODE` overrides from the environment.
 - `base_url` (string, optional): defaults to `https://api.deepseek.com/beta` for DeepSeek's OpenAI-compatible Chat Completions API, including legacy `provider = "deepseek-cn"` configs. Other defaults are `https://integrate.api.nvidia.com/v1` for `nvidia-nim`, `https://api.openai.com/v1` for `openai`, `https://api.atlascloud.ai/v1` for `atlascloud`, `https://maas-openapi.wanjiedata.com/api/v1` for `wanjie-ark`, `https://openrouter.ai/api/v1` for `openrouter`, `https://api.xiaomimimo.com/v1` for `xiaomi-mimo`, `https://api.novita.ai/v1` for `novita`, `https://api.fireworks.ai/inference/v1` for `fireworks`, `https://api.siliconflow.com/v1` for `siliconflow`, `https://api.moonshot.ai/v1` for `moonshot`, `http://localhost:30000/v1` for `sglang`, `http://localhost:8000/v1` for `vllm`, and `http://localhost:11434/v1` for `ollama`. Set `https://api.deepseek.com` or `https://api.deepseek.com/v1` explicitly to opt out of DeepSeek beta features.
-- `main_model` (string, optional; former name `default_text_model`, still accepted): defaults to `deepseek-v4-pro` for DeepSeek, `gpt-5` for `openai`, and `deepseek-v4-pro` as the generic fallback for `[[providers.custom]]` entries (an `openai` provider with a custom `base_url` and no explicit model fails startup instead), `deepseek-ai/deepseek-v4-pro` for NVIDIA NIM, `deepseek-ai/deepseek-v4-flash` for AtlasCloud, `deepseek-reasoner` for Wanjie Ark, `deepseek/deepseek-v4-pro` for OpenRouter and Novita, `mimo-v2.5-pro` for Xiaomi MiMo, `accounts/fireworks/models/deepseek-v4-pro` for Fireworks, `deepseek-ai/DeepSeek-V4-Pro` for SiliconFlow, `kimi-k2.6` for Moonshot, `deepseek-ai/DeepSeek-V4-Pro` for SGLang/vLLM, and `deepseek-coder:1.3b` for Ollama. Current public DeepSeek IDs are `deepseek-v4-pro` and `deepseek-v4-flash`, both with 1M context windows, 384K max output, and thinking mode enabled by default. `deepseek-chat` and `deepseek-reasoner` are compatibility aliases for `deepseek-v4-flash`; SiliconFlow maps `deepseek-reasoner` and `deepseek-r1` to its Pro model while `deepseek-chat` and `deepseek-v3` map to Flash. Provider-specific mappings translate `deepseek-v4-pro` / `deepseek-v4-flash` to each provider's model ID where supported. OpenRouter also recognizes recent large IDs such as `arcee-ai/trinity-large-thinking`, `qwen/qwen3.7-max`, `xiaomi/mimo-v2.5-pro`, `qwen/qwen3.6-35b-a3b`, `google/gemma-4-31b-it`, and `moonshotai/kimi-k2.6`. Generic `openai`, `atlascloud`, `wanjie-ark`, `xiaomi-mimo`, and Ollama model IDs are passed through unchanged. OpenRouter and SiliconFlow provider configs with a custom `base_url` also preserve explicit model values, which lets OpenAI-compatible gateways accept bare model IDs. Use `/models` or `codesmith models` to discover live IDs from your configured endpoint. `CODESMITH_MODEL` overrides this for a single process. A value naming a row of the active route's available-models catalog outranks `[providers.<route>] model` (see the catalog note under `display_model`).
+- `main_model` (string, optional; former name `default_text_model`, still accepted — the first preset-center edit renames it to the current name in place): defaults to `deepseek-v4-pro` for DeepSeek, `gpt-5` for `openai`, and `deepseek-v4-pro` as the generic fallback for `[[providers.custom]]` entries (an `openai` provider with a custom `base_url` and no explicit model fails startup instead), `deepseek-ai/deepseek-v4-pro` for NVIDIA NIM, `deepseek-ai/deepseek-v4-flash` for AtlasCloud, `deepseek-reasoner` for Wanjie Ark, `deepseek/deepseek-v4-pro` for OpenRouter and Novita, `mimo-v2.5-pro` for Xiaomi MiMo, `accounts/fireworks/models/deepseek-v4-pro` for Fireworks, `deepseek-ai/DeepSeek-V4-Pro` for SiliconFlow, `kimi-k2.6` for Moonshot, `deepseek-ai/DeepSeek-V4-Pro` for SGLang/vLLM, and `deepseek-coder:1.3b` for Ollama. Current public DeepSeek IDs are `deepseek-v4-pro` and `deepseek-v4-flash`, both with 1M context windows, 384K max output, and thinking mode enabled by default. `deepseek-chat` and `deepseek-reasoner` are compatibility aliases for `deepseek-v4-flash`; SiliconFlow maps `deepseek-reasoner` and `deepseek-r1` to its Pro model while `deepseek-chat` and `deepseek-v3` map to Flash. Provider-specific mappings translate `deepseek-v4-pro` / `deepseek-v4-flash` to each provider's model ID where supported. OpenRouter also recognizes recent large IDs such as `arcee-ai/trinity-large-thinking`, `qwen/qwen3.7-max`, `xiaomi/mimo-v2.5-pro`, `qwen/qwen3.6-35b-a3b`, `google/gemma-4-31b-it`, and `moonshotai/kimi-k2.6`. Generic `openai`, `atlascloud`, `wanjie-ark`, `xiaomi-mimo`, and Ollama model IDs are passed through unchanged. OpenRouter and SiliconFlow provider configs with a custom `base_url` also preserve explicit model values, which lets OpenAI-compatible gateways accept bare model IDs. Use `/models` or `codesmith models` to discover live IDs from your configured endpoint. `CODESMITH_MODEL` overrides this for a single process. A value naming a row of the active route's available-models catalog outranks `[providers.<route>] model` (see the catalog note under `display_model`).
 - `model` (string, optional): generic model override slot consumed by the
   project overlay; its environment equivalent is `CODESMITH_MODEL`. Prefer
   the explicit
@@ -1153,7 +1154,8 @@ and the capacity controller remains disabled unless configured.
   fully deterministic.
 - `subagents.*` (optional): sub-agent tuning for `agent_open` and related
   persistent sub-agent sessions. Model choice is two-tier: `worker_model`
-  (formerly `default_model`) is the secondary every executing child runs on,
+  (formerly `default_model`; the first preset-center edit renames it in
+  place) is the secondary every executing child runs on,
   while `plan` and `review` children always inherit the main model — there
   is no per-role model key. Explicit tool `model` values win, then
   `worker_model`, then the parent runtime model. A preset's `subagent_model`
@@ -1874,9 +1876,12 @@ the static value stands, including the deprecated-alias mappings (DeepSeek
 `deepseek-chat` → V4's window).
 
 Use `capability.context_window` and `capability.max_output` for model-limit
-checks in CI scripts; do not treat `capability.max_output` as the per-turn
-request budget. Use `capability.thinking_supported` to decide whether to
-configure reasoning effort.
+checks in CI scripts. A turn's request `max_tokens` derives from
+`capability.max_output` — under the 128K `API_MAX_OUTPUT_TOKENS`, and below a
+500K window never more than half the window — unless
+`CODESMITH_MAX_OUTPUT_TOKENS` overrides it. Use
+`capability.thinking_supported` to decide whether to configure reasoning
+effort.
 
 ## Setup status, clean, and extension dirs
 

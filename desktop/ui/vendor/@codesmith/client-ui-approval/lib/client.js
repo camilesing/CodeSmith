@@ -166,20 +166,25 @@ window.__ModuleLoader__.load({
 		//#endregion
 		//#region lib/types/client/ApprovalPanel.js
 		/**
-		* Render the shared card using the tool approval's one-shot decision policy.
+		* Render the shared card with the tool approval's decisions: allow once,
+		* reject, and — outside the plan gate — allow always. The REPL offers no
+		* remember-key at the plan gate either: a grant that outlived the plan it
+		* answered would silence every revision of it.
 		* @param props Selector-matched request and standard Slot props.
 		* @returns The approval composer takeover.
 		*/
 		function ApprovalPanel(props) {
 			const approval = props.matched;
 			const reason = approval.displayReason === void 0 ? approval.reason : props.resolveReason(approval.displayReason);
+			const onAlways = approval.toolName === "exit_plan_mode" ? void 0 : () => approval.answer("allowed-always");
 			return props.renderFactorySlot("conversation.approval.card", {
 				requestKey: approval.key,
 				title: reason ?? props.t("escalation", { toolName: approval.toolName }),
 				...approval.callId === void 0 ? {} : { callId: approval.callId },
 				canAnswer: () => approval.answerable,
 				onAllow: () => approval.answer("allowed-once"),
-				onReject: () => approval.answer("rejected")
+				onReject: () => approval.answer("rejected"),
+				...onAlways === void 0 ? {} : { onAlways },
 			});
 		}
 		//#endregion

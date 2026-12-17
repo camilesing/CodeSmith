@@ -12,10 +12,14 @@
 //! unknown event is an idempotent no-op — the upstream gateway treats
 //! superseded results the same way.
 //!
-//! Outcome mapping: `'allowed-once'` → POST allow; `'rejected'`/`'cancelled'`
-//! → POST deny; an unclaimed waterfall (`next`, no listener answered) is
-//! denied too — leaving it pending would hang the turn until the runtime's
-//! own approval timeout, and deny is the runtime's timeout decision anyway.
+//! Outcome mapping: `'allowed-once'` → POST allow; `'allowed-always'` (the
+//! card's Always allow / 始终允许) → POST allow with `remember: true`, which the runtime
+//! scopes to the call's family (command family, host, patch paths or the
+//! whole tool) for the rest of the process, like the REPL's `[a]`;
+//! `'rejected'`/`'cancelled'` → POST deny; an unclaimed waterfall (`next`, no
+//! listener answered) is denied too — leaving it pending would hang the turn
+//! until the runtime's own approval timeout, and deny is the runtime's
+//! timeout decision anyway.
 //!
 //! Known limitations: user questions have no HTTP cancel route, so an
 //! unclaimed or rejected question waterfall is answered `{delivered:false}`
@@ -23,7 +27,7 @@
 //! absent (the runtime event carries no tool call id) and `reason` carries
 //! the description.
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// A pending waterfall awaiting its `$events/result`. The frame is kept so a
 /// newly opened `$events` stream can be handed the still-pending requests
@@ -131,16 +135,20 @@ pub fn cancel_frame(event_id: &str) -> Value {
     json!({ "type": "cancel", "eventId": event_id })
 }
 
-/// Approval outcome → the runtime decision body (`allow`/`deny`).
-pub fn approval_decision(outcome: &Value) -> &'static str {
-    if outcome.get("kind").and_then(Value::as_str) == Some("result")
-        && outcome.get("value").and_then(Value::as_str) == Some("allowed-once")
-    {
-        "allow"
-    } else {
-        // 'rejected', 'cancelled', an unclaimed 'next', or any malformed
-        // outcome: deny is the safe terminal answer.
-        "deny"
+/// Approval outcome → the runtime decision body: (`allow`/`deny`, `remember`).
+/// Only `'allowed-always'` remembers; every other answer is one-shot.
+pub fn approval_decision(outcome: &Value) -> (&'static str, bool) {
+    // Edition 2021: no let-chains here.
+    if outcome.get("kind").and_then(Value::as_str) != Some("result") {
+        // 'cancelled', an unclaimed 'next', or any malformed outcome: deny is
+        // the safe terminal answer.
+        return ("deny", false);
+    }
+    match outcome.get("value").and_then(Value::as_str) {
+        Some("allowed-once") => ("allow", false),
+        Some("allowed-always") => ("allow", true),
+        // 'rejected', or a value this host does not know: never an allow.
+        _ => ("deny", false),
     }
 }
 
@@ -201,16 +209,26 @@ mod tests {
     fn approval_decision_maps_every_outcome_kind() {
         assert_eq!(
             approval_decision(&json!({"kind":"result","value":"allowed-once"})),
-            "allow"
+            ("allow", false)
+        );
+        // 始终允许: the one answer the runtime is asked to remember.
+        assert_eq!(
+            approval_decision(&json!({"kind":"result","value":"allowed-always"})),
+            ("allow", true)
         );
         assert_eq!(
             approval_decision(&json!({"kind":"result","value":"rejected"})),
-            "deny"
+            ("deny", false)
         );
-        assert_eq!(approval_decision(&json!({"kind":"next"})), "deny");
+        assert_eq!(approval_decision(&json!({"kind":"next"})), ("deny", false));
         assert_eq!(
             approval_decision(&json!({"kind":"rejected","error":{"name":"Error","message":"x"}})),
-            "deny"
+            ("deny", false)
+        );
+        // An unknown value is not an allow, remembered or otherwise.
+        assert_eq!(
+            approval_decision(&json!({"kind":"result","value":"allowed-forever"})),
+            ("deny", false)
         );
     }
 

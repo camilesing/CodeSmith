@@ -28,10 +28,10 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use super::files;
 use super::HostState;
+use super::files;
 
 /// The wire vocabulary's office extensions (case-insensitive gate).
 const OFFICE_EXTENSIONS: [&str; 6] = ["doc", "docx", "xls", "xlsx", "ppt", "pptx"];

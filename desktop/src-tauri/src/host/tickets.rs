@@ -27,7 +27,7 @@
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 const TICKETS_STATE_FILE: &str = "tickets.v1.json";
 const TICKETS_SCHEMA_VERSION: u32 = 1;

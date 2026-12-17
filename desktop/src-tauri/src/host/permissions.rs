@@ -23,7 +23,7 @@
 //! (`permission.defaultPreset`); legacy mode-shaped values normalize on read
 //! so a stored document cannot break the settings row.
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// The default preset: workspace-write sandbox + approval ask.
 pub const DEFAULT_PRESET: &str = "workspace-write";

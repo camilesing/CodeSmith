@@ -53,7 +53,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 
@@ -469,7 +469,7 @@ pub async fn attachment(store_root: &Path, args: &Value) -> Result<Value, OpErro
         other => {
             return Err(arguments_invalid(format!(
                 "session/attachment serves images only, not {other:?}"
-            )))
+            )));
         }
     };
     for ext in extensions {

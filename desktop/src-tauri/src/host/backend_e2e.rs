@@ -24,16 +24,16 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
+use axum::Router;
 use axum::extract::State;
-use axum::http::{header, StatusCode};
+use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
-use axum::Router;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::codesmith::CodesmithProcess;
 use super::transport_tests::{next_frame, open_mux_stream, rpc};
-use super::{bridge_router, HostState, SharedHost};
+use super::{HostState, SharedHost, bridge_router};
 
 // === The scripted model ===
 

@@ -4,9 +4,14 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-/// Context window used only for legacy model IDs that do not name a
-/// newer V4 alias and do not carry an explicit `*k` suffix.
-pub const LEGACY_MODEL_CONTEXT_WINDOW_TOKENS: u32 = 128_000;
+/// Context window assumed for a model id the static table does not know —
+/// the product default (founder decision 2026-12-17): 1M, the window modern
+/// frontier and open-weight models ship with. A deployment whose backend is
+/// smaller states it (`[providers.<id>] context_window`, or an `_Nk`
+/// served-name hint); without that, auto-compaction waits for the provider's
+/// context-length rejection and recovers reactively instead. Known
+/// limitation: the default cannot see a self-hosted `--max-model-len`.
+pub const DEFAULT_CONTEXT_WINDOW_TOKENS: u32 = 1_000_000;
 pub const DEEPSEEK_V4_CONTEXT_WINDOW_TOKENS: u32 = 1_000_000;
 /// Last-resort compaction trigger when [`context_window_for_model`] returns
 /// `None` (an unrecognised model id). Keep this provider-neutral and sized for
@@ -283,7 +288,7 @@ pub struct Usage {
 ///    model name (e.g. a vLLM `--served-model-name qwen3-32b-256k`), which is
 ///    the only signal we have for non-DeepSeek/Claude models. The 1000-token
 ///    approximation is fine for compaction-threshold math.
-/// 2. DeepSeek vendor heuristics (V4 family -> 1M, legacy -> 128K).
+/// 2. DeepSeek vendor heuristics (V4 family -> 1M, legacy -> the default).
 /// 3. Claude -> 200K.
 #[must_use]
 pub fn context_window_for_model(model: &str) -> Option<u32> {
@@ -295,7 +300,7 @@ pub fn context_window_for_model(model: &str) -> Option<u32> {
         if lower.contains("v4") {
             return Some(DEEPSEEK_V4_CONTEXT_WINDOW_TOKENS);
         }
-        return Some(LEGACY_MODEL_CONTEXT_WINDOW_TOKENS);
+        return Some(DEFAULT_CONTEXT_WINDOW_TOKENS);
     }
     if let Some(window) = known_context_window_for_model(&lower) {
         return Some(window);
@@ -441,17 +446,32 @@ fn auto_compact_effective_window(window: u32, model: &str) -> u32 {
 /// plus safety headroom before sending the next request.
 pub const TURN_MAX_OUTPUT_TOKENS: u32 = 262_144;
 
-/// Safe max output tokens sent in the API request. This must be low enough to
-/// work with providers that have smaller context limits than the model's native
-/// window (e.g., self-hosted vLLM/SGLang with `--max-model-len 131072`).
-/// Large-output providers can opt into higher caps through provider capability
-/// metadata or explicit user overrides.
-pub const API_MAX_OUTPUT_TOKENS: u32 = 65_536;
+/// Safe max output tokens sent in the API request — the output ceiling a
+/// request may ask for (founder decision 2026-12-17: 128K, reasoning tokens
+/// included). A provider row or model-table entry may declare more; the
+/// request never asks for more than this, and below
+/// `INTERNAL_BUDGET_LARGE_WINDOW_THRESHOLD` never more than half the window
+/// ([`request_output_cap_for_window`]), so a bounded window keeps an input
+/// budget. `CODESMITH_MAX_OUTPUT_TOKENS` overrides it outright.
+pub const API_MAX_OUTPUT_TOKENS: u32 = 131_072;
 
-/// Output reserved for a model whose ceiling neither the model table nor a
-/// provider declares. Agent-runtime's provider matrix starts from the same
-/// 4K (`config_types::provider_capability`).
-pub const DEFAULT_MODEL_MAX_OUTPUT_TOKENS: u32 = 4_096;
+/// Output ceiling for a model whose limits neither the model table nor a
+/// provider declares — the same 128K default as [`API_MAX_OUTPUT_TOKENS`]
+/// (agent-runtime's provider matrix starts from it).
+pub const DEFAULT_MODEL_MAX_OUTPUT_TOKENS: u32 = 131_072;
+
+/// Upper bound on a request's `max_tokens` that keeps the input budget
+/// usable: below `INTERNAL_BUDGET_LARGE_WINDOW_THRESHOLD` the budget
+/// reserves the whole request cap, so a declared ceiling may claim at most
+/// half the window; a large window takes the full [`API_MAX_OUTPUT_TOKENS`].
+#[must_use]
+pub fn request_output_cap_for_window(window_tokens: u32) -> u32 {
+    if window_tokens >= INTERNAL_BUDGET_LARGE_WINDOW_THRESHOLD {
+        API_MAX_OUTPUT_TOKENS
+    } else {
+        (window_tokens / 2).min(API_MAX_OUTPUT_TOKENS)
+    }
+}
 
 /// Context windows at or above this size reserve the full
 /// [`TURN_MAX_OUTPUT_TOKENS`] (262K) when computing the internal input budget,
@@ -536,7 +556,8 @@ pub fn context_input_budget_from_request_output(
 /// Derive the automatic compaction trigger for `model` from its table window.
 ///
 /// Table-only: with no provider in sight the output reservation is the
-/// table's own cap ([`table_request_output_cap`]). A host that knows the
+/// table's own cap under the window's bound ([`table_request_output_cap`]).
+/// A host that knows the
 /// provider and the endpoint's real window goes through
 /// [`compaction_threshold_for_window`] with the request's real output cap
 /// instead; that is the production path. Unknown models use a conservative
@@ -546,15 +567,19 @@ pub fn compaction_threshold_for_model(model: &str) -> usize {
     let Some(window) = context_window_for_model(model) else {
         return DEFAULT_COMPACTION_TOKEN_THRESHOLD;
     };
-    compaction_threshold_for_window(window, model, table_request_output_cap(model))
+    compaction_threshold_for_window(window, model, table_request_output_cap(model, window))
 }
 
-/// The output the model table says a request may ask for: the id's own cap,
-/// else the shared 4K default, under [`API_MAX_OUTPUT_TOKENS`].
-fn table_request_output_cap(model: &str) -> u32 {
+/// The output a request may ask for on the model table's own knowledge: the
+/// id's declared cap, else the shared 128K default, under the window's bound
+/// ([`request_output_cap_for_window`], itself under
+/// [`API_MAX_OUTPUT_TOKENS`]) — the same bound the engine's provider-aware
+/// resolution applies, so a 128K window reserves half of it for output, never
+/// all of it.
+fn table_request_output_cap(model: &str, window: u32) -> u32 {
     max_output_tokens_for_model(model)
         .unwrap_or(DEFAULT_MODEL_MAX_OUTPUT_TOKENS)
-        .min(API_MAX_OUTPUT_TOKENS)
+        .min(request_output_cap_for_window(window))
 }
 
 /// The automatic compaction trigger for a resolved `window`, in raw
@@ -735,14 +760,14 @@ mod tests {
     }
 
     #[test]
-    fn unknown_legacy_deepseek_models_map_to_128k_context_window() {
+    fn legacy_deepseek_models_map_to_the_default_context_window() {
         assert_eq!(
             context_window_for_model("deepseek-coder"),
-            Some(LEGACY_MODEL_CONTEXT_WINDOW_TOKENS)
+            Some(DEFAULT_CONTEXT_WINDOW_TOKENS)
         );
         assert_eq!(
             context_window_for_model("deepseek-v3.2-0324"),
-            Some(LEGACY_MODEL_CONTEXT_WINDOW_TOKENS)
+            Some(DEFAULT_CONTEXT_WINDOW_TOKENS)
         );
     }
 
@@ -816,7 +841,7 @@ mod tests {
         );
         assert_eq!(
             context_window_for_model("deepseek-v3.2-2k-preview"),
-            Some(LEGACY_MODEL_CONTEXT_WINDOW_TOKENS)
+            Some(DEFAULT_CONTEXT_WINDOW_TOKENS)
         );
     }
 
@@ -826,18 +851,23 @@ mod tests {
             auto_compact_effective_window_for_model("deepseek-v3.2-128k"),
             Some(108_000)
         );
-        assert_eq!(compaction_threshold_for_model("deepseek-v3.2-128k"), 63_333);
+        // A 128K window bounds the 128K default request cap at half the
+        // window, so the preflight bound decides: (64,000 − 13,000) × 2/3.
+        assert_eq!(compaction_threshold_for_model("deepseek-v3.2-128k"), 32_464);
         assert_eq!(compaction_threshold_for_model("unknown-model"), 95_000);
     }
 
     #[test]
     fn small_window_models_tighten_compaction_threshold() {
-        // (108K effective − 13K buffer) × 2/3 = 63,333, already under the
-        // preflight bound ((121,600 − 13,000) ÷ 1.5 = 72,400 raw), so the
-        // budget bound leaves it alone.
-        assert_eq!(compaction_threshold_for_model("deepseek-v3.2-128k"), 63_333);
-        assert_eq!(compaction_threshold_for_model("deepseek-chat"), 63_333);
-        assert_eq!(compaction_threshold_for_model("test-128k"), 63_333);
+        // (108K effective − 13K buffer) × 2/3 = 63,333 is the table term, but
+        // the window bounds the request cap at 64K and the budget bound
+        // (61,696 − 13,000) × 2/3 = 32,464 sits under it.
+        assert_eq!(compaction_threshold_for_model("deepseek-v3.2-128k"), 32_464);
+        assert_eq!(compaction_threshold_for_model("test-128k"), 32_464);
+        // A legacy DeepSeek id without a hint now takes the 1M default
+        // window, so it reads like V4: the 262K turn-output reservation
+        // bounds the trigger at (736,832 − 13,000) × 2/3.
+        assert_eq!(compaction_threshold_for_model("deepseek-chat"), 482_554);
     }
 
     /// The regression: on windows of 200K and up the table formula (window −
@@ -947,13 +977,15 @@ mod tests {
             compaction_threshold_for_window(400_000, "claude-sonnet-4-5", 8_192),
             251_856
         );
-        // The table-only entry reserves the table's own cap (4K when it has
-        // none) and reads the same.
+        // The table-only entry reserves the table's own cap under the
+        // window's bound — half the window when the table declares none — so
+        // the budget bound decides: (98,976 − 13,000) × 2/3 and
+        // (100,352 − 13,000) × 2/3.
         assert_eq!(
             compaction_threshold_for_model("claude-sonnet-4-20250514"),
-            121_253
+            57_317
         );
-        assert_eq!(compaction_threshold_for_model("z-ai/glm-5.1"), 123_088);
+        assert_eq!(compaction_threshold_for_model("z-ai/glm-5.1"), 58_234);
         // 128K is not regressed: its table trigger (63,333) already sat under
         // the cap ((121,600 − 13,000) × 2/3 = 72,400) and stays the binding
         // term — until the request cap is large enough that the cap binds
@@ -1019,11 +1051,11 @@ mod tests {
     fn provider_neutral_thresholds_apply_to_non_v4_models() {
         assert_eq!(
             compaction_threshold_for_model_and_effort("deepseek-v3.2-128k", Some("max")),
-            63_333
+            32_464
         );
         assert_eq!(
             compaction_threshold_for_model_and_effort("claude-sonnet-4-20250514", Some("max")),
-            121_253
+            57_317
         );
         assert_eq!(
             compaction_threshold_for_model_and_effort("unknown-model", Some("max")),

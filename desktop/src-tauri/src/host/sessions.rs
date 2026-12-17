@@ -3,12 +3,12 @@
 //! skills catalog and the control projections — translated onto
 //! `codesmith serve --http`.
 
-use anyhow::{anyhow, bail, Context, Result};
-use serde_json::{json, Value};
+use anyhow::{Context, Result, anyhow, bail};
+use serde_json::{Value, json};
 use std::sync::Arc;
 
 use super::log::dlog;
-use super::mapper::{replay_events, SessionMapper};
+use super::mapper::{SessionMapper, replay_events};
 use super::permissions;
 use super::workspace::OpError;
 use super::{HostState, SharedHost};
@@ -216,11 +216,9 @@ pub async fn follow(
     // Known limitation: the frame rides `$events`, which has no replay — a
     // client whose sink opens after this push holds its own default until the
     // next lifecycle event.
-    host.push_event_frame(session_status_frame(
-        &session_id,
-        open_turn(&detail).is_some(),
-    ))
-    .await;
+    let mut turn_open = open_turn(&detail).is_some();
+    host.push_event_frame(session_status_frame(&session_id, turn_open))
+        .await;
 
     // The ticket board's live tail: the coordinator store persists before a
     // mutation returns, so a slow poll of its file keeps the board current
@@ -303,6 +301,7 @@ pub async fn follow(
                     .and_then(Value::as_str)
                     .and_then(session_running_flip)
                 {
+                    turn_open = running;
                     host.push_event_frame(session_status_frame(&session_id, running))
                         .await;
                 }
@@ -318,7 +317,17 @@ pub async fn follow(
                     }
                     // A queue drain starts turns no prompt of this bridge
                     // armed the watcher for; re-arm (a no-op while armed).
-                    Some("turn.started") => ensure_waterfall_watcher(host, &session_id).await,
+                    // The main agent counts from here until the turn settles
+                    // (whose control-projection refresh carries the closed
+                    // count).
+                    Some("turn.started") => {
+                        ensure_waterfall_watcher(host, &session_id).await;
+                        push_agent_activity(host, &session_id, turn_open).await;
+                    }
+                    // A child appeared or finished on its own.
+                    Some("agent.spawned") | Some("agent.completed") => {
+                        push_agent_activity(host, &session_id, turn_open).await;
+                    }
                     // The todo dock updates as the model writes its list.
                     Some("item.started") => push_live_todos(host, &session_id, &envelope).await,
                     // The GoalBar follows the model's own goal-tool calls:
@@ -341,6 +350,11 @@ pub async fn follow(
                             .await;
                     }
                     _ => {}
+                }
+                // An agent-lifecycle tool moved the sub-agent record without an
+                // event of its own: re-read the count once the call settles.
+                if is_agent_lifecycle_item(&envelope) {
+                    push_agent_activity(host, &session_id, turn_open).await;
                 }
                 // A settled user message carries its own `source.rpcId` (the
                 // mapper reads the item's metadata), so the client retires
@@ -1959,17 +1973,73 @@ fn rfc3339_millis(value: &str) -> Option<i64> {
         .map(|time| time.timestamp_millis())
 }
 
-/// The vendor's `subagentCatalog` entries for `session_id`'s direct
-/// children. Read from the runtime's durable child records, so the catalog
-/// survives engine eviction and bridge restart.
-async fn subagent_catalog_projection(host: &HostState, session_id: &str) -> Option<Value> {
-    let children = host
-        .backend
+/// `session_id`'s direct children as the runtime serves them
+/// (`GET /v1/threads/{id}/subagents`), read from the durable child records
+/// so the catalog survives engine eviction and bridge restart; `None` when
+/// the read fails.
+async fn subagent_catalog(host: &HostState, session_id: &str) -> Option<Vec<Value>> {
+    host.backend
         .get::<Vec<Value>>(&format!("/v1/threads/{session_id}/subagents"))
         .await
         .map_err(|err| dlog!("codesmith desktop: subagent catalog {session_id}: {err:#}"))
-        .ok()?;
-    Some(catalog_entries(children))
+        .ok()
+}
+
+/// Running children of a sub-agent catalog (the `running` status is the
+/// child journal's: set at the child's start, terminal on every exit path).
+fn running_children(children: &[Value]) -> usize {
+    children
+        .iter()
+        .filter(|child| child.get("status").and_then(Value::as_str) == Some("running"))
+        .count()
+}
+
+/// The `agentActivity` projection the composer's activity pill reads:
+/// `running` is the agent concurrency — the main agent while its turn is
+/// open plus the running sub-agents — and `subagents` the sub-agent share
+/// alone.
+fn agent_activity(children: &[Value], turn_open: bool) -> Value {
+    let subagents = running_children(children);
+    json!({
+        "running": subagents + usize::from(turn_open),
+        "subagents": subagents,
+    })
+}
+
+/// Push one session's refreshed `agentActivity` to every open
+/// `session/control` stream — the REPL status line's 🤖 count, re-read from
+/// the record at the same points the REPL re-reads it: a spawn, a completion,
+/// an agent-lifecycle tool settling, the turn boundary (a child cancelled with
+/// the turn never fires its completion, so counting events would drift).
+/// Known limitation: the catalog is the durable journal, so a child whose
+/// process died mid-turn reads `running` until the restart marks it
+/// interrupted.
+async fn push_agent_activity(host: &HostState, session_id: &str, turn_open: bool) {
+    let Some(children) = subagent_catalog(host, session_id).await else {
+        return;
+    };
+    let seq = host.next_projection_seq();
+    let values = json!({ "agentActivity": agent_activity(&children, turn_open) });
+    host.push_live("session/control", projection_update(session_id, seq, &values))
+        .await;
+}
+
+/// Whether an `item.completed` / `item.failed` envelope settles an
+/// agent-lifecycle tool call (`agent_cancel`, `agent_close`, …): those move
+/// the sub-agent record without a spawn/completion event of their own.
+fn is_agent_lifecycle_item(envelope: &Value) -> bool {
+    if !matches!(
+        envelope.get("event").and_then(Value::as_str),
+        Some("item.completed") | Some("item.failed")
+    ) {
+        return false;
+    }
+    let item = &envelope["payload"]["item"];
+    item.get("kind").and_then(Value::as_str) == Some("tool_call")
+        && item
+            .get("summary")
+            .and_then(Value::as_str)
+            .is_some_and(|summary| summary.starts_with("agent_"))
 }
 
 fn catalog_entries(children: Vec<Value>) -> Value {
@@ -2006,10 +2076,10 @@ fn catalog_entries(children: Vec<Value>) -> Value {
 
 /// One session's projection values the bridge can compute from the runtime:
 /// title, context pressure (with the model's context window), model
-/// selection, the queue (`inbox`), whole-log token usage and activity stats.
-/// Every other key stays absent (capability absent, per the projection
-/// contract). Each write is a whole baseline for these keys, so they are
-/// always all computed together.
+/// selection, the queue (`inbox`), whole-log token usage, activity stats and
+/// the live agent concurrency (`agentActivity`). Every other key stays
+/// absent (capability absent, per the projection contract). Each write is a
+/// whole baseline for these keys, so they are always all computed together.
 async fn projection_values(
     host: &HostState,
     session_id: &str,
@@ -2055,8 +2125,12 @@ async fn projection_values(
     // The vendored subagent catalog/timing projections. A parent session
     // lists its direct children; a child carries its own identity and turn
     // timing (and may list grandchildren of its own).
-    if let Some(catalog) = subagent_catalog_projection(host, session_id).await {
-        values.insert("subagentCatalog".into(), catalog);
+    if let Some(children) = subagent_catalog(host, session_id).await {
+        values.insert(
+            "agentActivity".into(),
+            agent_activity(&children, open_turn(detail).is_some()),
+        );
+        values.insert("subagentCatalog".into(), catalog_entries(children));
     }
     if is_subagent {
         let mode = detail
@@ -2559,6 +2633,49 @@ mod tests {
             "a re-delivery of the same event must not push"
         );
         assert_eq!(pendings.len(), 1);
+    }
+
+    /// The activity pill's `running` is the main agent while its turn is open
+    /// plus the catalog's running children; a terminal child never counts.
+    #[test]
+    fn agent_activity_counts_the_open_turn_plus_running_children() {
+        let children = vec![
+            json!({ "id": "a", "status": "running" }),
+            json!({ "id": "b", "status": "completed" }),
+            json!({ "id": "c", "status": "cancelled" }),
+            json!({ "id": "d", "status": "running" }),
+        ];
+        assert_eq!(
+            agent_activity(&children, true),
+            json!({ "running": 3, "subagents": 2 })
+        );
+        // Background children outlive the turn: the main agent leaves, they stay.
+        assert_eq!(
+            agent_activity(&children, false),
+            json!({ "running": 2, "subagents": 2 })
+        );
+        assert_eq!(agent_activity(&[], true), json!({ "running": 1, "subagents": 0 }));
+        assert_eq!(agent_activity(&[], false), json!({ "running": 0, "subagents": 0 }));
+    }
+
+    /// Only a settled agent-lifecycle tool call re-reads the count: the call's
+    /// own start has moved nothing yet, and a message is not a tool.
+    #[test]
+    fn agent_lifecycle_items_are_settled_agent_tool_calls() {
+        let settled = json!({
+            "event": "item.completed",
+            "payload": { "item": { "kind": "tool_call", "summary": "agent_cancel: cancelled a1" } },
+        });
+        assert!(is_agent_lifecycle_item(&settled));
+        let mut started = settled.clone();
+        started["event"] = json!("item.started");
+        assert!(!is_agent_lifecycle_item(&started));
+        let mut other_tool = settled.clone();
+        other_tool["payload"]["item"]["summary"] = json!("read_file: …");
+        assert!(!is_agent_lifecycle_item(&other_tool));
+        let mut message = settled;
+        message["payload"]["item"]["kind"] = json!("agent_message");
+        assert!(!is_agent_lifecycle_item(&message));
     }
 
     #[test]

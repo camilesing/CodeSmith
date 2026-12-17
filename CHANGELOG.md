@@ -60,6 +60,17 @@ to v0.8.48 — is archived in [docs/legacy/CHANGELOG-upstream.md](docs/legacy/CH
   Fan-Out` section and a runtime nudge for a turn that is reading serially.
   The Agent-mode approval text no longer says sub-agent spawns need approval.
 
+### Fixed
+
+- **Desktop `workspace-write` sessions no longer ask for workspace file
+  writes.** A runtime-API thread (the desktop's `agent` mode with
+  `auto_approve` off) built its engine with the REPL's standing rule switched
+  off, so every `edit_file`/`write_file` inside the workspace raised an
+  approval card under the preset named for allowing them. The rule now
+  applies to runtime-API threads too; a write outside the workspace, under
+  `.git/` or in the agent control plane still asks. ACP and `codesmith exec`
+  are unchanged.
+
 ## [0.13.0] - 2026-11-29
 
 ### Added

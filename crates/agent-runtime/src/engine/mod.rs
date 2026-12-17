@@ -1627,6 +1627,7 @@ impl Engine {
                     usage: turn.usage.clone(),
                     status: TurnOutcomeStatus::Failed,
                     error: Some(message),
+                    end_reason: None,
                     tool_catalog: None,
                     base_url: None,
                     reported_model: turn.reported_model.clone(),
@@ -2002,6 +2003,7 @@ impl Engine {
                         usage: turn.usage.clone(),
                         status: TurnOutcomeStatus::Failed,
                         error: Some(message),
+                        end_reason: None,
                         tool_catalog: None,
                         base_url: None,
                         reported_model: turn.reported_model.clone(),
@@ -2274,14 +2276,20 @@ impl Engine {
                 .emit(codesmith_agent::extension::ExtensionEvent::AgentSettled)
                 .await;
         }
+        // The receipt names why the executor stopped: a completed turn that
+        // stopped on the output token limit (`MaxTokens`) must not read as
+        // a finished one — the runtime thread record and the desktop's
+        // `max-tokens` turn end both start here.
+        let end_reason = stop_reason.as_ref().ok().map(StopReason::turn_end_reason);
         let (status, error) = match stop_reason {
-            // `PlanApproved` is a completed turn: the harness stopped it at a
-            // point the model cannot act on, and the next dispatch starts the
-            // implementation with the restored toolset (the REPL submits that
-            // kickoff itself when it approves).
+            // `PlanApproved` and `MaxTokens` are completed turns: the
+            // harness stopped at a point the model cannot act on (the plan
+            // kickoff is the next dispatch; a cut response is the model's
+            // to finish on a follow-up), and the turn's end reason says which.
             Ok(StopReason::NoToolCalls)
             | Ok(StopReason::MaxSteps)
-            | Ok(StopReason::PlanApproved) => (TurnOutcomeStatus::Completed, None),
+            | Ok(StopReason::PlanApproved)
+            | Ok(StopReason::MaxTokens) => (TurnOutcomeStatus::Completed, None),
             Ok(StopReason::Interrupted) => (TurnOutcomeStatus::Interrupted, None),
             Ok(StopReason::Error(msg)) => (TurnOutcomeStatus::Failed, Some(msg)),
             Err(e) => (TurnOutcomeStatus::Failed, Some(e.to_string())),
@@ -2356,6 +2364,7 @@ impl Engine {
                 usage: turn.usage,
                 status,
                 error,
+                end_reason,
                 tool_catalog: tool_catalog_for_event,
                 base_url: base_url_for_event,
                 reported_model: turn.reported_model,
@@ -2529,6 +2538,7 @@ impl Engine {
                     usage: zero_usage,
                     status: TurnOutcomeStatus::Failed,
                     error: Some(message),
+                    end_reason: None,
                     tool_catalog: None,
                     base_url: None,
                     reported_model: None,
@@ -2628,6 +2638,7 @@ impl Engine {
                 usage: zero_usage,
                 status: turn_status,
                 error: turn_error,
+                end_reason: None,
                 tool_catalog: None,
                 base_url: None,
                 reported_model: None,
@@ -2664,6 +2675,7 @@ impl Engine {
                         usage: zero_usage,
                         status: TurnOutcomeStatus::Failed,
                         error: Some(message),
+                        end_reason: None,
                         tool_catalog: None,
                         base_url: None,
                         reported_model: None,
@@ -2683,6 +2695,7 @@ impl Engine {
                         usage: zero_usage,
                         status: TurnOutcomeStatus::Failed,
                         error: Some(message),
+                        end_reason: None,
                         tool_catalog: None,
                         base_url: None,
                         reported_model: None,
@@ -2708,6 +2721,7 @@ impl Engine {
                     usage: zero_usage,
                     status: TurnOutcomeStatus::Failed,
                     error: Some(message),
+                    end_reason: None,
                     tool_catalog: None,
                     base_url: None,
                     reported_model: None,
@@ -2733,6 +2747,7 @@ impl Engine {
                     usage: zero_usage,
                     status: TurnOutcomeStatus::Failed,
                     error: Some(message),
+                    end_reason: None,
                     tool_catalog: None,
                     base_url: None,
                     reported_model: None,
@@ -2769,6 +2784,7 @@ impl Engine {
                 usage: zero_usage,
                 status: TurnOutcomeStatus::Completed,
                 error: None,
+                end_reason: None,
                 tool_catalog: None,
                 base_url: None,
                 reported_model: None,
@@ -2911,6 +2927,7 @@ impl Engine {
                     usage: zero_usage,
                     status: TurnOutcomeStatus::Failed,
                     error: Some(message),
+                    end_reason: None,
                     tool_catalog: None,
                     base_url: None,
                     reported_model: None,
@@ -2973,6 +2990,7 @@ impl Engine {
                 usage: zero_usage,
                 status,
                 error,
+                end_reason: None,
                 tool_catalog: None,
                 base_url: None,
                 reported_model: None,
@@ -2984,7 +3002,7 @@ impl Engine {
     /// The one context window for `model` on this engine's provider.
     ///
     /// Resolution order: [`EngineConfig::context_window_override`] → provider
-    /// capability → static model table → the 128K legacy floor. Every
+    /// capability → static model table → the 1M default. Every
     /// window-dependent path (preflight, capacity observation, compaction
     /// limits, status via the host's mirror of the same resolver) reads this
     /// answer, so a configured 1M window can no longer be displayed while the

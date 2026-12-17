@@ -324,7 +324,8 @@ flush 也有同样的窗口。
 
 **审批**
 - `POST /v1/approvals/{approval_id}`，请求体为
-  `{ "decision": "allow" | "deny", "remember": false }`
+  `{ "decision": "allow" | "deny", "remember": false }`。允许时带 `remember: true`
+  即卡片的「始终允许」，覆盖范围随请求类型而定（见「审批模型」）；拒绝不记任何东西。
 
 **用户输入**
 - `POST /v1/user-input/{thread_id}/{input_id}` —— 解答一个挂起的
@@ -438,7 +439,9 @@ flush 也有同样的窗口。
 `context_window`——因此 composer 选择器立刻能选到目录里的模型；而运行中的
 进程对 `main_model` 的解析用的是启动时的目录快照，运行期间新增的行要重启
 后才生效。预设快照带 `modelCatalog`（同样的行，形状为 `{provider, modelId,
-displayName}`），其 `main_model` / `subagents.worker_model` 键为
+displayName}`；目录里没有行的路由，另附 config.toml 的单个
+`[providers.<route>] model` 作为其一行——即 Models 页为早于目录存在就配好的
+provider 显示的那一行），其 `main_model` / `subagents.worker_model` 键为
 `kind: "model"`：`apply` 拒绝目录里没有的值；`main_model` 选中别的路由下
 的行时会一并写入 `provider`（内置）或 `custom_provider`（自定义路由；切到
 内置会清掉 `custom_provider`）；副模型必须列在当前路由下。数据库打不开时
@@ -450,9 +453,12 @@ displayName}`），其 `main_model` / `subagents.worker_model` 键为
 
 - **ThreadRecord** —— `id`、`created_at`、`updated_at`、`model`、`workspace`、
   `mode`、`task_id`、`coherence_state`、`system_prompt`、`latest_turn_id`、
-  `latest_response_bookmark`、`archived`、`queue`
+  `latest_response_bookmark`、`archived`、`queue`、`language`（线程首条用户消息
+  判定出的语言主标签——见「审批模型」）
 - **TurnRecord** —— `id`、`thread_id`、`status`（`queued|in_progress|completed|
-  failed|interrupted|canceled`）、时间戳、时长、用量、错误摘要
+  failed|interrupted|canceled`）、时间戳、时长、用量、错误摘要、
+  `end_reason`（`max_tokens`：provider 在响应携带工具调用前撞上输出 token 上限——
+  桌面端渲染为 `max-tokens` 的回合结束；普通完成时不带该字段）
 - **TurnItemRecord** —— `id`、`turn_id`、`kind`（`user_message|agent_message|
   tool_call|file_change|command_execution|context_compaction|status|error`）、
   生命周期 `status`、`metadata`
@@ -482,11 +488,23 @@ displayName}`），其 `main_model` / `subagents.worker_model` 键为
   `approval.required`（携带请求的 `path`），并挂起 turn 直到客户端通过
   `POST /v1/approvals/{id}` 作答。`remember: true` 会把该路径写入工作区
   信任列表（`/trust add` 的存储）；不带它的允许仅在当前进程内放行。
+- 常规审批允许时带 `remember: true`，运行时记下该调用的分组键——命令族、
+  主机、补丁路径或整个工具，按引擎给调用定的键——在当前进程内有效，
+  即 REPL 的 `[a]` 范围：之后同族的调用不再发 `approval.required`，其他族
+  仍然询问，计划门（`exit_plan_mode`）从不记住。不跨重启持久化。
+- 请求里的 `description` 以线程的语言书写——线程首条用户消息判定出的
+  语言主标签（`ThreadRecord.language`：`zh`、`en`、`ja`、`ko`、`es`、`fr`、
+  `de`、`ru`、`pt`，其余一律英语），与 base prompt 要求模型回复遵循的规则
+  一致。`intent_summary` 存在时是模型自己的话，原样透传。
 - 开启 `auto_approve` 或 `trust_mode` 时，运行时自行裁决被门禁的调用
   （包括工作区外路径的放行），完全不发出 `approval.required`：客户端
   看不到任何审批卡片，决定直接以该调用的工具结果落进会话。
   `approval.required` / `approval.decided` 仅在等待客户端作答时才会
   出现在事件流里。
+- 不开 `auto_approve` / `trust_mode` 的 `agent` 线程，对工作区内普通文件的写入
+  （`edit_file`、`write_file`、`apply_patch`、`fim_edit`）也直接执行——即桌面端
+  预设表里的 `workspace-write` 姿态——不会为它发出 `approval.required`；
+  工作区之外的路径、`.git/` 与 agent 控制面内的写入仍走上面的审批。
 
 ### SSE 事件流
 

@@ -2429,7 +2429,7 @@ impl Config {
     ///
     /// Resolution order: [`Self::context_window_override`], the provider's
     /// capability window, then the static `context_window_for_model` table,
-    /// then the 128K legacy floor. This is the same
+    /// then the 1M default. This is the same
     /// `config_types::effective_context_window` resolver the engine resolves
     /// once at construction and feeds to the preflight, capacity observation
     /// and compaction limits — so the status line, `/context`, the compaction
@@ -2439,7 +2439,7 @@ impl Config {
     /// knows). The override belongs to the provider, not to one model id, so
     /// it keeps applying after a `/model` switch to another id on the same
     /// provider — it states what the endpoint's backend really accepts.
-    /// The 128K floor makes this total: it always returns `Some`, and the
+    /// The 1M default makes this total: it always returns `Some`, and the
     /// `Option` stays for call-site compatibility.
     #[must_use]
     pub fn effective_context_window(&self, model: &str) -> Option<u32> {
@@ -10765,8 +10765,8 @@ vision = true
         let config_path = temp_root.join(".codesmith").join("config.toml");
         ensure_parent_dir(&config_path)?;
 
-        // A `claude-*` alias on a gateway: the static table guesses Claude's
-        // 200k window and there is no display override.
+        // A `claude-*` alias on a gateway: the Anthropic row carries the 1M
+        // default window and there is no display override.
         fs::write(
             &config_path,
             r#"api_key = "codesmith-test-key"
@@ -10780,7 +10780,7 @@ model = "claude-sonnet-4-5"
         let config = Config::load(None, None)?;
         assert_eq!(
             config.effective_context_window("claude-sonnet-4-5"),
-            Some(200_000)
+            Some(1_000_000)
         );
         assert_eq!(config.model_display_name(), None);
 
@@ -10907,21 +10907,20 @@ context_window = 500000
         ensure_parent_dir(&config_path)?;
 
         for (provider, model, base_url, window_override, expected_window) in [
-            // 128K is not regressed: an id no table knows resolves to the
-            // legacy 128K window, whose tightened table trigger already fit.
+            // An id no table knows takes the 1M default window.
             (
                 "openai",
                 "totally-unknown-model-xyz",
                 "https://gateway.example.com/v1",
                 None,
-                128_000u32,
+                1_000_000u32,
             ),
             (
                 "anthropic",
                 "glm-5.3",
                 "https://open.bigmodel.cn/api/anthropic",
                 None,
-                200_000,
+                1_000_000,
             ),
             (
                 "openai",
@@ -11063,7 +11062,7 @@ context_window = 500000
                 "glm-5.3",
                 "https://open.bigmodel.cn/api/anthropic",
                 None,
-                200_000u32,
+                1_000_000u32,
             ),
             (
                 "anthropic",
@@ -11137,8 +11136,8 @@ context_window = 500000
         ensure_parent_dir(&config_path)?;
 
         // 1. No override: an Anthropic-compatible endpoint serving GLM-5.3
-        // resolves through provider capability (200K), which wins over the
-        // static table's 202,752 for the same id.
+        // resolves through provider capability (the 1M default), which wins
+        // over the static table's 202,752 for the same id.
         fs::write(
             &config_path,
             r#"api_key = "codesmith-test-key"
@@ -11150,14 +11149,14 @@ model = "glm-5.3"
 "#,
         )?;
         let config = Config::load(None, None)?;
-        assert_eq!(config.effective_context_window("glm-5.3"), Some(200_000));
+        assert_eq!(config.effective_context_window("glm-5.3"), Some(1_000_000));
         assert_eq!(
-            context_input_budget_for_window(200_000, ApiProvider::Anthropic, "glm-5.3"),
-            Some(200_000 - 8_192 - 1_024)
+            context_input_budget_for_window(1_000_000, ApiProvider::Anthropic, "glm-5.3"),
+            Some(1_000_000 - 262_144 - 1_024)
         );
         // The trigger is that budget minus the 13K buffer, ÷ 1.5: the table
-        // formula (167,000) no longer decides.
-        assert_eq!(config.compaction_threshold("glm-5.3"), 118_522);
+        // formula (967,000) no longer decides.
+        assert_eq!(config.compaction_threshold("glm-5.3"), 482_554);
 
         // 2. An override moves the preflight budget in lockstep: a 500K
         // window reserves the full 262K turn output, giving 236,832 tokens.
@@ -11182,8 +11181,9 @@ context_window = 500000
 
         // 3. An unknown model on an OpenAI-compatible gateway: only the
         // override supplies the window, and the status value, the preflight
-        // budget and the compaction threshold all derive from it (the
-        // gateway reserves 4,096 output tokens: (194,880 − 13,000) ÷ 1.5).
+        // budget and the compaction threshold all derive from it (the 128K
+        // output default is bounded at half the window, so the gateway
+        // reserves 100,000 output tokens: (98,976 − 13,000) ÷ 1.5).
         fs::write(
             &config_path,
             r#"api_key = "codesmith-test-key"
@@ -11200,9 +11200,9 @@ context_window = 200000
         assert_eq!(config.effective_context_window(model), Some(200_000));
         assert_eq!(
             context_input_budget_for_window(200_000, ApiProvider::Openai, model),
-            Some(200_000 - 4_096 - 1_024)
+            Some(200_000 - 100_000 - 1_024)
         );
-        assert_eq!(config.compaction_threshold(model), 121_253);
+        assert_eq!(config.compaction_threshold(model), 57_317);
         Ok(())
     }
 
@@ -11263,9 +11263,12 @@ context_window = 200000
         let cap = provider_capability(ApiProvider::Openai, "glm-5");
         assert_eq!(
             cap.context_window,
-            crate::models::LEGACY_MODEL_CONTEXT_WINDOW_TOKENS
+            crate::models::DEFAULT_CONTEXT_WINDOW_TOKENS
         );
-        assert_eq!(cap.max_output, 4096);
+        assert_eq!(
+            cap.max_output,
+            crate::models::DEFAULT_MODEL_MAX_OUTPUT_TOKENS
+        );
         assert!(!cap.thinking_supported);
         assert!(!cap.cache_telemetry_supported);
         assert_eq!(
@@ -11277,14 +11280,17 @@ context_window = 200000
     #[test]
     fn provider_capability_atlascloud_custom_model_is_chat_completions_without_thinking() {
         // Unknown gateway model: the OpenAI-family branch falls back to the
-        // 128K legacy floor. A model the static table knows (including a
+        // 1M default window. A model the static table knows (including a
         // `_Nk` served-name hint) reports its real window instead.
         let cap = provider_capability(ApiProvider::Atlascloud, "atlascloud-custom-model");
         assert_eq!(
             cap.context_window,
-            crate::models::LEGACY_MODEL_CONTEXT_WINDOW_TOKENS
+            crate::models::DEFAULT_CONTEXT_WINDOW_TOKENS
         );
-        assert_eq!(cap.max_output, 4096);
+        assert_eq!(
+            cap.max_output,
+            crate::models::DEFAULT_MODEL_MAX_OUTPUT_TOKENS
+        );
         assert!(!cap.thinking_supported);
         assert!(!cap.cache_telemetry_supported);
         assert_eq!(
@@ -11296,7 +11302,7 @@ context_window = 200000
     #[test]
     fn provider_capability_openai_family_uses_the_static_table_for_known_models() {
         // Gateways front many backends: a model the static table (or a `_Nk`
-        // served-name hint) knows reports its real window, not the 128K floor.
+        // served-name hint) knows reports its real window, not the 1M default.
         assert_eq!(
             provider_capability(ApiProvider::Openai, "z-ai/glm-5.3").context_window,
             202_752
@@ -11310,10 +11316,10 @@ context_window = 200000
             provider_capability(ApiProvider::Moonshot, "moonshotai/kimi-k2.6").context_window,
             262_144
         );
-        // Unknown names keep the legacy floor.
+        // Unknown names keep the 1M default.
         assert_eq!(
             provider_capability(ApiProvider::Openai, "totally-unknown-model-xyz").context_window,
-            crate::models::LEGACY_MODEL_CONTEXT_WINDOW_TOKENS
+            crate::models::DEFAULT_CONTEXT_WINDOW_TOKENS
         );
     }
 
@@ -11322,9 +11328,12 @@ context_window = 200000
         let cap = provider_capability(ApiProvider::WanjieArk, DEFAULT_WANJIE_ARK_MODEL);
         assert_eq!(
             cap.context_window,
-            crate::models::LEGACY_MODEL_CONTEXT_WINDOW_TOKENS
+            crate::models::DEFAULT_CONTEXT_WINDOW_TOKENS
         );
-        assert_eq!(cap.max_output, 4096);
+        assert_eq!(
+            cap.max_output,
+            crate::models::DEFAULT_MODEL_MAX_OUTPUT_TOKENS
+        );
         assert!(cap.thinking_supported);
         assert!(!cap.cache_telemetry_supported);
         assert_eq!(
@@ -11347,13 +11356,16 @@ context_window = 200000
     }
 
     #[test]
-    fn provider_capability_non_v4_model_has_smaller_window() {
+    fn provider_capability_non_v4_model_takes_the_default_limits() {
         let cap = provider_capability(ApiProvider::Deepseek, "deepseek-coder");
         assert_eq!(
             cap.context_window,
-            crate::models::LEGACY_MODEL_CONTEXT_WINDOW_TOKENS
+            crate::models::DEFAULT_CONTEXT_WINDOW_TOKENS
         );
-        assert_eq!(cap.max_output, 4096);
+        assert_eq!(
+            cap.max_output,
+            crate::models::DEFAULT_MODEL_MAX_OUTPUT_TOKENS
+        );
         assert!(!cap.thinking_supported);
     }
 

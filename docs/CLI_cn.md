@@ -355,7 +355,8 @@ ACP 提示词经引擎带完整工具目录运行——模型可自由读取项�
 ## 仪表盘：运行中的会话
 
 `codesmith dashboard` 以表格实时展示本机此刻正在运行的会话——交互式 REPL、
-`exec` 和 `serve --acp`——每 5 秒原地重绘一次，直到按 Ctrl+C：
+`exec`、`serve --acp`，以及桌面端 `codes ui` 的 `serve --http` 后端里每个进行中的
+turn（每个 turn 一行）——每 5 秒原地重绘一次，直到按 Ctrl+C：
 
 ```text
 Running sessions: 2 · refresh 5s · Ctrl+C to quit
@@ -376,8 +377,9 @@ REPL 在首条提示词持久化之前还没有会话 id，这一格先显示 `-
 正常退出时删除。超过 15 秒没人重写的记录（崩溃、`kill -9`）视为已结束。
 stdout 被重定向时，命令打印一份快照后退出，不再重绘。
 
-不覆盖：`serve --http` 线程和 `app-server` 线程；孙会话与其父级平铺（子会话记录
-里没有深度）；子会话的上下文占用；终端比表格窄时行会折行。
+`serve --http` 的行只在 turn 进行期间存在：空闲的桌面端会话没有行，其 id 是线程 id
+（表里显示为 `thr_` 加四个字符）。不覆盖：`app-server` 线程；孙会话与其父级平铺
+（子会话记录里没有深度）；子会话的上下文占用；终端比表格窄时行会折行。
 
 ## Docker
 

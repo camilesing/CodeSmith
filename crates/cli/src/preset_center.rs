@@ -39,7 +39,7 @@
 
 use std::path::Path;
 
-use codesmith_config::config_edit::{doc_set, doc_unset};
+use codesmith_config::config_edit::{doc_set, doc_unset, migrate_former_model_keys};
 use codesmith_config::presets::{
     MemoryLevel, PresetCatalog, PresetDefinitionToml, canonicalize_preset_name, former_name_notice,
 };
@@ -498,8 +498,10 @@ pub struct PresetSnapshot {
     pub keys: Vec<KeyStateView>,
     /// The available-models catalog the `model`-kind keys pick from, in
     /// stored order (providers lexical, each provider's rows with its default
-    /// first). Empty until the desktop Models page writes one — the pickers
-    /// are then empty and a model write is refused.
+    /// first): the Models page's rows, plus config.toml's single
+    /// `[providers.<route>] model` for a route it cataloged none for
+    /// (`runtime_api::read_model_catalog`). Empty when neither names a model
+    /// — the pickers are then empty and a model write is refused.
     pub model_catalog: Vec<ModelCatalogView>,
     /// Raw user config.toml as a JSON tree (unknown keys visible, secrets
     /// masked) — the generic editor's data.
@@ -1021,9 +1023,12 @@ fn snapshot_with(
 ) -> anyhow::Result<PresetSnapshot> {
     let raw = read_config_or_empty(config_path)
         .map_err(|err| anyhow::anyhow!("read config.toml: {err}"))?;
-    let doc: DocumentMut = raw
+    let mut doc: DocumentMut = raw
         .parse()
         .map_err(|err| anyhow::anyhow!("config.toml parse error: {err}"))?;
+    // A model key under its former name alone presents under the current
+    // one — what the loader reads it as, and what the next edit migrates.
+    migrate_former_model_keys(&mut doc);
     // Selection prefers the *file* layer: after `selectPreset` the snapshot
     // must show what the next launch folds, not the stale running choice.
     let file_selection = doc_lookup_json(&doc, "preset")
@@ -1364,6 +1369,13 @@ pub fn apply(
     let mut doc: DocumentMut = raw.parse().map_err(|err| {
         ApplyError::new("invalid_file", format!("config.toml parse error: {err}"))
     })?;
+    // Compatibility migration: a model key still under its former name alone
+    // is renamed to the current one before the ops run, so the ops (and the
+    // page) address it by the name the loader writes; the write below
+    // persists the migrated file.
+    for note in migrate_former_model_keys(&mut doc) {
+        tracing::info!(target: "codesmith::config", path = %config_path.display(), "{note}");
+    }
 
     let preset_catalog = PresetCatalog::load(Some(workspace));
     for op in ops {
@@ -2229,6 +2241,105 @@ mod tests {
             &catalog,
         )
         .unwrap();
+    }
+
+    /// A model key under its former spelling alone (`default_text_model`,
+    /// `[subagents] default_model`) reads through the serde alias — until
+    /// an edit writes the current name beside it and serde refuses the pair
+    /// as a duplicate field. Every edit first migrates the file — the former
+    /// name renamed in place, value and comment kept, whichever key the
+    /// edit touches — and the page presents the key as the file's own.
+    #[test]
+    fn an_edit_migrates_a_model_key_s_former_name() {
+        let startup = folded_startup();
+        let ws = Path::new("/nonexistent-workspace");
+        let catalog = [codesmith_state::AvailableModel {
+            provider: "deepseek".to_string(),
+            model_id: "deepseek-v4-flash".to_string(),
+            display_name: None,
+            context_window: None,
+            vision: false,
+            position: 0,
+            updated_at: 0,
+        }];
+        let set = |path: &str, value: &str| PresetOp::Set {
+            path: path.to_string(),
+            value: Json::String(value.to_string()),
+        };
+        let former_only = || {
+            temp_config(
+                "auth_mode = \"api_key\"\n\
+                 # Main model\ndefault_text_model = \"deepseek-v4-pro\"\n\
+                 provider = \"deepseek\"\n\
+                 [subagents]\ndefault_model = \"deepseek-v4-flash\"\n",
+            )
+        };
+
+        // Before any edit the page presents the key as the file's own —
+        // what the loader reads it as — so it is resettable.
+        let (_dir, path) = former_only();
+        let snap = snapshot_with(&startup, &path, &builtin_catalog(), None, &catalog).unwrap();
+        let key = key_state(&snap, "main_model");
+        assert_eq!(key.source, KeySource::ExplicitFile);
+        assert!(key.resettable);
+        assert_eq!(key.value, Json::String("deepseek-v4-pro".into()));
+
+        // An edit touching neither model key still migrates both, in place:
+        // the comment above the key travels with it.
+        let (_dir, path) = former_only();
+        apply(&[set("log_level", "debug")], &startup, ws, &path, &catalog).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with("auth_mode = \"api_key\"\n"), "{text}");
+        assert!(
+            text.contains("# Main model\nmain_model = \"deepseek-v4-pro\"\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("worker_model = \"deepseek-v4-flash\"\n"),
+            "{text}"
+        );
+        assert!(text.contains("log_level = \"debug\""), "{text}");
+        assert!(!text.contains("default_text_model"), "{text}");
+        assert!(!text.contains("default_model"), "{text}");
+
+        // The reported edit: the main model changes under the current name.
+        let (_dir, path) = former_only();
+        apply(
+            &[set("main_model", "deepseek-v4-flash")],
+            &startup,
+            ws,
+            &path,
+            &catalog,
+        )
+        .unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains("# Main model\nmain_model = \"deepseek-v4-flash\"\n"),
+            "{text}"
+        );
+        assert!(!text.contains("default_text_model"), "{text}");
+        let config: Config = toml::from_str(&text).unwrap();
+        assert_eq!(config.main_model.as_deref(), Some("deepseek-v4-flash"));
+
+        // Reset finds the key under the current name too.
+        let (_dir, path) = former_only();
+        apply(
+            &[PresetOp::Unset {
+                path: "main_model".to_string(),
+            }],
+            &startup,
+            ws,
+            &path,
+            &catalog,
+        )
+        .unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("main_model"), "{text}");
+        assert!(!text.contains("default_text_model"), "{text}");
+        assert!(
+            text.contains("worker_model = \"deepseek-v4-flash\"\n"),
+            "{text}"
+        );
     }
 
     #[test]

@@ -28,10 +28,10 @@
 
 use std::path::{Path, PathBuf};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use super::log::dlog;
-use super::{rpc_error, rpc_ok, HostState};
+use super::{HostState, rpc_error, rpc_ok};
 
 /// Largest page one `read` serves (the client asks for line windows).
 const MAX_PAGE_LINES: usize = 2_000;

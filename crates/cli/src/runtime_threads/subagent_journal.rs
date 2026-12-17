@@ -189,6 +189,9 @@ impl RuntimeChildJournal {
                 system_prompt: None,
                 task_id: parent.task_id.clone(),
                 title: Some(display_name(&self.descriptor.name)),
+                // The child's approvals follow the user's language, as the
+                // parent's do.
+                language: parent.language.clone(),
                 coherence_state: Default::default(),
                 queue: Vec::new(),
                 origin: Some("subagent".to_string()),
@@ -216,6 +219,7 @@ impl RuntimeChildJournal {
                 system_prompt: None,
                 task_id: None,
                 title: Some(display_name(&self.descriptor.name)),
+                language: None,
                 coherence_state: Default::default(),
                 queue: Vec::new(),
                 origin: Some("subagent".to_string()),
@@ -254,6 +258,7 @@ impl RuntimeChildJournal {
             duration_ms: None,
             usage: None,
             error: None,
+            end_reason: None,
             item_ids: Vec::new(),
             steer_count: 0,
             tool_catalog: None,

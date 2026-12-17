@@ -135,7 +135,7 @@ register_command("calls", "显示工具调用次数", |args, ctx| {
 | `provider-request-error` | `failure`（`#{category, message}`）、`attempt`、`plan`（`#{action: "retry" \| "give-up", delay_ms}`） |
 | `tool-call` | `id`、`name`、`input`（JSON 值） |
 | `tool-result` | `id`、`name`、`content`、`success`、`is_error`、`canonical`（JSON 值，工具未产出时为 `()`） |
-| `turn-start` / `turn-end` | `turn_id`；`turn-end` 另有 `reason` 与活动摘要 `steps`（本轮开始的循环迭代数）、`tool_calls`、`usage`（`#{input_tokens, output_tokens}`） |
+| `turn-start` / `turn-end` | `turn_id`；`turn-end` 另有 `reason`（`no-tool-calls`、`max-steps`、`max-tokens`、`interrupted`、`error`）与活动摘要 `steps`（本轮开始的循环迭代数）、`tool_calls`、`usage`（`#{input_tokens, output_tokens}`） |
 | `turn-stopping` | `reason`（轮即将结束的原因——唯一 emit 位点处为 `no-tool-calls`）；在轮因无工具调用而结束前发出；`cancel("提示")` 即 steer——提示追加为 user 消息并续轮（每轮上限 3 次） |
 | `assistant-stream` | `text`（单个增量块；随文本 delta 逐次触发，仅 emit） |
 | `tool-execution-update` | `id`、`name`、`message` |

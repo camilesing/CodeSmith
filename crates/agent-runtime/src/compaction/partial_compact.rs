@@ -30,7 +30,7 @@ pub struct PartialCompactRequest {
     /// Model to use for summary generation.
     pub model: String,
     /// The resolved context window for `model` (override → provider
-    /// capability → static table → 128K). `None` falls back to the static
+    /// capability → static table → the 1M default). `None` falls back to the static
     /// table for callers that never resolved one.
     pub context_window: Option<u32>,
     /// Custom user feedback to include in the summary.

@@ -195,6 +195,11 @@ pub enum Event {
         usage: Usage,
         status: TurnOutcomeStatus,
         error: Option<String>,
+        /// Why the executor stopped, for hosts that tell an unexpected end
+        /// (an output-limit cut, `TurnEndReason::MaxTokens`) from a clean
+        /// one; `None` for completions with no executor run (maintenance
+        /// ops, early config failures, synthesized events).
+        end_reason: Option<codesmith_agent::extension::TurnEndReason>,
         /// Tool catalog sent with this turn's model request.
         tool_catalog: Option<Vec<Tool>>,
         /// API base URL used by this turn's client.

@@ -8,7 +8,8 @@
 //! other and an idle-but-open session leaves no trace at all.
 //!
 //! Each host that drives a session (the interactive REPL, `exec`, the ACP
-//! adapter) holds one [`LiveSession`]. A [`LiveSession::publish`] from its
+//! adapter, and the `serve --http` runtime threads — one per in-flight
+//! turn) holds one [`LiveSession`]. A [`LiveSession::publish`] from its
 //! event loop folds the host's facts into the in-memory record and wakes the
 //! one writer task, which rewrites `sessions/live/<id>.json` — right away on
 //! a change, and at least every [`HEARTBEAT`]. The dashboard is a separate
@@ -20,8 +21,14 @@
 //! transcript stays the session's record.
 //!
 //! Known limitations:
-//! - `serve --http` runtime threads and `app-server` threads keep their own
-//!   stores and do not publish here, so they are not on the dashboard.
+//! - `app-server` threads keep their own store and do not publish here, so
+//!   they are not on the dashboard. A `serve --http` runtime thread with
+//!   the saved-session store attached publishes one row per in-flight turn
+//!   and closes it with the turn (`runtime_threads::monitor_turn`): an idle
+//!   desktop conversation has no row, the row's session id is the thread id
+//!   (`thr_…`, which the table's 8-character column shows as `thr_` and
+//!   four), and its title and occupancy appear only once the engine has
+//!   reported its first `SessionUpdated`.
 //! - The in-process sub-agent record carries no parent id and no depth: every
 //!   running child nests under the root session, a grandchild beside its own
 //!   parent. A child's context occupancy is not tracked, so its row shows

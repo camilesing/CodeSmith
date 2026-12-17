@@ -61,9 +61,10 @@ windows follow.
 **Modes.** Only `agent` and `plan` are offered. There is deliberately no
 auto-approving mode: a client that supervises approvals must stay able to
 see them. `yolo` and `coordinator` remain CodeSmith configuration. Agent mode
-asks for every file write here, unlike the REPL, where a write to an ordinary
-workspace file runs unprompted ([GUIDE.md](GUIDE.md), "Modes") — that standing
-rule is a host opt-in only the REPL turns on.
+asks for every file write here, unlike the REPL and runtime API threads, where
+a write to an ordinary workspace file runs unprompted
+([GUIDE.md](GUIDE.md), "Modes") — that standing rule is a host opt-in the
+ACP host does not turn on.
 
 **Commands.** `available_commands_update` advertises `compact`; sending
 `/compact` as a prompt runs manual compaction instead of a model turn, and

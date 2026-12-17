@@ -92,11 +92,11 @@ use std::sync::atomic::Ordering;
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
 use super::log::dlog;
-use super::{mapper, rpc_error, rpc_ok, HostState};
+use super::{HostState, mapper, rpc_error, rpc_ok};
 
 /// The default round cap the runtime exposes (kept in step with
 /// `codesmith_agent_runtime::tool_state::goal::MAX_GOAL_ROUNDS`).

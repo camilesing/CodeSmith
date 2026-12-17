@@ -4,11 +4,16 @@
 //! tmp+fsync+rename, 0600) — never through `ConfigStore::save`, which
 //! round-trips the typed `ConfigToml` and drops comments and extras.
 //!
+//! The one-way migration of the renamed model keys
+//! ([`migrate_former_model_keys`]) edits the same document, so a writer
+//! that persists it upgrades the file as it writes.
+//!
 //! Known limitations: no array-index path segments (lists are replaced
 //! whole); a set through an inline-table intermediate is refused — only
-//! real tables are descended into.
+//! real tables are descended into; the migration does not walk
+//! `[profiles.<name>]` tables (like the loader's resolver).
 
-use toml_edit::{DocumentMut, Item, Table, Value};
+use toml_edit::{DocumentMut, Item, Key, Table, Value};
 
 /// Split a dotted path, rejecting the shapes this module cannot address:
 /// empty segments and array indexing (`a[0]`).
@@ -62,7 +67,13 @@ pub fn doc_set(doc: &mut DocumentMut, path: &str, value: toml::Value) -> Result<
     let mut table = doc.as_table_mut();
     for (index, segment) in segments.iter().enumerate() {
         if index + 1 == segments.len() {
-            table.insert(segment, Item::Value(to_edit_value(value)));
+            // `Table::insert` re-formats an existing key, which drops the
+            // comment block above its line; a surgical edit keeps that decor.
+            let mut key = Key::new(*segment);
+            if let Some((existing, _)) = table.get_key_value(segment) {
+                key = key.with_leaf_decor(existing.leaf_decor().clone());
+            }
+            table.insert_formatted(&key, Item::Value(to_edit_value(value)));
             return Ok(());
         }
         let entry = table
@@ -136,6 +147,45 @@ fn collapse_emptied_tables(doc: &mut DocumentMut, parents: &[&str]) {
     }
 }
 
+/// One-way compatibility migration for the renamed model keys
+/// ([`crate::FORMER_MODEL_KEYS`]): a key still under its former name alone
+/// is renamed to the current one — the value, its trailing comment and the
+/// comment block above the key travel with it; only its position moves to
+/// the end of its table's keys. Returns one log-ready line per rename.
+/// Idempotent. A table naming both spellings is left as is: that pair is
+/// [`crate::resolve_former_model_keys`]'s (current wins) and is resolved
+/// before this runs.
+pub fn migrate_former_model_keys(doc: &mut DocumentMut) -> Vec<String> {
+    let mut renamed = Vec::new();
+    for &(table, former, current) in crate::FORMER_MODEL_KEYS {
+        let target = if table.is_empty() {
+            Some(doc.as_table_mut())
+        } else {
+            doc.get_mut(table).and_then(Item::as_table_mut)
+        };
+        let Some(target) = target else {
+            continue;
+        };
+        if !target.contains_key(former) || target.contains_key(current) {
+            continue;
+        }
+        let Some((old, item)) = target.remove_entry(former) else {
+            continue;
+        };
+        let key = Key::new(current).with_leaf_decor(old.leaf_decor().clone());
+        target.insert_formatted(&key, item);
+        let (at, sep) = if table.is_empty() {
+            ("", "")
+        } else {
+            (table, ".")
+        };
+        renamed.push(format!(
+            "config.toml: `{at}{sep}{former}` is `{at}{sep}{current}`'s former name — renamed in place"
+        ));
+    }
+    renamed
+}
+
 /// The table at `path`, when every segment names a table.
 fn table_at<'a>(doc: &'a mut DocumentMut, path: &[&str]) -> Option<&'a mut Table> {
     let mut table = doc.as_table_mut();
@@ -173,6 +223,15 @@ mod tests {
         // Round-trips through the typed schema: unknown table rides extras.
         let parsed: crate::ConfigToml = toml::from_str(&rendered).expect("round-trip parses");
         assert_eq!(parsed.model.as_deref(), Some("deepseek-chat"));
+    }
+
+    /// A value change keeps the comment block above the edited key —
+    /// `Table::insert` re-formats the key and drops it.
+    #[test]
+    fn set_keeps_the_comment_above_an_edited_key() {
+        let mut doc = doc("# Main model\nmain_model = \"a\"\n");
+        doc_set(&mut doc, "main_model", "b".into()).expect("set succeeds");
+        assert_eq!(doc.to_string(), "# Main model\nmain_model = \"b\"\n");
     }
 
     #[test]
@@ -238,6 +297,43 @@ mod tests {
             Some("v")
         );
         assert_eq!(parsed.tools.expect("tools").always_load, vec!["a", "b"]);
+    }
+
+    /// The migration renames a former-named model key alone, in place —
+    /// value, trailing comment and the comment block above it kept — and a
+    /// second run is a no-op. The pair is the resolver's, not this one's.
+    #[test]
+    fn former_model_keys_migrate_in_place_once() {
+        let mut doc = doc(
+            "# Main model\ndefault_text_model = \"deepseek-v4-pro\" # trailing\n\
+             provider = \"deepseek\"\n\
+             [subagents]\n\
+             default_model = \"deepseek-v4-flash\"\n",
+        );
+        let renamed = migrate_former_model_keys(&mut doc);
+        assert_eq!(renamed.len(), 2, "{renamed:?}");
+        assert!(renamed[0].contains("`default_text_model`"));
+        assert!(renamed[1].contains("`subagents.default_model`"));
+        let rendered = doc.to_string();
+        assert!(
+            rendered.contains("# Main model\nmain_model = \"deepseek-v4-pro\" # trailing\n"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("worker_model = \"deepseek-v4-flash\""),
+            "{rendered}"
+        );
+        assert!(!rendered.contains("default_text_model"), "{rendered}");
+        assert!(!rendered.contains("default_model"), "{rendered}");
+        let parsed: crate::ConfigToml = toml::from_str(&rendered).expect("parses");
+        assert_eq!(parsed.main_model.as_deref(), Some("deepseek-v4-pro"));
+        // Idempotent; the pair stays the resolver's.
+        assert!(migrate_former_model_keys(&mut doc).is_empty());
+        let mut pair: DocumentMut = "main_model = \"a\"\ndefault_text_model = \"b\"\n"
+            .parse()
+            .expect("pair parses");
+        assert!(migrate_former_model_keys(&mut pair).is_empty());
+        assert!(pair.to_string().contains("default_text_model"));
     }
 
     #[cfg(unix)]

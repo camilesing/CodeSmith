@@ -45,13 +45,13 @@
 
 use std::collections::HashSet;
 
-use anyhow::{bail, Context, Result};
-use serde_json::{json, Value};
+use anyhow::{Context, Result, bail};
+use serde_json::{Value, json};
 
 use codesmith_secrets::{SecretSource, Secrets};
 
 use super::log::dlog;
-use super::{rpc_error, rpc_ok, HostState};
+use super::{HostState, rpc_error, rpc_ok};
 
 /// The reference grammar the credentials remote admits (POSIX identifier,
 /// upstream's own `credentialRefSchema`).
@@ -99,7 +99,7 @@ pub async fn describe(args: &Value) -> Value {
             return rpc_error(
                 "gateway/arguments-invalid",
                 "credentials/describe: args must carry a refs array",
-            )
+            );
         }
     };
     if refs.len() > 64 {
@@ -184,7 +184,7 @@ pub async fn set(host: &HostState, args: &Value) -> Value {
             return rpc_error(
                 "gateway/arguments-invalid",
                 format!("credentials/set: {err}"),
-            )
+            );
         }
     };
     let slot = slot_of_ref(&r);
@@ -263,11 +263,7 @@ async fn run_keyring_write(slot: String, value: Option<String>) -> std::result::
                         codesmith_secrets::SecretsError::Io(io)
                             if io.kind() == std::io::ErrorKind::NotFound
                     );
-                    if missing {
-                        Ok(())
-                    } else {
-                        Err(err)
-                    }
+                    if missing { Ok(()) } else { Err(err) }
                 })
                 .map_err(|e| e.to_string()),
         }

@@ -302,10 +302,11 @@ switch from you: while it is open, writes and shell are refused call by call
 `exit_plan_mode` — which you approve like any plan — lifts the refusal
 immediately, so the same turn goes on to implement.
 
-Agent mode is the default for most contribution work. In the REPL it lets
-CodeSmith edit files in the workspace without a prompt: `edit_file`,
-`write_file`, `apply_patch` and `fim_edit` run unprompted while every path
-they name is an ordinary file inside the workspace — the active worktree
+Agent mode is the default for most contribution work. In the REPL and in
+runtime API threads (the desktop's sessions) it lets CodeSmith edit files in
+the workspace without a prompt: `edit_file`, `write_file`, `apply_patch` and
+`fim_edit` run unprompted while every path they name is an ordinary file
+inside the workspace — the active worktree
 included — and you follow each change as an inline diff. The shell belongs to
 the mode the same way — there is no config key: a command the sandbox confines
 to the workspace runs without a prompt, and with no effective sandbox every
@@ -317,9 +318,9 @@ path outside the workspace, and the
 files that decide what later sessions are told or allowed (`AGENTS.md`,
 `CLAUDE.md`, `.claude/`, `.codesmith/`, `skills/`, and `.git/`, whose hooks
 and config run code at your next git command). Opening a sub-agent session does
-not ask. ACP sessions, the runtime API and `codesmith exec` keep asking for
-every write — a client that supervises approvals has to see them — and follow
-the same shell rule.
+not ask. ACP sessions and `codesmith exec` keep asking for every write — a
+client that supervises approvals has to see them — and follow the same shell
+rule.
 
 YOLO mode is for trusted workspaces where you intentionally want the model to
 act without stopping for approvals. Do not use it in a repository you do not

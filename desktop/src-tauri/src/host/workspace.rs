@@ -43,12 +43,12 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use super::log::dlog;
 use super::HostState;
+use super::log::dlog;
 
 /// The persisted sidebar state: `{ "pinned": […], "order": […] }`.
 #[derive(Clone)]
