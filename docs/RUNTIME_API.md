@@ -463,8 +463,11 @@ keeps its aliases and capability flags but takes the catalog's
 the running process resolves `main_model` against a startup snapshot of the
 catalog, so a row added while it runs resolves after a restart. The preset
 snapshot carries `modelCatalog` (the same rows as `{provider, modelId,
-displayName}`) and its `main_model` / `subagents.worker_model` keys are
-`kind: "model"`: `apply` refuses a value the catalog does not list, a
+displayName}`, plus config.toml's single `[providers.<route>] model` as one
+row for every route the catalog lists none for — the row the Models page
+shows a provider configured before the catalog existed) and its `main_model`
+/ `subagents.worker_model` keys are `kind: "model"`: `apply` refuses a value
+the catalog does not list, a
 `main_model` row under another route also writes `provider` (a builtin) or
 `custom_provider` (a custom route; a switch to a builtin drops
 `custom_provider`), and the secondary must be listed under the active

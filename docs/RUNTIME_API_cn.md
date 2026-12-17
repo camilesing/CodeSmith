@@ -438,7 +438,9 @@ flush 也有同样的窗口。
 `context_window`——因此 composer 选择器立刻能选到目录里的模型；而运行中的
 进程对 `main_model` 的解析用的是启动时的目录快照，运行期间新增的行要重启
 后才生效。预设快照带 `modelCatalog`（同样的行，形状为 `{provider, modelId,
-displayName}`），其 `main_model` / `subagents.worker_model` 键为
+displayName}`；目录里没有行的路由，另附 config.toml 的单个
+`[providers.<route>] model` 作为其一行——即 Models 页为早于目录存在就配好的
+provider 显示的那一行），其 `main_model` / `subagents.worker_model` 键为
 `kind: "model"`：`apply` 拒绝目录里没有的值；`main_model` 选中别的路由下
 的行时会一并写入 `provider`（内置）或 `custom_provider`（自定义路由；切到
 内置会清掉 `custom_provider`）；副模型必须列在当前路由下。数据库打不开时

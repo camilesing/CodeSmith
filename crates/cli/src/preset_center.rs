@@ -498,8 +498,10 @@ pub struct PresetSnapshot {
     pub keys: Vec<KeyStateView>,
     /// The available-models catalog the `model`-kind keys pick from, in
     /// stored order (providers lexical, each provider's rows with its default
-    /// first). Empty until the desktop Models page writes one — the pickers
-    /// are then empty and a model write is refused.
+    /// first): the Models page's rows, plus config.toml's single
+    /// `[providers.<route>] model` for a route it cataloged none for
+    /// (`runtime_api::read_model_catalog`). Empty when neither names a model
+    /// — the pickers are then empty and a model write is refused.
     pub model_catalog: Vec<ModelCatalogView>,
     /// Raw user config.toml as a JSON tree (unknown keys visible, secrets
     /// masked) — the generic editor's data.

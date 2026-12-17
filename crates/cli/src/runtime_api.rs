@@ -35,7 +35,7 @@ use crate::automation_manager::{
     AutomationManager, AutomationRecord, AutomationRunRecord, AutomationSchedulerConfig,
     CreateAutomationRequest, SharedAutomationManager, UpdateAutomationRequest, spawn_scheduler,
 };
-use crate::config::Config;
+use crate::config::{ApiProvider, Config};
 use crate::media::base64_len;
 use crate::runtime_threads::{
     CompactThreadRequest, CreateThreadRequest, EditQueuedRequest, EnqueueRequest, EnqueueResponse,
@@ -1843,23 +1843,105 @@ struct ModelEntry {
     context_window: Option<u32>,
 }
 
-/// The available-models catalog for the preset center, read off the store
-/// the process holds. Empty — with a warning — when the store is absent or
-/// unreadable: the preset page still renders, its model pickers empty (the
-/// catalog endpoints themselves refuse; see `catalog_store`).
+/// The available-models catalog for the preset center: the store's rows,
+/// then — for every route the store lists none for — config.toml's single
+/// `[providers.<route>] model` as that route's one row. That is the row the
+/// desktop Models page shows for the same route (desktop `host::llm`
+/// `insert_model_row`), so a provider configured before the catalog existed,
+/// or by hand for the CLI, lists on both pages or neither and the pickers
+/// can select it. A route the Models page cataloged is the store's alone; one
+/// whose rows were all removed carries no `model` mirror either (the page's
+/// `write_models` clears it); one naming no model serves the provider's
+/// default, which is not a model this catalog could name. Absent or
+/// unreadable store — with a warning — leaves the mirrors, so the preset
+/// page still renders (the catalog endpoints themselves refuse; see
+/// `catalog_store`). Known limitation: the mirrors read the process's
+/// load-time `Config`, so a hand-edited `[providers.<route>] model` shows
+/// after a restart, like every provider edit.
 fn read_model_catalog(
     store: Option<&codesmith_state::StateStore>,
+    config: &Config,
 ) -> Vec<codesmith_state::AvailableModel> {
-    match store {
+    let mut rows = match store {
         Some(store) => store.list_available_models().unwrap_or_else(|err| {
             tracing::warn!(
                 %err,
-                "available-models catalog unreadable; the preset model pickers are empty this once"
+                "available-models catalog unreadable; the preset model pickers list config.toml's models only this once"
             );
             Vec::new()
         }),
         None => Vec::new(),
+    };
+    for row in config_model_mirrors(config) {
+        if !rows.iter().any(|stored| stored.provider == row.provider) {
+            rows.push(row);
+        }
     }
+    // `list_available_models`'s listing order, kept whole: providers
+    // lexical, and — the sort being stable — each provider's stored rows in
+    // their stored order.
+    rows.sort_by_key(|row| row.provider.clone());
+    rows
+}
+
+/// config.toml's single model per route — every `[providers.<builtin>]` and
+/// `[[providers.custom]]` entry that names one — as catalog rows.
+fn config_model_mirrors(config: &Config) -> Vec<codesmith_state::AvailableModel> {
+    let mut rows: Vec<codesmith_state::AvailableModel> = ApiProvider::all()
+        .iter()
+        .filter_map(|kind| {
+            let table = config.provider_config_for(*kind)?;
+            mirrored_model_row(
+                kind.as_str(),
+                &table.model,
+                &table.display_model,
+                &table.context_window,
+                &table.vision,
+            )
+        })
+        .collect();
+    if let Some(providers) = config.providers.as_ref() {
+        rows.extend(providers.custom.iter().filter_map(|entry| {
+            mirrored_model_row(
+                &entry.id,
+                &entry.model,
+                &entry.display_model,
+                &entry.context_window,
+                &entry.vision,
+            )
+        }));
+    }
+    rows
+}
+
+/// One route's config.toml single `model` as its catalog row (the same
+/// fields the Models page mirrors into the table); `None` when the route
+/// names none.
+fn mirrored_model_row(
+    route: &str,
+    model: &Option<String>,
+    display_model: &Option<String>,
+    context_window: &Option<u32>,
+    vision: &Option<bool>,
+) -> Option<codesmith_state::AvailableModel> {
+    let model_id = model
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())?
+        .to_string();
+    Some(codesmith_state::AvailableModel {
+        provider: route.to_string(),
+        model_id,
+        display_name: display_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_string),
+        context_window: context_window.map(i64::from),
+        vision: vision.unwrap_or(false),
+        position: 0,
+        updated_at: 0,
+    })
 }
 
 /// `GET /v1/presets` — the preset-center snapshot: tier catalog, selection
@@ -1880,7 +1962,7 @@ async fn preset_snapshot(
             &config,
             &workspace,
             &config_path,
-            &read_model_catalog(store.as_deref()),
+            &read_model_catalog(store.as_deref(), &config),
         )
     })
     .await
@@ -1911,7 +1993,7 @@ async fn preset_apply(
             &config,
             &workspace,
             &config_path,
-            &read_model_catalog(store.as_deref()),
+            &read_model_catalog(store.as_deref(), &config),
         )
     })
     .await
@@ -5211,6 +5293,88 @@ mod tests {
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
 
         handle.abort();
+        Ok(())
+    }
+
+    /// The preset center's catalog mirrors the Models page: a route the
+    /// store lists no row for still offers config.toml's single
+    /// `[providers.<route>] model`, so a provider configured before the
+    /// catalog existed (the CLI's, or a hand-edited file) is selectable —
+    /// where the store alone left every picker on "no models cataloged". A
+    /// cataloged route is the store's alone, a route naming no model adds
+    /// nothing, and the listing keeps the store's order.
+    #[test]
+    fn read_model_catalog_mirrors_config_models_for_uncataloged_routes() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let store = codesmith_state::StateStore::open(Some(tmp.path().join("state.db")))?;
+        let config: Config = toml::from_str(
+            r#"
+            provider = "anthropic"
+
+            [providers.anthropic]
+            model = "glm-5.3-flash"
+            display_model = "GLM-5.3-Flash"
+            context_window = 1_000_000
+            vision = true
+
+            [providers.openai]
+            model = "gpt-4o"
+
+            [providers.ollama]
+
+            [[providers.custom]]
+            id = "acme"
+            base_url = "https://acme.example/v1"
+            model = "acme-1"
+            "#,
+        )?;
+        let stored = |model_id: &str| codesmith_state::AvailableModel {
+            provider: String::new(),
+            model_id: model_id.to_string(),
+            display_name: None,
+            context_window: None,
+            vision: false,
+            position: 0,
+            updated_at: 0,
+        };
+        // The Models page cataloged openai; anthropic, ollama and acme it
+        // never did — anthropic and acme name a model in config.toml, ollama
+        // does not.
+        store.replace_available_models("openai", &[stored("gpt-5-mini"), stored("gpt-5")])?;
+
+        // A fn, not a closure: the borrowed pairs outlive the call.
+        fn listed(rows: &[codesmith_state::AvailableModel]) -> Vec<(&str, &str)> {
+            rows.iter()
+                .map(|row| (row.provider.as_str(), row.model_id.as_str()))
+                .collect()
+        }
+        let rows = read_model_catalog(Some(&store), &config);
+        assert_eq!(
+            listed(&rows),
+            vec![
+                ("acme", "acme-1"),
+                ("anthropic", "glm-5.3-flash"),
+                ("openai", "gpt-5-mini"),
+                ("openai", "gpt-5"),
+            ],
+            "the mirrors join in provider order; a cataloged route keeps its stored rows alone"
+        );
+        let glm = &rows[1];
+        assert_eq!(glm.display_name.as_deref(), Some("GLM-5.3-Flash"));
+        assert_eq!(glm.context_window, Some(1_000_000));
+        assert!(glm.vision);
+        // Without a store — unreadable, or a process that opened none — the
+        // mirrors are the whole catalog, and openai falls back to its
+        // config.toml model like every other route.
+        let rows = read_model_catalog(None, &config);
+        assert_eq!(
+            listed(&rows),
+            vec![
+                ("acme", "acme-1"),
+                ("anthropic", "glm-5.3-flash"),
+                ("openai", "gpt-4o")
+            ]
+        );
         Ok(())
     }
 
