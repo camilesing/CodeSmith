@@ -270,7 +270,7 @@ pub struct StateStore {
 impl StateStore {
     /// Open (or create) a state store at the given database path.
     ///
-    /// If `path` is `None`, the default location (`~/.codesmith/code_smith.db`,
+    /// If `path` is `None`, the default location (`~/.codesmith/state.db`,
     /// overridable via `CODESMITH_HOME`) is used.
     /// The database schema is created automatically if it does not exist.
     pub fn open(path: Option<PathBuf>) -> Result<Self> {
@@ -1607,23 +1607,23 @@ fn default_state_db_path() -> PathBuf {
     if let Ok(val) = std::env::var("CODESMITH_HOME") {
         let trimmed = val.trim();
         if !trimmed.is_empty() {
-            return PathBuf::from(trimmed).join("code_smith.db");
+            return PathBuf::from(trimmed).join("state.db");
         }
     }
     resolve_state_db_path(codesmith_config::codesmith_home().ok())
 }
 
-/// Resolve `~/.codesmith/code_smith.db`, falling back to a relative path when the
+/// Resolve `~/.codesmith/state.db`, falling back to a relative path when the
 /// home directory cannot be determined.
 fn resolve_state_db_path(home: Option<PathBuf>) -> PathBuf {
     // `home` is `codesmith_home()`'s output — already `~/.codesmith` — so
     // joining ".codesmith" again double-nested to
-    // `~/.codesmith/.codesmith/code_smith.db`, silently ignoring any pre-existing
+    // `~/.codesmith/.codesmith/state.db`, silently ignoring any pre-existing
     // state file (persisted thread history appeared lost).
     let Some(home) = home else {
-        return PathBuf::from(".codesmith").join("code_smith.db");
+        return PathBuf::from(".codesmith").join("state.db");
     };
-    home.join("code_smith.db")
+    home.join("state.db")
 }
 
 fn bool_to_i64(value: bool) -> i64 {
@@ -1776,7 +1776,7 @@ mod tests {
     #[test]
     fn workspace_index_round_trips_and_reports_staleness() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let store = StateStore::open(Some(dir.path().join("code_smith.db"))).expect("open");
+        let store = StateStore::open(Some(dir.path().join("state.db"))).expect("open");
 
         assert!(
             store.workspace_index().expect("read empty").is_none(),
@@ -1876,7 +1876,7 @@ mod tests {
     #[test]
     fn workspace_index_preserves_sub_second_precision_and_order() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let store = StateStore::open(Some(dir.path().join("code_smith.db"))).expect("open");
+        let store = StateStore::open(Some(dir.path().join("state.db"))).expect("open");
         // Three sessions inside one millisecond: only the microsecond
         // digits order them — the case a milliseconds column got wrong.
         let base = 1_700_000_000_000_000;
@@ -2028,10 +2028,10 @@ mod tests {
         let raw = tempfile::tempdir().expect("tempdir");
         let codesmith_home = raw.path().join(".codesmith");
         std::fs::create_dir_all(&codesmith_home).expect("mkdir modern");
-        std::fs::write(codesmith_home.join("code_smith.db"), b"").expect("touch db");
+        std::fs::write(codesmith_home.join("state.db"), b"").expect("touch db");
 
         let resolved = resolve_state_db_path(Some(codesmith_home.clone()));
-        assert_eq!(resolved, codesmith_home.join("code_smith.db"));
+        assert_eq!(resolved, codesmith_home.join("state.db"));
     }
 
     #[test]
@@ -2040,21 +2040,21 @@ mod tests {
         let codesmith_home = raw.path().join(".codesmith");
 
         let resolved = resolve_state_db_path(Some(codesmith_home.clone()));
-        assert_eq!(resolved, codesmith_home.join("code_smith.db"));
+        assert_eq!(resolved, codesmith_home.join("state.db"));
     }
 
     #[test]
     fn resolve_without_home_dir_uses_relative_primary() {
         assert_eq!(
             resolve_state_db_path(None),
-            PathBuf::from(".codesmith").join("code_smith.db")
+            PathBuf::from(".codesmith").join("state.db")
         );
     }
 
     #[test]
     fn available_models_replace_per_provider_in_order() {
         let tmp = tempfile::tempdir().expect("tempdir");
-        let store = StateStore::open(Some(tmp.path().join("code_smith.db"))).expect("open");
+        let store = StateStore::open(Some(tmp.path().join("state.db"))).expect("open");
         assert!(store.list_available_models().expect("list").is_empty());
 
         let row = |id: &str, name: Option<&str>, window: Option<i64>, vision| AvailableModel {
@@ -2155,7 +2155,7 @@ mod tests {
     #[test]
     fn available_models_migrate_a_v2_database() {
         let tmp = tempfile::tempdir().expect("tempdir");
-        let path = tmp.path().join("code_smith.db");
+        let path = tmp.path().join("state.db");
         // A database from before the catalog: schema at v2, no such table.
         {
             let store = StateStore::open(Some(path.clone())).expect("open");

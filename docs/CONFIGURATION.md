@@ -236,7 +236,7 @@ the static model-name table (any `claude-*` id, for instance, resolves to
 switch to another id on it keeps them.
 
 An explicit `main_model` naming a row of the active route's available-models
-catalog (the desktop Models page's list, kept in `~/.codesmith/code_smith.db`)
+catalog (the desktop Models page's list, kept in `~/.codesmith/state.db`)
 outranks that route's `model`: the catalog's first row is mirrored into
 `[providers.<route>] model` as the default a CLI without the catalog
 resolves, and any cataloged row is reachable through `main_model` — how the

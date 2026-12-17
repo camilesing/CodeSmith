@@ -634,25 +634,52 @@ mod tests {
     }
 
     /// The theme envelope must list every built-in preference of the vendored
-    /// `theme-settings.ts`: the client validates its writes against the envelope
-    /// the bridge serves, so a theme the registry accepts but this union omits
-    /// is refused on the bridge path and the row snaps back.
+    /// `theme-settings.ts` (`THEME_PREFERENCES`): the client validates its
+    /// writes against the envelope the bridge serves, so a theme the registry
+    /// accepts but this union omits is refused on the bridge path and the row
+    /// snaps back. Read off the vendored source rather than restated here — a
+    /// vendor sync that adds a preference fails this test until the envelope
+    /// follows. Known limitation: containment only; an envelope value the
+    /// vendored registry does not accept is not this test's to judge.
     #[test]
     fn theme_envelope_lists_every_builtin_preference() {
         let envelope: Value = serde_json::from_str(THEME_SCHEMA).expect("theme schema envelope");
         let root = &envelope["refs"][envelope["uid"].to_string()];
         let union = &envelope["refs"][root["dict"]["preference"].to_string()];
         assert_eq!(union["type"], "union");
-        let values: Vec<&str> = union["list"]
+        let listed: Vec<&str> = union["list"]
             .as_array()
             .expect("union list")
             .iter()
             .map(|id| envelope["refs"][id.to_string()]["value"].as_str().expect("const value"))
             .collect();
-        assert_eq!(
-            values,
-            ["light", "dark", "system", "catppuccin-mocha", "solarized-light"]
-        );
+        let vendored = std::fs::read_to_string(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("..")
+                .join("ui")
+                .join("vendor")
+                .join("@codesmith")
+                .join("client-ui-theme")
+                .join("src")
+                .join("theme-settings.ts"),
+        )
+        .expect("the vendored theme-settings.ts");
+        let (_, rest) = vendored
+            .split_once("THEME_PREFERENCES = [")
+            .expect("THEME_PREFERENCES is declared");
+        let list = rest.split(']').next().expect("the array closes");
+        let builtin: Vec<&str> = list
+            .split(',')
+            .map(|item| item.trim().trim_matches('\''))
+            .filter(|item| !item.is_empty())
+            .collect();
+        assert!(!builtin.is_empty(), "no preferences parsed from {list:?}");
+        for preference in &builtin {
+            assert!(
+                listed.contains(preference),
+                "the envelope omits the vendored preference {preference:?}: {listed:?}"
+            );
+        }
     }
 
     #[test]

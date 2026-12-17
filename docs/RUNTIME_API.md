@@ -448,7 +448,7 @@ tokens but `0.0` cost.
 - `POST /v1/presets/apply`
 
 The available-models catalog is the per-route model list the desktop Models
-page edits (`~/.codesmith/code_smith.db`, table `available_models`).
+page edits (`~/.codesmith/state.db`, table `available_models`).
 `GET /v1/models/catalog` answers every row — `provider`, `model_id`,
 `display_name`, `context_window`, `vision`, `position`, `updated_at` —
 providers in lexical order, each route's rows in stored order (the first is

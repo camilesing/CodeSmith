@@ -214,7 +214,7 @@ Ollama 8,192 等）→ 静态模型名表（例如任何 `claude-*` id 都会解
 上 `/model` 切换到别的 id 后依然生效。
 
 显式 `main_model` 若命中当前路由的可用模型目录（桌面 Models 页维护的列表，
-存于 `~/.codesmith/code_smith.db`）中的某一行，则优先于该路由的 `model`：
+存于 `~/.codesmith/state.db`）中的某一行，则优先于该路由的 `model`：
 目录第一行会镜像进 `[providers.<route>] model`，作为没有目录的 CLI 所解析的
 默认模型；目录里的任意一行都可通过 `main_model` 选用——桌面预设中心正是这样
 选到某个路由的第二个模型。`auto` 以及当前路由目录里没有的 id，仍按上面的

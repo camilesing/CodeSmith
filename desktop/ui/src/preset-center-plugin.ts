@@ -452,7 +452,8 @@ export function create(load: Load): { inject: string[]; apply: (ctx: PluginConte
               value: listed || current === '' ? current : UNCATALOGED,
               onChange: (event: { target: { value: string } }) => {
                 const next = event.target.value
-                props.onChange(next === '' ? null : next === UNCATALOGED ? current : next)
+                if (next === '') props.onChange(null)
+                else props.onChange(next === UNCATALOGED ? current : next)
               },
             },
             React.createElement('option', { value: '' }, props.placeholder ?? t('unset')),

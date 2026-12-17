@@ -426,7 +426,7 @@ flush 也有同样的窗口。
 - `POST /v1/presets/apply`
 
 可用模型目录是桌面 Models 页维护的「每个路由一份」的模型列表
-（`~/.codesmith/code_smith.db`，表 `available_models`）。`GET
+（`~/.codesmith/state.db`，表 `available_models`）。`GET
 /v1/models/catalog` 返回全部行——`provider`、`model_id`、`display_name`、
 `context_window`、`vision`、`position`、`updated_at`——provider 按字典序，
 每个路由的行按存储顺序（第一行是该路由的默认模型）。`PUT

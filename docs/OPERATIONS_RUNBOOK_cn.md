@@ -85,7 +85,7 @@
 `codesmith app-server`（以及 `codesmith-app-server` 二进制）把两个状态文件都放在
 `$CODESMITH_HOME`（默认 `~/.codesmith/`）下。`--config` 只选择配置文件——它不改变状态的位置：
 
-- `~/.codesmith/code_smith.db` —— 线程与任务存储，以及可用模型目录
+- `~/.codesmith/state.db` —— 线程与任务存储，以及可用模型目录
 - `~/.codesmith/events.jsonl` —— 钩子事件日志
 
 数据库在加入可用模型目录之前名为 `state.db`。它是派生、可重新查询的数据：
@@ -100,7 +100,7 @@
 - 启动时有一行 `warning: app-server ...`，点名一个没有被移动的文件
 
 检查：
-1. `ls -la ~/.codesmith/code_smith.db* ~/.codesmith/events.jsonl`
+1. `ls -la ~/.codesmith/state.db* ~/.codesmith/events.jsonl`
 2. 找旧副本：`--config` 文件旁边，或 app-server 启动目录下的 `.codesmith/`
 
 处置：
