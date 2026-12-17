@@ -758,7 +758,9 @@ fail-loud 并附构建指引；`[desktop] enabled = false` 显式退出。被拉
   仍需要 follow 流才会浮现。
 - 桌面会话遵循与所有宿主相同的 shell 规则——由线程的模式决定，没有对应的
   配置键：`agent` 会话有 shell，沙箱约束在工作区内的命令不弹审批卡直接
-  运行。审批卡来自写工具（`write_file`/`edit_file`）、RLM 内核以及沙箱
+  运行；`workspace-write` 预设下对工作区内普通文件的写入
+  （`write_file`/`edit_file`）同样不弹审批卡，与 REPL 一致。审批卡来自
+  工作区之外的路径、`.git/` 与 agent 控制面内的写入、RLM 内核以及沙箱
   约束不住的命令。较早版本存下的线程保留其记录的 `allow_shell`，直到它的
   模式被 PATCH。
 - 流统一走每客户端一条 WebSocket（`/api/remote.mux`，即 vendored mux
@@ -795,7 +797,9 @@ fail-loud 并附构建指引；`[desktop] enabled = false` 显式退出。被拉
   瀑布到达、`$events/result` 的 allow/deny 送抵 `/v1/approvals/{id}`、
   journal 记下两笔决定、放行的调用写盘而拒绝的那次保持字节不变）和
   活体 UI（审批卡由瀑布渲染、允许一次执行写入、拒绝把否决回喂给模型，
-  任一决定后卡片与侧栏待审批徽标都退役）。
+  任一决定后卡片与侧栏待审批徽标都退役）。默认 `workspace-write` 预设下，
+  工作区内的 `write_file` 现已直接执行（见上），复现该回合需改用工作区之外的
+  路径。
 - 去品牌改写是文本级的（审计说明见 `vendor_client.py` 模块注释）：未来
   上游若出现依赖品牌字符串长度的偏移量，脚本不会发现——
   `check_brand.py` 管品牌命中，升级上游 commit 时需人工复核偏移。

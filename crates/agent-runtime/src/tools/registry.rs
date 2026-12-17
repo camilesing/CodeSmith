@@ -1360,7 +1360,7 @@ mod tests {
     }
 
     /// Without the posture every write still asks: the library default, and
-    /// what ACP, the runtime API and headless runs keep.
+    /// what ACP and headless runs keep.
     #[test]
     fn workspace_file_writes_ask_unless_the_host_opted_in() {
         let workspace = tempfile::tempdir().expect("tempdir");

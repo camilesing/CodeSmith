@@ -519,6 +519,12 @@ Events are append-only with a global monotonic `seq` for replay/resume.
   `approval.required` at all: clients see no approval card for them, and
   the decision lands as the call's tool result. `approval.required` /
   `approval.decided` only flow when a client decision is awaited.
+- Without `auto_approve` or `trust_mode`, an `agent` thread still runs a write
+  to an ordinary workspace file (`edit_file`, `write_file`, `apply_patch`,
+  `fim_edit`) unprompted — the `workspace-write` posture the desktop picker
+  names — so no `approval.required` is raised for it. A write to a path
+  outside the workspace, under `.git/` or in the agent control plane keeps
+  the approval above.
 
 ### SSE event stream
 

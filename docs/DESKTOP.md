@@ -978,9 +978,12 @@ Known limitations of the current implementation:
 - Desktop sessions follow the same shell rule as every host — the thread's
   mode decides, there is no config key: an `agent` session has the shell, and
   a command the sandbox confines to the workspace runs without an approval
-  card. Approval cards come from write tools (`write_file`/`edit_file`), the
-  RLM kernel and any command the sandbox does not confine. A thread stored by
-  an earlier build keeps its recorded `allow_shell` until its mode is patched.
+  card, and so does an ordinary workspace file write under the `workspace-write`
+  preset (`write_file`/`edit_file`), as in the REPL. Approval cards come from a
+  write to a path outside the workspace, under `.git/` or in the agent control
+  plane, the RLM kernel and any command the sandbox does not confine. A thread
+  stored by an earlier build keeps its recorded `allow_shell` until its mode is
+  patched.
 - Streams ride one WebSocket per client at `/api/remote.mux` (the vendored
   mux client's protocol; unary calls stay HTTP POSTs, as upstream's do), so a
   client holds one bridge connection however many streams it opens — the
@@ -1026,7 +1029,9 @@ Known limitations of the current implementation:
   writes the file and the denied one leaves it byte-identical) and the live
   UI (the approval card renders from the waterfall, 允许一次 executes the
   write and 拒绝 feeds the denial back, the card and the sidebar's pending
-  badge retiring after either decision).
+  badge retiring after either decision). Under the default `workspace-write`
+  preset an in-workspace `write_file` now runs unprompted (see above), so
+  reproducing that round takes a path outside the workspace.
 - The rebrand rewrite is textual (see the audit note in `vendor_client.py`'s
   doc comment): a future upstream offset that depends on a brand string's
   length would not be caught by the script — `check_brand.py` catches the

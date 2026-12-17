@@ -4101,25 +4101,6 @@ impl RuntimeThreadManager {
             }
         }
 
-        // Provider-neutral automatic compaction is enabled by default so
-        // smaller-context thread engines compact before provider hard limits.
-        let compaction = CompactionConfig {
-            enabled: true,
-            model: thread.model.clone(),
-            token_threshold: self.config.compaction_threshold(&thread.model),
-            strategy: self.config.compaction_strategy(),
-            summary_model: self.config.compaction_summary_model(),
-            ..Default::default()
-        };
-        let network_policy = Some(self.config.network_policy_decider());
-        let lsp_config = self
-            .config
-            .lsp
-            .clone()
-            .map(crate::config::LspConfigToml::into_runtime);
-        let settings = crate::settings::Settings::load_off_runtime()
-            .await
-            .unwrap_or_default();
         let runtime_services = crate::tools::spec::RuntimeToolServices {
             task_manager: self
                 .task_manager
@@ -4173,6 +4154,161 @@ impl RuntimeThreadManager {
                 new_shared_goal_state_from_host(Some(objective), budget, completed)
             })
             .unwrap_or_else(new_shared_goal_state);
+        let engine_cfg = self
+            .thread_engine_config(thread, goal_state.clone())
+            .await?;
+
+        let engine = spawn_engine(
+            engine_cfg,
+            &self.config,
+            crate::core::engine::EngineHost {
+                runtime_services,
+                hooks: None,
+                // One engine per thread, one private policy store per
+                // engine: a thread's mod-policy flush must not clobber
+                // another thread's set. The process default stays whatever
+                // a single-engine host, if any, published.
+                policy_store: Some(codesmith_agent::policy::PolicyStore::new()),
+                ..Default::default()
+            },
+        );
+
+        let turns = self.store.list_turns_for_thread(&thread.id)?;
+        // A session-backed thread loads the canonical transcript — tool
+        // calls and compaction edits included — rather than the lossy
+        // text-only projection the turn records hold. Threads with no saved
+        // session (a host without the store, or a pre-write-back thread)
+        // keep the old reconstruction path.
+        let (session_messages, sys_prompt) = match self.load_saved_session(&thread.id).await {
+            Some(saved) => {
+                let system_prompt = saved
+                    .system_prompt
+                    .as_ref()
+                    .map(|text| SystemPrompt::Text(text.clone()))
+                    .or_else(|| {
+                        thread
+                            .system_prompt
+                            .as_ref()
+                            .map(|text| SystemPrompt::Text(text.clone()))
+                    });
+                (saved.messages, system_prompt)
+            }
+            None => (
+                self.reconstruct_messages_from_turns(&turns)?,
+                thread
+                    .system_prompt
+                    .as_ref()
+                    .map(|s| SystemPrompt::Text(s.clone())),
+            ),
+        };
+        // Stored turns were written by another engine (often another
+        // process): their RLM contexts, handles, background work and file
+        // reads are not loaded here, and the next turn tells the model so.
+        let resumed = !session_messages.is_empty();
+        if resumed || sys_prompt.is_some() {
+            engine
+                .send(Op::SyncSession {
+                    session_id: None,
+                    messages: session_messages,
+                    system_prompt: sys_prompt,
+                    system_prompt_override: thread.system_prompt.is_some(),
+                    model: thread.model.clone(),
+                    workspace: thread.workspace.clone(),
+                })
+                .await
+                .map_err(|e| anyhow!("Failed to sync thread session: {e}"))?;
+            if resumed {
+                engine
+                    .send(Op::SessionResumed)
+                    .await
+                    .map_err(|e| anyhow!("Failed to mark the thread resumed: {e}"))?;
+            }
+        }
+
+        let mut active = self.active.lock().await;
+        // Two callers can pass the loaded check above and each build an
+        // engine (the build spans awaits). One engine per thread: the
+        // later build stands down and both share the first. Replacing the
+        // entry instead orphaned the first engine — its reader never
+        // exited, and a turn claimed on it ran with no journal.
+        if let Some(loaded) = active
+            .engines
+            .get(thread.id.as_str())
+            .map(|state| state.engine.clone())
+        {
+            drop(active);
+            let _ = engine.send(Op::Shutdown).await;
+            return Ok(loaded);
+        }
+        let evicted = enforce_lru_capacity(&mut active, self.manager_cfg.max_active_threads);
+        active.engines.insert(
+            thread.id.clone(),
+            ActiveThreadState {
+                engine: engine.clone(),
+                active_turn: None,
+                // Seed the mirror from the record; a restored queue stays
+                // idle until the next enqueue or turn end (resume-idle).
+                queue: thread.queue.clone(),
+                goal_state: goal_state.clone(),
+            },
+        );
+        touch_lru(&mut active.lru, &thread.id);
+        drop(active);
+        for handle in evicted {
+            let _ = handle.send(Op::Shutdown).await;
+        }
+        // The thread's single event reader (round 10 TODO-69b, round 12
+        // TODO-78): owns the engine's event channel for the engine's whole
+        // life, attributes each turn to its claim or materializes it as an
+        // idle-wake record, and forwards idle-time background events into
+        // the thread's event stream.
+        {
+            let manager = Arc::new(self.clone());
+            let thread = thread.clone();
+            let engine = engine.clone();
+            codesmith_agent_runtime::utils::spawn_supervised(
+                "thread-idle-monitor",
+                std::panic::Location::caller(),
+                async move {
+                    manager.run_idle_monitor(thread, engine).await;
+                },
+            );
+        }
+        Ok(engine)
+    }
+
+    /// The `EngineConfig` one runtime thread's engine is built from.
+    ///
+    /// The Agent posture's standing rule on ordinary workspace file writes
+    /// is on for every runtime thread: the desktop's `workspace-write` preset
+    /// (thread mode `agent`, `auto_approve: false`) promised it by name, and
+    /// `tool_setup` scopes the flag to `Agent` + `Suggest` — a write to a
+    /// path outside the workspace, under `.git/` or in the agent control
+    /// plane still asks (`ToolContext::is_unprompted_workspace_write`).
+    async fn thread_engine_config(
+        &self,
+        thread: &ThreadRecord,
+        goal_state: SharedGoalState,
+    ) -> Result<EngineConfig> {
+        // Provider-neutral automatic compaction is enabled by default so
+        // smaller-context thread engines compact before provider hard limits.
+        let compaction = CompactionConfig {
+            enabled: true,
+            model: thread.model.clone(),
+            token_threshold: self.config.compaction_threshold(&thread.model),
+            strategy: self.config.compaction_strategy(),
+            summary_model: self.config.compaction_summary_model(),
+            ..Default::default()
+        };
+        let network_policy = Some(self.config.network_policy_decider());
+        let lsp_config = self
+            .config
+            .lsp
+            .clone()
+            .map(crate::config::LspConfigToml::into_runtime);
+        let settings = crate::settings::Settings::load_off_runtime()
+            .await
+            .unwrap_or_default();
         let engine_cfg = EngineConfig {
             model: thread.model.clone(),
             context_window_override: self.config.context_window_override(),
@@ -4183,9 +4319,7 @@ impl RuntimeThreadManager {
             // monitor below: the monitor owns the engine's event channel
             // while no client turn is running.
             idle_wake: true,
-            // Runtime-API clients supervise approvals over the event stream;
-            // a workspace write still asks them.
-            unprompted_workspace_writes: false,
+            unprompted_workspace_writes: true,
             turn_executor: self.config.turn_executor_id(),
             rhai_loop: self.config.rhai_loop_settings(),
             notes_path: self.config.notes_path(),
@@ -4315,124 +4449,7 @@ impl RuntimeThreadManager {
             // completeness.
             open_tickets_note: None,
         };
-
-        let engine = spawn_engine(
-            engine_cfg,
-            &self.config,
-            crate::core::engine::EngineHost {
-                runtime_services,
-                hooks: None,
-                // One engine per thread, one private policy store per
-                // engine: a thread's mod-policy flush must not clobber
-                // another thread's set. The process default stays whatever
-                // a single-engine host, if any, published.
-                policy_store: Some(codesmith_agent::policy::PolicyStore::new()),
-                ..Default::default()
-            },
-        );
-
-        let turns = self.store.list_turns_for_thread(&thread.id)?;
-        // A session-backed thread loads the canonical transcript — tool
-        // calls and compaction edits included — rather than the lossy
-        // text-only projection the turn records hold. Threads with no saved
-        // session (a host without the store, or a pre-write-back thread)
-        // keep the old reconstruction path.
-        let (session_messages, sys_prompt) = match self.load_saved_session(&thread.id).await {
-            Some(saved) => {
-                let system_prompt = saved
-                    .system_prompt
-                    .as_ref()
-                    .map(|text| SystemPrompt::Text(text.clone()))
-                    .or_else(|| {
-                        thread
-                            .system_prompt
-                            .as_ref()
-                            .map(|text| SystemPrompt::Text(text.clone()))
-                    });
-                (saved.messages, system_prompt)
-            }
-            None => (
-                self.reconstruct_messages_from_turns(&turns)?,
-                thread
-                    .system_prompt
-                    .as_ref()
-                    .map(|s| SystemPrompt::Text(s.clone())),
-            ),
-        };
-        // Stored turns were written by another engine (often another
-        // process): their RLM contexts, handles, background work and file
-        // reads are not loaded here, and the next turn tells the model so.
-        let resumed = !session_messages.is_empty();
-        if resumed || sys_prompt.is_some() {
-            engine
-                .send(Op::SyncSession {
-                    session_id: None,
-                    messages: session_messages,
-                    system_prompt: sys_prompt,
-                    system_prompt_override: thread.system_prompt.is_some(),
-                    model: thread.model.clone(),
-                    workspace: thread.workspace.clone(),
-                })
-                .await
-                .map_err(|e| anyhow!("Failed to sync thread session: {e}"))?;
-            if resumed {
-                engine
-                    .send(Op::SessionResumed)
-                    .await
-                    .map_err(|e| anyhow!("Failed to mark the thread resumed: {e}"))?;
-            }
-        }
-
-        let mut active = self.active.lock().await;
-        // Two callers can pass the loaded check above and each build an
-        // engine (the build spans awaits). One engine per thread: the
-        // later build stands down and both share the first. Replacing the
-        // entry instead orphaned the first engine — its reader never
-        // exited, and a turn claimed on it ran with no journal.
-        if let Some(loaded) = active
-            .engines
-            .get(thread.id.as_str())
-            .map(|state| state.engine.clone())
-        {
-            drop(active);
-            let _ = engine.send(Op::Shutdown).await;
-            return Ok(loaded);
-        }
-        let evicted = enforce_lru_capacity(&mut active, self.manager_cfg.max_active_threads);
-        active.engines.insert(
-            thread.id.clone(),
-            ActiveThreadState {
-                engine: engine.clone(),
-                active_turn: None,
-                // Seed the mirror from the record; a restored queue stays
-                // idle until the next enqueue or turn end (resume-idle).
-                queue: thread.queue.clone(),
-                goal_state: goal_state.clone(),
-            },
-        );
-        touch_lru(&mut active.lru, &thread.id);
-        drop(active);
-        for handle in evicted {
-            let _ = handle.send(Op::Shutdown).await;
-        }
-        // The thread's single event reader (round 10 TODO-69b, round 12
-        // TODO-78): owns the engine's event channel for the engine's whole
-        // life, attributes each turn to its claim or materializes it as an
-        // idle-wake record, and forwards idle-time background events into
-        // the thread's event stream.
-        {
-            let manager = Arc::new(self.clone());
-            let thread = thread.clone();
-            let engine = engine.clone();
-            codesmith_agent_runtime::utils::spawn_supervised(
-                "thread-idle-monitor",
-                std::panic::Location::caller(),
-                async move {
-                    manager.run_idle_monitor(thread, engine).await;
-                },
-            );
-        }
-        Ok(engine)
+        Ok(engine_cfg)
     }
 
     /// The live goal state of one thread, loading its engine when evicted.
@@ -7808,6 +7825,28 @@ pub(crate) mod tests {
         Ok(())
     }
 
+    /// A runtime thread's engine opts into the Agent posture's standing rule
+    /// on ordinary workspace file writes. `tool_setup` scopes the flag to
+    /// `Agent` + `Suggest` — the desktop's `workspace-write` preset (thread
+    /// mode `agent`, `auto_approve: false`) — so its `edit_file` on a
+    /// workspace path no longer raises `approval.required`; a path outside
+    /// the workspace, under `.git/` or in the control plane still asks.
+    #[tokio::test]
+    async fn a_runtime_thread_engine_leaves_ordinary_workspace_writes_unprompted() -> Result<()> {
+        let manager = test_manager(test_runtime_dir())?;
+        let thread = manager.create_thread(create_request(Some(false))).await?;
+        assert_eq!(thread.mode, "agent");
+
+        let engine_cfg = manager
+            .thread_engine_config(&thread, new_shared_goal_state())
+            .await?;
+
+        assert!(
+            engine_cfg.unprompted_workspace_writes,
+            "the workspace-write posture must not ask for ordinary workspace writes"
+        );
+        Ok(())
+    }
     /// A posture `PATCH` on a loaded thread reaches the engine without a
     /// turn. The reader's approval auto-decision already read the record
     /// (`idle_wake_turn_honours_a_later_patch_of_auto_approve`), but the

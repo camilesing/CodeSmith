@@ -487,6 +487,10 @@ displayName}`），其 `main_model` / `subagents.worker_model` 键为
   看不到任何审批卡片，决定直接以该调用的工具结果落进会话。
   `approval.required` / `approval.decided` 仅在等待客户端作答时才会
   出现在事件流里。
+- 不开 `auto_approve` / `trust_mode` 的 `agent` 线程，对工作区内普通文件的写入
+  （`edit_file`、`write_file`、`apply_patch`、`fim_edit`）也直接执行——即桌面端
+  预设表里的 `workspace-write` 姿态——不会为它发出 `approval.required`；
+  工作区之外的路径、`.git/` 与 agent 控制面内的写入仍走上面的审批。
 
 ### SSE 事件流
 
