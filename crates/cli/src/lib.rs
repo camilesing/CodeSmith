@@ -7,6 +7,7 @@ use main_root::Cli;
 
 mod acp_server;
 mod app_state;
+mod approval_copy;
 mod approval_grants;
 mod audit;
 mod auto_mode;

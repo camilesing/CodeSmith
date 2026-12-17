@@ -393,6 +393,99 @@ VENDOR_PATCHES: list[dict[str, str]] = [
             "\t\t\t\t\tcommandAttachments: {\n"
         ),
     },
+    # CodeSmith: the approval card offers a third answer, 始终允许, wired to
+    # the runtime's remember flag — which scopes it to the call's family for
+    # the rest of the process (the REPL's [a]). Upstream leaves the slot in
+    # the card but no caller passes it. The plan gate gets no remember-key, as
+    # in the REPL's legend. The desktop host maps the outcome to
+    # POST /v1/approvals/{id} {decision: allow, remember: true}.
+    {
+        "package": "@deepseek-ai/dsh-client-ui-approval",
+        "files": ["src/client/contract/slots.ts"],
+        "find": "export type ApprovalDecision = 'allowed-once' | 'rejected'",
+        "replace": "export type ApprovalDecision = 'allowed-once' | 'allowed-always' | 'rejected'",
+    },
+    {
+        "package": "@deepseek-ai/dsh-client-ui-approval",
+        "files": ["lib/types/client/contract/slots.d.ts"],
+        "find": "export type ApprovalDecision = 'allowed-once' | 'rejected';",
+        "replace": "export type ApprovalDecision = 'allowed-once' | 'allowed-always' | 'rejected';",
+    },
+    {
+        "package": "@deepseek-ai/dsh-client-ui-approval",
+        "files": ["src/client/ApprovalPanel.tsx"],
+        "find": (
+            " * Render the shared card using the tool approval's one-shot decision policy.\n"
+            " * @param props Selector-matched request and standard Slot props.\n"
+            " * @returns The approval composer takeover.\n"
+            " */\n"
+            "export function ApprovalPanel(props: ApprovalComposerProps) {\n"
+            "  const approval = props.matched\n"
+            "  const reason = approval.displayReason === undefined ? approval.reason : props.resolveReason(approval.displayReason)\n"
+            "  return props.renderFactorySlot("
+        ),
+        "replace": (
+            " * Render the shared card with the tool approval's decisions: allow once,\n"
+            " * reject, and — outside the plan gate — allow always. The REPL offers no\n"
+            " * remember-key at the plan gate either: a grant that outlived the plan it\n"
+            " * answered would silence every revision of it.\n"
+            " * @param props Selector-matched request and standard Slot props.\n"
+            " * @returns The approval composer takeover.\n"
+            " */\n"
+            "export function ApprovalPanel(props: ApprovalComposerProps) {\n"
+            "  const approval = props.matched\n"
+            "  const reason = approval.displayReason === undefined ? approval.reason : props.resolveReason(approval.displayReason)\n"
+            "  const onAlways = approval.toolName === 'exit_plan_mode' ? undefined : () => approval.answer('allowed-always')\n"
+            "  return props.renderFactorySlot("
+        ),
+    },
+    {
+        "package": "@deepseek-ai/dsh-client-ui-approval",
+        "files": ["src/client/ApprovalPanel.tsx"],
+        "find": "    onReject: () => approval.answer('rejected'),\n  })",
+        "replace": (
+            "    onReject: () => approval.answer('rejected'),\n"
+            "    ...(onAlways === undefined ? {} : { onAlways }),\n"
+            "  })"
+        ),
+    },
+    {
+        "package": "@deepseek-ai/dsh-client-ui-approval",
+        "files": ["lib/client.js"],
+        "find": "\t\t\t\tonReject: () => approval.answer(\"rejected\")\n\t\t\t});",
+        "replace": (
+            "\t\t\t\tonReject: () => approval.answer(\"rejected\"),\n"
+            "\t\t\t\t...onAlways === void 0 ? {} : { onAlways },\n"
+            "\t\t\t});"
+        ),
+    },
+    {
+        "package": "@deepseek-ai/dsh-client-ui-approval",
+        "files": ["lib/client.js"],
+        "find": (
+            "\t\t\tconst reason = approval.displayReason === void 0 ? approval.reason : "
+            "props.resolveReason(approval.displayReason);\n"
+            "\t\t\treturn props.renderFactorySlot(\"conversation.approval.card\", {"
+        ),
+        "replace": (
+            "\t\t\tconst reason = approval.displayReason === void 0 ? approval.reason : "
+            "props.resolveReason(approval.displayReason);\n"
+            "\t\t\tconst onAlways = approval.toolName === \"exit_plan_mode\" ? void 0 : "
+            "() => approval.answer(\"allowed-always\");\n"
+            "\t\t\treturn props.renderFactorySlot(\"conversation.approval.card\", {"
+        ),
+    },
+    {
+        "package": "@deepseek-ai/dsh-client-ui-approval",
+        "files": ["lib/client.js"],
+        "find": "\t\t* Render the shared card using the tool approval's one-shot decision policy.\n",
+        "replace": (
+            "\t\t* Render the shared card with the tool approval's decisions: allow once,\n"
+            "\t\t* reject, and — outside the plan gate — allow always. The REPL offers no\n"
+            "\t\t* remember-key at the plan gate either: a grant that outlived the plan it\n"
+            "\t\t* answered would silence every revision of it.\n"
+        ),
+    },
 ]
 
 # The composer's model-required copy, per locale: the dictionary source uses

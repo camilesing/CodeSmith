@@ -324,7 +324,8 @@ flush 也有同样的窗口。
 
 **审批**
 - `POST /v1/approvals/{approval_id}`，请求体为
-  `{ "decision": "allow" | "deny", "remember": false }`
+  `{ "decision": "allow" | "deny", "remember": false }`。允许时带 `remember: true`
+  即卡片的「始终允许」，覆盖范围随请求类型而定（见「审批模型」）；拒绝不记任何东西。
 
 **用户输入**
 - `POST /v1/user-input/{thread_id}/{input_id}` —— 解答一个挂起的
@@ -452,7 +453,8 @@ provider 显示的那一行），其 `main_model` / `subagents.worker_model` 键
 
 - **ThreadRecord** —— `id`、`created_at`、`updated_at`、`model`、`workspace`、
   `mode`、`task_id`、`coherence_state`、`system_prompt`、`latest_turn_id`、
-  `latest_response_bookmark`、`archived`、`queue`
+  `latest_response_bookmark`、`archived`、`queue`、`language`（线程首条用户消息
+  判定出的语言主标签——见「审批模型」）
 - **TurnRecord** —— `id`、`thread_id`、`status`（`queued|in_progress|completed|
   failed|interrupted|canceled`）、时间戳、时长、用量、错误摘要
 - **TurnItemRecord** —— `id`、`turn_id`、`kind`（`user_message|agent_message|
@@ -484,6 +486,14 @@ provider 显示的那一行），其 `main_model` / `subagents.worker_model` 键
   `approval.required`（携带请求的 `path`），并挂起 turn 直到客户端通过
   `POST /v1/approvals/{id}` 作答。`remember: true` 会把该路径写入工作区
   信任列表（`/trust add` 的存储）；不带它的允许仅在当前进程内放行。
+- 常规审批允许时带 `remember: true`，运行时记下该调用的分组键——命令族、
+  主机、补丁路径或整个工具，按引擎给调用定的键——在当前进程内有效，
+  即 REPL 的 `[a]` 范围：之后同族的调用不再发 `approval.required`，其他族
+  仍然询问，计划门（`exit_plan_mode`）从不记住。不跨重启持久化。
+- 请求里的 `description` 以线程的语言书写——线程首条用户消息判定出的
+  语言主标签（`ThreadRecord.language`：`zh`、`en`、`ja`、`ko`、`es`、`fr`、
+  `de`、`ru`、`pt`，其余一律英语），与 base prompt 要求模型回复遵循的规则
+  一致。`intent_summary` 存在时是模型自己的话，原样透传。
 - 开启 `auto_approve` 或 `trust_mode` 时，运行时自行裁决被门禁的调用
   （包括工作区外路径的放行），完全不发出 `approval.required`：客户端
   看不到任何审批卡片，决定直接以该调用的工具结果落进会话。

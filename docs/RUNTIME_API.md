@@ -342,7 +342,9 @@ REPL's flush have the same window.
 
 **Approvals**
 - `POST /v1/approvals/{approval_id}` with body
-  `{ "decision": "allow" | "deny", "remember": false }`
+  `{ "decision": "allow" | "deny", "remember": false }`. `remember: true` on
+  an allow is the card's "always allow"; what it covers depends on the
+  request kind (see Approval model). A deny remembers nothing.
 
 **User input**
 - `POST /v1/user-input/{thread_id}/{input_id}` — resolve a pending
@@ -480,7 +482,8 @@ The runtime uses a durable Thread/Turn/Item lifecycle.
 
 - **ThreadRecord** — `id`, `created_at`, `updated_at`, `model`, `workspace`,
   `mode`, `task_id`, `coherence_state`, `system_prompt`, `latest_turn_id`,
-  `latest_response_bookmark`, `archived`, `queue`
+  `latest_response_bookmark`, `archived`, `queue`, `language` (the primary
+  tag its first user message was classified as — see Approval model)
 - **TurnRecord** — `id`, `thread_id`, `status` (`queued|in_progress|completed|
   failed|interrupted|canceled`), timestamps, duration, usage, error summary
 - **TurnItemRecord** — `id`, `turn_id`, `kind` (`user_message|agent_message|
@@ -517,6 +520,18 @@ Events are append-only with a global monotonic `seq` for replay/resume.
   `remember: true` persists the path in the workspace trust list
   (`/trust add`'s store); an allow without it grants the path for this
   process only.
+- An allow with `remember: true` on a regular approval records the call's
+  grouping key — its command family, host, patch paths or the whole tool, as
+  the engine keyed the call — for the rest of the process, the REPL's `[a]`
+  scope: a later call of that family runs with no `approval.required`, other
+  families still ask, and the plan gate (`exit_plan_mode`) never remembers.
+  Nothing is persisted across restarts.
+- The request's `description` is composed in the thread's language — the
+  primary tag its first user message was classified as
+  (`ThreadRecord.language`: `zh`, `en`, `ja`, `ko`, `es`, `fr`, `de`, `ru`,
+  `pt`; English for anything else), the rule the base prompt gives the
+  model's replies. `intent_summary`, when present, is the model's own words
+  and passes through unchanged.
 - With `auto_approve` or `trust_mode` on, the runtime decides gated calls
   — including out-of-workspace path grants — without the user and raises no
   `approval.required` at all: clients see no approval card for them, and

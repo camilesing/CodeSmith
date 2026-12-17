@@ -194,6 +194,15 @@ pub struct ThreadRecord {
     /// additive metadata — older readers ignore it without misinterpretation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// The language the thread's first user message was written in (a
+    /// primary tag: `zh`, `en`, `ja`, …), classified once by
+    /// `approval_copy::detect_language` on the first turn. Host-composed copy
+    /// the runtime shows for this thread — the approval request — follows it,
+    /// the rule the base prompt gives the model's replies. Additive like
+    /// `title`: `None` on records written before it existed, filled by the
+    /// next turn; a sub-agent child inherits its parent's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
     #[serde(default)]
     pub coherence_state: CoherenceState,
     /// Prompts parked while another turn owns the thread — the runtime's
@@ -1412,6 +1421,12 @@ pub struct RuntimeThreadManager {
     task_manager: Arc<StdMutex<Option<crate::task_manager::SharedTaskManager>>>,
     automations: Arc<StdMutex<Option<crate::automation_manager::SharedAutomationManager>>>,
     pending_approvals: Arc<StdMutex<HashMap<String, PendingApproval>>>,
+    /// Per thread, the grouping keys its "always allow" answers covered —
+    /// command families, hosts, patch paths or whole tools, as the engine
+    /// keyed the call. The REPL's `[a]` scope: this process, nothing
+    /// persisted. Checked before an approval card is raised; a thread's
+    /// grants outlive its engine's eviction from the LRU.
+    always_allowed: Arc<StdMutex<HashMap<String, HashSet<String>>>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1455,6 +1470,7 @@ impl RuntimeThreadManager {
             task_manager: Arc::new(StdMutex::new(None)),
             automations: Arc::new(StdMutex::new(None)),
             pending_approvals: Arc::new(StdMutex::new(HashMap::new())),
+            always_allowed: Arc::new(StdMutex::new(HashMap::new())),
         };
         manager.recover_interrupted_state()?;
         Ok(manager)
@@ -1661,31 +1677,40 @@ impl RuntimeThreadManager {
         self.register_pending_approval(approval_id, "")
     }
 
-    async fn remember_thread_auto_approve(&self, thread_id: &str) {
-        let flipped = self
-            .update_thread_record(thread_id, |thread| {
-                if !thread.auto_approve {
-                    thread.auto_approve = true;
-                    thread.updated_at = Utc::now();
-                }
-            })
-            .await;
-        if let Err(err) = flipped {
-            tracing::warn!(
-                "Failed to persist auto_approve flip for thread {}: {}",
-                thread_id,
-                err
-            );
-        }
+    /// The thread's language for copy the runtime composes: the tag its first
+    /// user message was classified as, English for a record that predates the
+    /// field (or no longer loads — an approval must not fail over copy).
+    fn thread_language(&self, thread_id: &str) -> String {
+        self.store
+            .load_thread(thread_id)
+            .ok()
+            .and_then(|thread| thread.language)
+            .unwrap_or_else(|| "en".to_string())
+    }
 
-        {
-            let mut active = self.active.lock().await;
-            if let Some(state) = active.engines.get_mut(thread_id)
-                && let Some(turn) = state.active_turn.as_mut()
-            {
-                turn.auto_approve = true;
-            }
+    /// Record an "always allow" answer: the call's grouping key, for the rest
+    /// of this process — the REPL's `[a]` scope (command family, host, patch
+    /// paths or the whole tool, as the engine keyed the call). The plan gate
+    /// is excluded, as in the REPL's legend: a grant that outlived the plan it
+    /// answered would silence every revision of it.
+    fn remember_always_allowed(&self, thread_id: &str, tool_name: &str, grouping_key: &str) {
+        if tool_name == "exit_plan_mode" {
+            return;
         }
+        if let Ok(mut grants) = self.always_allowed.lock() {
+            let granted = grants.entry(thread_id.to_string()).or_default();
+            crate::interactive::render::record_always_approved(granted, grouping_key);
+        }
+    }
+
+    /// Whether an earlier "always allow" in this process covers a call keyed
+    /// by `grouping_key` (every part of a compound key, as in the REPL).
+    fn always_allowed_for(&self, thread_id: &str, grouping_key: &str) -> bool {
+        self.always_allowed.lock().is_ok_and(|grants| {
+            grants.get(thread_id).is_some_and(|granted| {
+                crate::interactive::render::approval_session_granted(granted, grouping_key)
+            })
+        })
     }
 
     /// Persist an external path the user answered `remember` to a
@@ -1880,6 +1905,7 @@ impl RuntimeThreadManager {
             system_prompt: req.system_prompt,
             task_id: req.task_id,
             title: None,
+            language: None,
             coherence_state: CoherenceState::default(),
             queue: Vec::new(),
             origin: None,
@@ -2937,6 +2963,7 @@ pub fn thread_record_from_session_meta(
         system_prompt,
         task_id: None,
         title: Some(meta.title.trim().to_string()).filter(|t| !t.is_empty()),
+        language: None,
         coherence_state: CoherenceState::default(),
         queue: Vec::new(),
         origin: None,
@@ -3341,6 +3368,12 @@ impl RuntimeThreadManager {
         // waited on the engine load or the route must govern the turn it
         // launches — turning `auto_approve` off is the case that matters.
         thread = self.get_thread(thread_id).await?;
+        // The first user message fixes the thread's language, for the copy the
+        // runtime composes for it (the approval request).
+        let language = thread
+            .language
+            .is_none()
+            .then(|| crate::approval_copy::detect_language(&content));
         let mode = parse_mode(req_mode.as_deref().unwrap_or(&thread.mode));
         // The turn's mode decides its shell. A request that states
         // `allow_shell` itself wins, and a turn that switches mode takes the
@@ -3434,6 +3467,9 @@ impl RuntimeThreadManager {
             self.update_thread_record(thread_id, |thread| {
                 thread.latest_turn_id = Some(turn_id.clone());
                 thread.updated_at = now;
+                if let Some(language) = language {
+                    thread.language.get_or_insert_with(|| language.to_string());
+                }
             })
             .await?;
 
@@ -5407,8 +5443,10 @@ impl RuntimeThreadManager {
                     // answer it through POST /v1/approvals/{id} like any other
                     // approval, instead of the runtime refusing on arrival.
                     let path_text = path.display().to_string();
-                    let description = format!(
-                        "Allow {tool_name} to access a path outside the workspace: {path_text}"
+                    let description = crate::approval_copy::path_request(
+                        &self.thread_language(&thread_id),
+                        &tool_name,
+                        &path_text,
                     );
                     self.emit_event(
                         &thread_id,
@@ -5443,8 +5481,12 @@ impl RuntimeThreadManager {
                 EngineEvent::ApprovalRequired {
                     id,
                     tool_name,
-                    description,
+                    // The tool's own description is English model-facing
+                    // text; the request the user reads is composed below, in
+                    // the thread's language.
+                    description: _,
                     intent_summary,
+                    approval_grouping_key,
                     ..
                 } => {
                     let Some((auto_approve, trust_mode)) =
@@ -5476,6 +5518,15 @@ impl RuntimeThreadManager {
                         continue;
                     }
 
+                    // An "always allow" answered earlier in this process
+                    // covers the call's family — the REPL's `[a]` rule,
+                    // checked before the prompt there too — so no card is
+                    // raised for it.
+                    if self.always_allowed_for(&thread_id, &approval_grouping_key) {
+                        let _ = engine.approve_tool_call(id).await;
+                        continue;
+                    }
+
                     // The user decides: raise the card first, then park.
                     self.emit_event(
                         &thread_id,
@@ -5486,7 +5537,10 @@ impl RuntimeThreadManager {
                             "id": id,
                             "approval_id": id,
                             "tool_name": tool_name,
-                            "description": description,
+                            "description": crate::approval_copy::tool_request(
+                                &self.thread_language(&thread_id),
+                                &tool_name,
+                            ),
                             "intent_summary": intent_summary,
                         }),
                     )
@@ -5498,7 +5552,11 @@ impl RuntimeThreadManager {
                     {
                         Some(ExternalApprovalDecision::Allow { remember }) => {
                             if remember {
-                                self.remember_thread_auto_approve(&thread_id).await;
+                                self.remember_always_allowed(
+                                    &thread_id,
+                                    &tool_name,
+                                    &approval_grouping_key,
+                                );
                             }
                             let _ = engine.approve_tool_call(id).await;
                         }
@@ -6805,6 +6863,7 @@ pub(crate) mod tests {
             system_prompt: None,
             task_id: None,
             title: None,
+            language: None,
             coherence_state: CoherenceState::default(),
             queue: Vec::new(),
             origin: None,
@@ -10139,6 +10198,275 @@ pub(crate) mod tests {
         Ok(())
     }
 
+    /// Poll until the thread has `count` approvals parked on the client.
+    async fn wait_pending_approvals(manager: &RuntimeThreadManager, count: usize) -> Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline && manager.pending_approvals_count() != count {
+            sleep(Duration::from_millis(20)).await;
+        }
+        anyhow::ensure!(
+            manager.pending_approvals_count() == count,
+            "expected {count} pending approvals"
+        );
+        Ok(())
+    }
+
+    /// One gated `tool_name` call keyed `grouping_key`, as the engine raises
+    /// it: the English tool description is the only copy the event carries.
+    fn gated_call(id: &str, tool_name: &str, grouping_key: &str) -> EngineEvent {
+        EngineEvent::ApprovalRequired {
+            approval_key: format!("exact:{id}"),
+            approval_grouping_key: grouping_key.to_string(),
+            id: id.to_string(),
+            tool_name: tool_name.to_string(),
+            description: "the tool's English, model-facing description".to_string(),
+            input: serde_json::json!({}),
+            intent_summary: None,
+        }
+    }
+
+    async fn start_test_turn(
+        manager: &RuntimeThreadManager,
+        thread_id: &str,
+        prompt: &str,
+    ) -> Result<TurnRecord> {
+        manager
+            .start_turn(
+                thread_id,
+                StartTurnRequest {
+                    prompt: prompt.to_string(),
+                    input_summary: None,
+                    model: None,
+                    mode: None,
+                    allow_shell: None,
+                    trust_mode: None,
+                    auto_approve: None,
+                    attachments: Vec::new(),
+                },
+            )
+            .await
+    }
+
+    async fn complete_turn(harness: &mut crate::core::engine::MockEngineHandle) -> Result<()> {
+        harness
+            .tx_event
+            .send(EngineEvent::TurnComplete {
+                usage: Usage::default(),
+                status: TurnOutcomeStatus::Completed,
+                error: None,
+                tool_catalog: None,
+                base_url: None,
+                reported_model: None,
+                failed_attempts: Vec::new(),
+            })
+            .await?;
+        Ok(())
+    }
+
+    /// The approval request is the one piece of host-composed prose the user
+    /// reads; it follows the language of the thread's first message, not the
+    /// tool's English description.
+    #[tokio::test]
+    async fn first_turn_fixes_the_thread_language_and_approval_requests_follow_it() -> Result<()> {
+        let manager = test_manager(test_runtime_dir())?;
+        let thread = manager
+            .create_thread(CreateThreadRequest {
+                model: None,
+                workspace: None,
+                mode: None,
+                allow_shell: None,
+                trust_mode: None,
+                auto_approve: None,
+                archived: false,
+                system_prompt: None,
+                task_id: None,
+            })
+            .await?;
+        let mut harness = install_mock_engine(&manager, &thread.id).await;
+        let turn = start_test_turn(&manager, &thread.id, "帮我跑一下 cargo test").await?;
+        assert!(matches!(
+            harness.rx_op.recv().await,
+            Some(Op::SendMessage { .. })
+        ));
+        assert_eq!(
+            manager.get_thread(&thread.id).await?.language.as_deref(),
+            Some("zh")
+        );
+
+        harness
+            .tx_event
+            .send(gated_call("tool_zh", "rlm_eval", "tool:rlm_eval"))
+            .await?;
+        wait_pending_approvals(&manager, 1).await?;
+        let events = manager.events_since(&thread.id, None)?;
+        let request = events
+            .iter()
+            .rev()
+            .find(|event| event.event == "approval.required")
+            .context("missing approval.required")?;
+        assert_eq!(
+            request.payload["description"],
+            serde_json::json!(crate::approval_copy::tool_request("zh", "rlm_eval"))
+        );
+        assert_eq!(request.payload["tool_name"], "rlm_eval");
+        assert!(manager.deliver_external_approval(
+            "tool_zh",
+            ExternalApprovalDecision::Allow { remember: false },
+        ));
+        assert_eq!(
+            harness.recv_approval_event().await,
+            Some(MockApprovalEvent::Approved {
+                id: "tool_zh".to_string()
+            })
+        );
+
+        harness
+            .tx_event
+            .send(EngineEvent::PathAccessRequired {
+                id: "tool_path".to_string(),
+                tool_name: "read_file".to_string(),
+                path: PathBuf::from("/etc/hosts"),
+            })
+            .await?;
+        wait_pending_approvals(&manager, 1).await?;
+        let events = manager.events_since(&thread.id, None)?;
+        let request = events
+            .iter()
+            .rev()
+            .find(|event| event.event == "approval.required")
+            .context("missing path approval.required")?;
+        assert_eq!(
+            request.payload["description"],
+            serde_json::json!(crate::approval_copy::path_request(
+                "zh",
+                "read_file",
+                "/etc/hosts"
+            ))
+        );
+        assert_eq!(request.payload["path"], "/etc/hosts");
+        assert!(manager.deliver_external_approval(
+            "tool_path",
+            ExternalApprovalDecision::Allow { remember: false },
+        ));
+        assert_eq!(
+            harness.recv_approval_event().await,
+            Some(MockApprovalEvent::Approved {
+                id: "tool_path".to_string()
+            })
+        );
+
+        complete_turn(&mut harness).await?;
+        wait_for_terminal_turn(&manager, &turn.id, Duration::from_secs(2)).await?;
+        // The first message decides: a later English turn keeps the language.
+        let turn = start_test_turn(&manager, &thread.id, "now run clippy").await?;
+        assert!(matches!(
+            harness.rx_op.recv().await,
+            Some(Op::SendMessage { .. })
+        ));
+        assert_eq!(
+            manager.get_thread(&thread.id).await?.language.as_deref(),
+            Some("zh")
+        );
+        complete_turn(&mut harness).await?;
+        wait_for_terminal_turn(&manager, &turn.id, Duration::from_secs(2)).await?;
+        Ok(())
+    }
+
+    /// "Always allow" is the REPL's `[a]`: the call's family stops asking for
+    /// the rest of the process, other families still do, and the plan gate
+    /// never remembers.
+    #[tokio::test]
+    async fn always_allow_grants_the_call_family_for_the_process() -> Result<()> {
+        let manager = test_manager(test_runtime_dir())?;
+        let thread = manager
+            .create_thread(CreateThreadRequest {
+                model: None,
+                workspace: None,
+                mode: None,
+                allow_shell: None,
+                trust_mode: None,
+                auto_approve: None,
+                archived: false,
+                system_prompt: None,
+                task_id: None,
+            })
+            .await?;
+        let mut harness = install_mock_engine(&manager, &thread.id).await;
+        let turn = start_test_turn(&manager, &thread.id, "build it").await?;
+        assert!(matches!(
+            harness.rx_op.recv().await,
+            Some(Op::SendMessage { .. })
+        ));
+
+        harness
+            .tx_event
+            .send(gated_call("tool_build", "exec_shell", "shell:cargo build"))
+            .await?;
+        wait_pending_approvals(&manager, 1).await?;
+        assert!(manager.deliver_external_approval(
+            "tool_build",
+            ExternalApprovalDecision::Allow { remember: true },
+        ));
+        assert_eq!(
+            harness.recv_approval_event().await,
+            Some(MockApprovalEvent::Approved {
+                id: "tool_build".to_string()
+            })
+        );
+
+        // A later call of the same family runs with no card: nothing parks.
+        harness
+            .tx_event
+            .send(gated_call(
+                "tool_build_release",
+                "exec_shell",
+                "shell:cargo build",
+            ))
+            .await?;
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), harness.recv_approval_event()).await?,
+            Some(MockApprovalEvent::Approved {
+                id: "tool_build_release".to_string()
+            })
+        );
+        assert_eq!(manager.pending_approvals_count(), 0);
+
+        // Another family, and every revision of the plan, still ask — even
+        // when answered "always".
+        for (id, tool, key) in [
+            ("tool_push", "exec_shell", "shell:git push"),
+            ("tool_plan_1", "exit_plan_mode", "tool:exit_plan_mode"),
+            ("tool_plan_2", "exit_plan_mode", "tool:exit_plan_mode"),
+        ] {
+            harness.tx_event.send(gated_call(id, tool, key)).await?;
+            wait_pending_approvals(&manager, 1).await?;
+            assert!(
+                manager.deliver_external_approval(
+                    id,
+                    ExternalApprovalDecision::Allow { remember: true },
+                )
+            );
+            assert_eq!(
+                harness.recv_approval_event().await,
+                Some(MockApprovalEvent::Approved { id: id.to_string() })
+            );
+        }
+        let events = manager.events_since(&thread.id, None)?;
+        let raised: Vec<&str> = events
+            .iter()
+            .filter(|event| event.event == "approval.required")
+            .filter_map(|event| event.payload["id"].as_str())
+            .collect();
+        assert_eq!(
+            raised,
+            ["tool_build", "tool_push", "tool_plan_1", "tool_plan_2"]
+        );
+
+        complete_turn(&mut harness).await?;
+        wait_for_terminal_turn(&manager, &turn.id, Duration::from_secs(2)).await?;
+        Ok(())
+    }
+
     #[tokio::test]
     async fn approval_required_external_deny_is_denied() -> Result<()> {
         let manager = test_manager(test_runtime_dir())?;
@@ -10569,7 +10897,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn approval_required_remember_flips_thread_auto_approve() -> Result<()> {
+    async fn approval_required_remember_scopes_to_the_call_family_not_the_thread() -> Result<()> {
         let manager = test_manager(test_runtime_dir())?;
         let thread = manager
             .create_thread(CreateThreadRequest {
@@ -10630,15 +10958,20 @@ pub(crate) mod tests {
         ));
         let _ = harness.recv_approval_event().await;
 
+        // The grant covers the call's family (the REPL's `[a]`), never the
+        // whole thread: one "always allow" must not turn every later gated
+        // call in the thread yolo.
         assert!(
-            manager.store.load_thread(&thread.id)?.auto_approve,
-            "remember=true should flip thread auto_approve"
+            !manager.store.load_thread(&thread.id)?.auto_approve,
+            "remember=true must not flip thread auto_approve"
         );
         assert_eq!(
             manager.active_turn_flags(&thread.id, &turn.id).await,
-            Some((true, false)),
-            "remember=true should update the active turn used by subsequent approvals"
+            Some((false, false)),
+            "remember=true leaves the active turn's flags alone"
         );
+        assert!(manager.always_allowed_for(&thread.id, "key3"));
+        assert!(!manager.always_allowed_for(&thread.id, "tool:other"));
 
         harness
             .tx_event
@@ -11188,6 +11521,7 @@ pub(crate) mod tests {
             system_prompt: None,
             task_id: None,
             title: None,
+            language: None,
             coherence_state: CoherenceState::default(),
             queue: Vec::new(),
             origin: None,

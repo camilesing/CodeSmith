@@ -1046,7 +1046,7 @@ async fn events_result(host: &HostState, args: &Value) -> Result<Value> {
     };
     match pending.kind {
         events::InputKind::Approval => {
-            let decision = events::approval_decision(&outcome);
+            let (decision, remember) = events::approval_decision(&outcome);
             // Approving a plan is the plan-mode handoff: the REPL host
             // restores the session mode when it approves exit_plan_mode, and
             // the desktop bridge mirrors that so the next turn can write.
@@ -1072,7 +1072,7 @@ async fn events_result(host: &HostState, args: &Value) -> Result<Value> {
                 .backend
                 .post_settle(
                     &format!("/v1/approvals/{}", pending.input_id),
-                    &json!({ "decision": decision, "remember": false }),
+                    &json!({ "decision": decision, "remember": remember }),
                 )
                 .await
                 .context("deliver approval decision")

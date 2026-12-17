@@ -1187,13 +1187,13 @@
    "dir": "packages/client/ui-approval",
    "entry": "client.js",
    "files": {
-    "lib/client.js": "4acb3923e18cf6287930a8dd273db02778511601f0cd9f955819565860e6b2de",
+    "lib/client.js": "69715e3e521a5459f7ed70de62daea25f89248afb8ab37922f2f2bce163d5920",
     "lib/index.js": "2bc049c333f5f4ace43ce8a7556f67202cb264a7bffb64d9c3d592af9fef656f",
     "lib/types/client/ApprovalCard.d.ts": "754577f2d2ce9b9c6631d6a792c8407161ad48e3b02dd5ef87f33edeac374659",
     "lib/types/client/ApprovalCard.js": "2aed4907b6e4bbf1532d4d50f10673045b2854df4753f051ea2793c552adb0d0",
     "lib/types/client/ApprovalPanel.d.ts": "41be408086fa63ee0bde0f67b70820c2db07a54992a0af70ae1a4ba045399106",
     "lib/types/client/ApprovalPanel.js": "90a221e85ed1bf999af5caf58e9669a719f4513707c85f3606b92b195785e1c4",
-    "lib/types/client/contract/slots.d.ts": "180f2cbfd12748bca20db965eccf81e6b01ab9e06205a59205ffb48ffe69097d",
+    "lib/types/client/contract/slots.d.ts": "9978d394af46b3e5f48da8861f9d7202539bfe25e1cf4b97bd5557dfc18a4711",
     "lib/types/client/contract/slots.js": "6b4696618148258283bcace500af60cc6e47daaac65bec9d253937dc53ee797b",
     "lib/types/client/index.d.ts": "4c5c77a24e8b6f9cccb37b14e5449cf9e74f0c47533f7c99f2474299d75f9fa1",
     "lib/types/client/index.js": "13b746ae75f622884b877c0bb62e13b46ef5ebb0e9ececcc0aaa2ded2284c352",
@@ -1212,14 +1212,19 @@
     "package.json": "711ef585883d3befa1b77188da108cdeeb2b5efcc4edae9e2b0a5f4ab53d34b6",
     "src/client/ApprovalCard.tsx": "9a2b43ea89e68eb15718d82840cfb9cbcd1393043246fe443c5dc75c8b99632c",
     "src/client/ApprovalPanel.module.css": "dc6031efd1ab454a1b6a8aa7f9a8085f2fbc310a3b198a09b6580e20625797db",
-    "src/client/ApprovalPanel.tsx": "0802fbcd054a23fc756cc99f36ddc19865f9163c0dc407c6717404b7181b8a56",
-    "src/client/contract/slots.ts": "02786d7f0af75b4d45de0265857724ca5267c61484dd550e4c35ddfcbbad6b1a",
+    "src/client/ApprovalPanel.tsx": "64d729b6af94dd4edc6fb5ef3b8755f59bb5154f0c708048d54efd789104fbb9",
+    "src/client/contract/slots.ts": "213b0d54388265ef94c14df40b3f28750df234294edd7c09c364f11ac6bb8c2b",
     "src/client/index.ts": "59b7d60cec5627a61dd8cd4ae7db4534a0095019f34de88392745b4e4d622c94",
     "src/client/locales.ts": "2418e63457cf23628b8601b0fe9622953a3de49bd98dd6d71cff96547bf4952e",
     "src/css-modules.d.ts": "1b119eae282e4981c7ee24bbcf0ceafe34d57f6d5e6b148b2b7cc7c09cd89513",
     "src/index.ts": "2902be0eecd4ea5ffd63ec4be2df7516b6854db27717f8a418325bdea27ff3a0"
    },
-   "patched_files": [],
+   "patched_files": [
+    "lib/client.js",
+    "lib/types/client/contract/slots.d.ts",
+    "src/client/ApprovalPanel.tsx",
+    "src/client/contract/slots.ts"
+   ],
    "plugin": true,
    "pruned_deps": [
     "devDependencies:@deepseek-ai/dsh-llm",

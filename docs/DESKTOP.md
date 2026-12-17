@@ -981,9 +981,14 @@ Known limitations of the current implementation:
   card, and so does an ordinary workspace file write under the `workspace-write`
   preset (`write_file`/`edit_file`), as in the REPL. Approval cards come from a
   write to a path outside the workspace, under `.git/` or in the agent control
-  plane, the RLM kernel and any command the sandbox does not confine. A thread
-  stored by an earlier build keeps its recorded `allow_shell` until its mode is
-  patched.
+  plane, the RLM kernel and any command the sandbox does not confine. The
+  runtime composes the card's request in the thread's language (the tag its
+  first user message was classified as); the buttons — 拒绝 / 允许一次 /
+  始终允许 — follow the UI language. 始终允许 is the REPL's `[a]`: the host
+  answers `allow` with `remember: true` and the runtime remembers the call's
+  family for the process; the plan gate (`exit_plan_mode`) offers no
+  remember-key, as in the REPL. A thread stored by an earlier build keeps its
+  recorded `allow_shell` until its mode is patched.
 - Streams ride one WebSocket per client at `/api/remote.mux` (the vendored
   mux client's protocol; unary calls stay HTTP POSTs, as upstream's do), so a
   client holds one bridge connection however many streams it opens — the
@@ -1029,7 +1034,8 @@ Known limitations of the current implementation:
   writes the file and the denied one leaves it byte-identical) and the live
   UI (the approval card renders from the waterfall, 允许一次 executes the
   write and 拒绝 feeds the denial back, the card and the sidebar's pending
-  badge retiring after either decision). Under the default `workspace-write`
+  badge retiring after either decision; 始终允许 posts the same allow with
+  `remember: true`). Under the default `workspace-write`
   preset an in-workspace `write_file` now runs unprompted (see above), so
   reproducing that round takes a path outside the workspace.
 - The rebrand rewrite is textual (see the audit note in `vendor_client.py`'s

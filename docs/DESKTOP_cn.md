@@ -761,7 +761,11 @@ fail-loud 并附构建指引；`[desktop] enabled = false` 显式退出。被拉
   运行；`workspace-write` 预设下对工作区内普通文件的写入
   （`write_file`/`edit_file`）同样不弹审批卡，与 REPL 一致。审批卡来自
   工作区之外的路径、`.git/` 与 agent 控制面内的写入、RLM 内核以及沙箱
-  约束不住的命令。较早版本存下的线程保留其记录的 `allow_shell`，直到它的
+  约束不住的命令。卡片里的请求文案由运行时按线程的语言书写（线程首条用户
+  消息判定出的语言标签）；按钮——拒绝 / 允许一次 / 始终允许——跟随 UI 语言。
+  始终允许即 REPL 的 `[a]`：宿主以 `remember: true` 回答 allow，运行时在
+  当前进程内记住该调用的族；计划门（`exit_plan_mode`）不提供记住键，与 REPL
+  一致。较早版本存下的线程保留其记录的 `allow_shell`，直到它的
   模式被 PATCH。
 - 流统一走每客户端一条 WebSocket（`/api/remote.mux`，即 vendored mux
   客户端的协议；一元调用仍是 HTTP POST，与上游一致），因此无论开多少条
@@ -797,7 +801,8 @@ fail-loud 并附构建指引；`[desktop] enabled = false` 显式退出。被拉
   瀑布到达、`$events/result` 的 allow/deny 送抵 `/v1/approvals/{id}`、
   journal 记下两笔决定、放行的调用写盘而拒绝的那次保持字节不变）和
   活体 UI（审批卡由瀑布渲染、允许一次执行写入、拒绝把否决回喂给模型，
-  任一决定后卡片与侧栏待审批徽标都退役）。默认 `workspace-write` 预设下，
+  任一决定后卡片与侧栏待审批徽标都退役；始终允许以 `remember: true` 发出
+  同样的 allow）。默认 `workspace-write` 预设下，
   工作区内的 `write_file` 现已直接执行（见上），复现该回合需改用工作区之外的
   路径。
 - 去品牌改写是文本级的（审计说明见 `vendor_client.py` 模块注释）：未来
