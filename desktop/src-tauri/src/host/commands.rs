@@ -38,16 +38,16 @@
 //!   compact route is 202-then-async, so the outcome (counts, failure)
 //!   arrives with the turn, not in this RPC's text.
 
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context, Result};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
+use super::HostState;
 use super::permissions;
 use super::sessions;
 use super::workspace::OpError;
-use super::HostState;
 
 /// The vendored builtin definition id for `/compact` — the rebrand of the
 /// upstream command-compact plugin (provenance in `ui/vendor/VENDOR.json`).
@@ -570,7 +570,7 @@ async fn command_attachments(
             other => {
                 return Err(format!(
                     "commands/execute: unknown attachment type {other:?}"
-                ))
+                ));
             }
         }
     }

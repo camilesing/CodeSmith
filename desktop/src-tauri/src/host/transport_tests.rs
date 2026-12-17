@@ -14,19 +14,19 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use axum::extract::{Path, State};
-use axum::response::sse::{Event, Sse};
 use axum::response::IntoResponse;
+use axum::response::sse::{Event, Sse};
 use axum::routing::{get, patch, post};
 use axum::{Json, Router};
 use futures_util::{SinkExt, StreamExt};
-use serde_json::{json, Value};
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use tokio_tungstenite::tungstenite::http::Request;
-use tokio_tungstenite::tungstenite::Message;
+use serde_json::{Value, json};
 use tokio_tungstenite::MaybeTlsStream;
 use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::Request;
 
-use super::{bridge_router, HostState, SharedHost};
+use super::{HostState, SharedHost, bridge_router};
 
 // === The scripted fake runtime ===
 
@@ -875,10 +875,7 @@ async fn inline_images_inside_the_attachment_budget_reach_the_gate() {
     assert_eq!(sent["ok"], json!(true), "{sent}");
     let posts = fake.queue_posts.lock().unwrap().clone();
     assert_eq!(posts.len(), 1, "the message reached the runtime: {posts:?}");
-    assert_eq!(
-        posts[0]["attachments"].as_array().map(Vec::len),
-        Some(2)
-    );
+    assert_eq!(posts[0]["attachments"].as_array().map(Vec::len), Some(2));
 
     // 17.6 MiB: past the budget and under the ceiling — the gate names the
     // budget, where the transport used to refuse the body outright.

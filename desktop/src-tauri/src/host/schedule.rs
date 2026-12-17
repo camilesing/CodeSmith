@@ -28,13 +28,13 @@
 
 use std::sync::OnceLock;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use chrono::{Offset as _, Timelike};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
+use super::HostState;
 use super::log::dlog;
 use super::workspace::OpError;
-use super::HostState;
 
 /// The weekday codes RRULE uses, Monday-first to match the upstream input.
 const WEEKDAY_CODES: [&str; 7] = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"];
@@ -270,9 +270,13 @@ fn validate_automation_rule(rule: &str) -> Result<String> {
                 )),
                 (None, None) => {
                     let (hour, minute) = dtstart_clock(rule)?;
-                    Ok(format!("FREQ=WEEKLY;BYDAY={days};BYHOUR={hour};BYMINUTE={minute}"))
+                    Ok(format!(
+                        "FREQ=WEEKLY;BYDAY={days};BYHOUR={hour};BYMINUTE={minute}"
+                    ))
                 }
-                _ => bail!("CodeSmith WEEKLY automations need both BYHOUR and BYMINUTE, or a DTSTART clock"),
+                _ => bail!(
+                    "CodeSmith WEEKLY automations need both BYHOUR and BYMINUTE, or a DTSTART clock"
+                ),
             }
         }
         // The task page's "every day" arrives as FREQ=DAILY;INTERVAL=1 at a

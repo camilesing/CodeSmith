@@ -31,10 +31,10 @@
 
 use std::path::{Path, PathBuf};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
-use super::log::dlog;
 use super::HostState;
+use super::log::dlog;
 
 /// Bytes a file's diff may serve before the comparison degrades (upstream's
 /// `maxFileBytes` default).
@@ -550,10 +550,10 @@ pub struct ChangesQuery {
 pub mod route {
     use super::*;
 
-    use axum::extract::{Query, State};
-    use axum::http::{header, HeaderValue, StatusCode};
-    use axum::response::{IntoResponse, Response};
     use axum::Json;
+    use axum::extract::{Query, State};
+    use axum::http::{HeaderValue, StatusCode, header};
+    use axum::response::{IntoResponse, Response};
     use serde::Deserialize;
 
     #[derive(Deserialize)]

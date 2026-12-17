@@ -3,12 +3,12 @@
 //! skills catalog and the control projections — translated onto
 //! `codesmith serve --http`.
 
-use anyhow::{anyhow, bail, Context, Result};
-use serde_json::{json, Value};
+use anyhow::{Context, Result, anyhow, bail};
+use serde_json::{Value, json};
 use std::sync::Arc;
 
 use super::log::dlog;
-use super::mapper::{replay_events, SessionMapper};
+use super::mapper::{SessionMapper, replay_events};
 use super::permissions;
 use super::workspace::OpError;
 use super::{HostState, SharedHost};

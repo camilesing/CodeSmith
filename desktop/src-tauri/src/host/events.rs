@@ -23,7 +23,7 @@
 //! absent (the runtime event carries no tool call id) and `reason` carries
 //! the description.
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// A pending waterfall awaiting its `$events/result`. The frame is kept so a
 /// newly opened `$events` stream can be handed the still-pending requests

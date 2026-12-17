@@ -45,14 +45,14 @@ use std::time::Duration;
 use portable_pty::{
     Child, ChildKiller, CommandBuilder, MasterPty, NativePtySystem, PtySize, PtySystem,
 };
-use serde_json::{json, Value};
-use tokio::sync::{mpsc, Notify};
+use serde_json::{Value, json};
+use tokio::sync::{Notify, mpsc};
 use vt100::Parser;
 
 use super::files;
 use super::mux::UplinkFrame;
 use super::open_in_app::is_secret_env;
-use super::{rpc_error, rpc_ok, stream_failure, HostState};
+use super::{HostState, rpc_error, rpc_ok, stream_failure};
 
 /// Upstream's deployment defaults (`TerminalController.Config`), mirrored.
 const MAX_TERMINALS: usize = 8;
@@ -698,10 +698,9 @@ pub async fn shells(_host: &HostState, args: &Value) -> Value {
     let shells = tokio::task::spawn_blocking(discover_shells)
         .await
         .unwrap_or_default();
-    rpc_ok(json!(shells
-        .iter()
-        .map(ShellProfile::json)
-        .collect::<Vec<_>>()))
+    rpc_ok(json!(
+        shells.iter().map(ShellProfile::json).collect::<Vec<_>>()
+    ))
 }
 
 /// `terminal/list`: the session's retained terminals (exited ones included —
@@ -931,7 +930,7 @@ pub async fn rename(host: &HostState, args: &Value) -> Value {
             return rpc_error(
                 "gateway/arguments-invalid",
                 "terminal/rename: agentId, id and title are required",
-            )
+            );
         }
     };
     let title = title.trim().to_string();
@@ -970,7 +969,7 @@ pub async fn close(host: &HostState, args: &Value) -> Value {
             return rpc_error(
                 "gateway/arguments-invalid",
                 "terminal/close: agentId and id are required",
-            )
+            );
         }
     };
     let terminal = {
@@ -1053,7 +1052,7 @@ pub async fn retain(host: &HostState, args: &Value, tx: &mpsc::Sender<Value>) ->
             return Err(stream_failure(
                 "gateway/arguments-invalid",
                 "terminal/retain: sessionId and id are required",
-            ))
+            ));
         }
     };
     let present = {
@@ -1089,7 +1088,7 @@ pub async fn attach(
             return Err(stream_failure(
                 "gateway/arguments-invalid",
                 "terminal/attach: agentId and id are required",
-            ))
+            ));
         }
     };
     let terminal = {
@@ -1104,7 +1103,7 @@ pub async fn attach(
                 return Err(stream_failure(
                     "terminal/unavailable",
                     "Terminal no longer exists in this Session",
-                ))
+                ));
             }
         }
     };
