@@ -1761,6 +1761,149 @@ VENDOR_PATCHES.extend(
     ]
 )
 
+# The composer's activity pill (client-ui-chat StatsPills) reads the desktop
+# bridge's `agentActivity` projection — the live agent concurrency (the main
+# agent while its turn is open plus the running sub-agents) — as a reading
+# beside the turn/step counts, in Detailed and Compact alike. The pill code
+# and the reading's copy in every dictionary; the src and the built bundle
+# carry the same change.
+VENDOR_PATCHES.extend(
+    [
+        {
+            "package": "@deepseek-ai/dsh-client-ui-chat",
+            "files": ["src/client/chat/StatsPills.tsx"],
+            "find": "// Type-only: merges the sessionStats key into SessionProjectionMap for useProjection.\nimport type {} from '@deepseek-ai/dsh-session-stats/client'",
+            "replace": "// Type-only: merges the sessionStats key into SessionProjectionMap for useProjection.\nimport type {} from '@deepseek-ai/dsh-session-stats/client'\n// Type-only: the module SessionProjectionMap lives in.\nimport type {} from '@deepseek-ai/dsh-session-projection/types'",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-chat",
+            "files": ["src/client/chat/StatsPills.tsx"],
+            "find": "import css from './StatsPills.module.css'\nimport dialogCss from './stat-dialog.module.css'\n",
+            "replace": "import css from './StatsPills.module.css'\nimport dialogCss from './stat-dialog.module.css'\n\ndeclare module '@deepseek-ai/dsh-session-projection/types' {\n  interface SessionProjectionMap {\n    /**\n     * The desktop bridge's live agent concurrency (CodeSmith-only, not an\n     * upstream unit): `running` counts the main agent while its turn is open\n     * plus the running sub-agents, `subagents` the sub-agent share alone.\n     */\n    agentActivity: { readonly running: number; readonly subagents: number }\n  }\n}\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-chat",
+            "files": ["src/client/chat/StatsPills.tsx"],
+            "find": "/** One or two reading segments, visually joined by a separator glyph. */\nfunction reading(first: string, second: string | null): Pick<PillContent, 'label' | 'text'> {\n  if (second === null) return { label: first, text: first }\n  return {\n    label: (\n      <>\n        {first}\n        <span className={css.sep} aria-hidden>·</span>\n        {second}\n      </>\n    ),\n    text: `${first} · ${second}`,\n  }\n}",
+            "replace": "/**\n * The shown reading segments, visually joined by a separator glyph. A null\n * segment is absent; with every segment null the reading has no text and the\n * caller renders nothing.\n */\nfunction reading(...parts: (string | null)[]): Pick<PillContent, 'label' | 'text'> {\n  const shown = parts.filter((part): part is string => part !== null)\n  const [first = '', ...rest] = shown\n  let label: ReactNode = first\n  for (const part of rest) {\n    label = (\n      <>\n        {label}\n        <span className={css.sep} aria-hidden>·</span>\n        {part}\n      </>\n    )\n  }\n  return { label, text: shown.join(' · ') }\n}",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-chat",
+            "files": ["src/client/chat/StatsPills.tsx"],
+            "find": "/**\n * Turn and step counts with whole-session speed, opening the time and speed\n * dialog; Compact keeps only the speed reading.\n */\nexport const ActivityPill = memo(function ActivityPill({ useChat, useProjection, usePerformanceUsage, t }: StatPillProps) {\n  const mode = usePerformanceUsage(value => value)\n  const stats = useSessionStats(useChat, useProjection)\n  const speed = stats.decodeMs > 0 ? decodeSpeed(stats, t) : null\n  const icon = <IconGaugeOutlineRegular />\n  if (mode === 'compact') return speed === null ? null : <PlainPill stat=\"activity\" icon={icon} {...reading(speed, null)} />\n  if (stats.steps === 0) return null\n  const counts = t('stats.counts', { turns: stats.turns, steps: stats.steps })\n  const content: PillContent = { stat: 'activity', icon, ...reading(counts, speed) }",
+            "replace": "/**\n * Live agent concurrency (the bridge's `agentActivity`: the main agent while\n * its turn is open plus the running sub-agents; absent at rest), turn and\n * step counts and whole-session speed, opening the time and speed dialog.\n * Compact keeps the live readings (agents, speed).\n */\nexport const ActivityPill = memo(function ActivityPill({ useChat, useProjection, usePerformanceUsage, t }: StatPillProps) {\n  const mode = usePerformanceUsage(value => value)\n  const stats = useSessionStats(useChat, useProjection)\n  const speed = stats.decodeMs > 0 ? decodeSpeed(stats, t) : null\n  const agents = useProjection('agentActivity')?.running ?? 0\n  const agentsText = agents > 0\n    ? t(agents === 1 ? 'stats.agentsRunning.one' : 'stats.agentsRunning.other', { count: agents })\n    : null\n  const icon = <IconGaugeOutlineRegular />\n  if (mode === 'compact') {\n    const live = reading(agentsText, speed)\n    return live.text === '' ? null : <PlainPill stat=\"activity\" icon={icon} {...live} />\n  }\n  // Before the first step settles only the live count reads: the counts would say 0 turns 0 steps.\n  if (stats.steps === 0) {\n    return agentsText === null ? null : <PlainPill stat=\"activity\" icon={icon} {...reading(agentsText)} />\n  }\n  const counts = t('stats.counts', { turns: stats.turns, steps: stats.steps })\n  const content: PillContent = { stat: 'activity', icon, ...reading(agentsText, counts, speed) }",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-chat",
+            "files": ["lib/client.js"],
+            "find": "\t\t/** One or two reading segments, visually joined by a separator glyph. */\n\t\tfunction reading(first, second) {\n\t\t\tif (second === null) return {\n\t\t\t\tlabel: first,\n\t\t\t\ttext: first\n\t\t\t};\n\t\t\treturn {\n\t\t\t\tlabel: (0, react_jsx_runtime.jsxs)(react_jsx_runtime.Fragment, { children: [\n\t\t\t\t\tfirst,\n\t\t\t\t\t(0, react_jsx_runtime.jsx)(\"span\", {\n\t\t\t\t\t\tclassName: StatsPills_module_css_default.sep,\n\t\t\t\t\t\t\"aria-hidden\": true,\n\t\t\t\t\t\tchildren: \"·\"\n\t\t\t\t\t}),\n\t\t\t\t\tsecond\n\t\t\t\t] }),\n\t\t\t\ttext: `${first} · ${second}`\n\t\t\t};\n\t\t}",
+            "replace": "\t\t/**\n\t\t* The shown reading segments, visually joined by a separator glyph. A null\n\t\t* segment is absent; with every segment null the reading has no text and the\n\t\t* caller renders nothing.\n\t\t*/\n\t\tfunction reading(...parts) {\n\t\t\tconst shown = parts.filter((part) => part !== null);\n\t\t\tconst [first = \"\", ...rest] = shown;\n\t\t\tlet label = first;\n\t\t\tfor (const part of rest) {\n\t\t\t\tlabel = (0, react_jsx_runtime.jsxs)(react_jsx_runtime.Fragment, { children: [\n\t\t\t\t\tlabel,\n\t\t\t\t\t(0, react_jsx_runtime.jsx)(\"span\", {\n\t\t\t\t\t\tclassName: StatsPills_module_css_default.sep,\n\t\t\t\t\t\t\"aria-hidden\": true,\n\t\t\t\t\t\tchildren: \"·\"\n\t\t\t\t\t}),\n\t\t\t\t\tpart\n\t\t\t\t] });\n\t\t\t}\n\t\t\treturn { label, text: shown.join(\" · \") };\n\t\t}",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-chat",
+            "files": ["lib/client.js"],
+            "find": "\t\t/**\n\t\t* Turn and step counts with whole-session speed, opening the time and speed\n\t\t* dialog; Compact keeps only the speed reading.\n\t\t*/\n\t\tconst ActivityPill = (0, react.memo)(function ActivityPill({ useChat, useProjection, usePerformanceUsage, t }) {\n\t\t\tconst mode = usePerformanceUsage((value) => value);\n\t\t\tconst stats = useSessionStats(useChat, useProjection);\n\t\t\tconst speed = stats.decodeMs > 0 ? decodeSpeed(stats, t) : null;\n\t\t\tconst icon = (0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.IconGaugeOutlineRegular, {});\n\t\t\tif (mode === \"compact\") return speed === null ? null : (0, react_jsx_runtime.jsx)(PlainPill, {\n\t\t\t\tstat: \"activity\",\n\t\t\t\ticon,\n\t\t\t\t...reading(speed, null)\n\t\t\t});\n\t\t\tif (stats.steps === 0) return null;\n\t\t\tconst counts = t(\"stats.counts\", {\n\t\t\t\tturns: stats.turns,\n\t\t\t\tsteps: stats.steps\n\t\t\t});\n\t\t\tconst content = {\n\t\t\t\tstat: \"activity\",\n\t\t\t\ticon,\n\t\t\t\t...reading(counts, speed)\n\t\t\t};",
+            "replace": "\t\t/**\n\t\t* Live agent concurrency (the bridge's `agentActivity`: the main agent while\n\t\t* its turn is open plus the running sub-agents; absent at rest), turn and\n\t\t* step counts and whole-session speed, opening the time and speed dialog.\n\t\t* Compact keeps the live readings (agents, speed).\n\t\t*/\n\t\tconst ActivityPill = (0, react.memo)(function ActivityPill({ useChat, useProjection, usePerformanceUsage, t }) {\n\t\t\tconst mode = usePerformanceUsage((value) => value);\n\t\t\tconst stats = useSessionStats(useChat, useProjection);\n\t\t\tconst speed = stats.decodeMs > 0 ? decodeSpeed(stats, t) : null;\n\t\t\tconst agents = useProjection(\"agentActivity\")?.running ?? 0;\n\t\t\tconst agentsText = agents > 0 ? t(agents === 1 ? \"stats.agentsRunning.one\" : \"stats.agentsRunning.other\", { count: agents }) : null;\n\t\t\tconst icon = (0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.IconGaugeOutlineRegular, {});\n\t\t\tif (mode === \"compact\") {\n\t\t\t\tconst live = reading(agentsText, speed);\n\t\t\t\treturn live.text === \"\" ? null : (0, react_jsx_runtime.jsx)(PlainPill, {\n\t\t\t\t\tstat: \"activity\",\n\t\t\t\t\ticon,\n\t\t\t\t\t...live\n\t\t\t\t});\n\t\t\t}\n\t\t\t// Before the first step settles only the live count reads: the counts would say 0 turns 0 steps.\n\t\t\tif (stats.steps === 0) {\n\t\t\t\treturn agentsText === null ? null : (0, react_jsx_runtime.jsx)(PlainPill, {\n\t\t\t\t\tstat: \"activity\",\n\t\t\t\t\ticon,\n\t\t\t\t\t...reading(agentsText)\n\t\t\t\t});\n\t\t\t}\n\t\t\tconst counts = t(\"stats.counts\", {\n\t\t\t\tturns: stats.turns,\n\t\t\t\tsteps: stats.steps\n\t\t\t});\n\t\t\tconst content = {\n\t\t\t\tstat: \"activity\",\n\t\t\t\ticon,\n\t\t\t\t...reading(agentsText, counts, speed)\n\t\t\t};",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-chat",
+            "files": ["src/client/locale.ts"],
+            "find": "  'stats.counts': '{turns} 轮 {steps} 步',\n",
+            "replace": "  'stats.counts': '{turns} 轮 {steps} 步',\n  'stats.agentsRunning.one': '{count} 个 agent 运行中',\n  'stats.agentsRunning.other': '{count} 个 agent 运行中',\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-chat",
+            "files": ["src/client/locale.ts"],
+            "find": "  'stats.counts': '{turns} turns {steps} steps',\n",
+            "replace": "  'stats.counts': '{turns} turns {steps} steps',\n  'stats.agentsRunning.one': '{count} agent running',\n  'stats.agentsRunning.other': '{count} agents running',\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-chat",
+            "files": ["src/client/locale.ts"],
+            "find": "  'stats.counts': '{turns}ターン {steps}ステップ',\n",
+            "replace": "  'stats.counts': '{turns}ターン {steps}ステップ',\n  'stats.agentsRunning.one': '{count} エージェントが実行中',\n  'stats.agentsRunning.other': '{count} エージェントが実行中',\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-chat",
+            "files": ["src/client/locale.ts"],
+            "find": "  'stats.counts': '{turns} turnos, {steps} pasos',\n",
+            "replace": "  'stats.counts': '{turns} turnos, {steps} pasos',\n  'stats.agentsRunning.one': '{count} agente en ejecución',\n  'stats.agentsRunning.other': '{count} agentes en ejecución',\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-chat",
+            "files": ["src/client/locale.ts"],
+            "find": "  'stats.counts': '{turns} tours, {steps} étapes',\n",
+            "replace": "  'stats.counts': '{turns} tours, {steps} étapes',\n  'stats.agentsRunning.one': '{count} agent en cours d’exécution',\n  'stats.agentsRunning.other': '{count} agents en cours d’exécution',\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-chat",
+            "files": ["src/client/locale.ts"],
+            "find": "  'stats.counts': '{turns} Runden, {steps} Schritte',\n",
+            "replace": "  'stats.counts': '{turns} Runden, {steps} Schritte',\n  'stats.agentsRunning.one': '{count} Agent läuft',\n  'stats.agentsRunning.other': '{count} Agenten laufen',\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-chat",
+            "files": ["src/client/locale.ts"],
+            "find": "  'stats.counts': 'Ходов: {turns}, шагов: {steps}',\n",
+            "replace": "  'stats.counts': 'Ходов: {turns}, шагов: {steps}',\n  'stats.agentsRunning.one': 'Агентов работает: {count}',\n  'stats.agentsRunning.other': 'Агентов работает: {count}',\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-chat",
+            "files": ["src/client/locale.ts"],
+            "find": "  'stats.counts': '{turns} turnos, {steps} etapas',\n",
+            "replace": "  'stats.counts': '{turns} turnos, {steps} etapas',\n  'stats.agentsRunning.one': '{count} agente em execução',\n  'stats.agentsRunning.other': '{count} agentes em execução',\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-chat",
+            "files": ["lib/client.js"],
+            "find": "\t\t\t\"stats.counts\": \"{turns} 轮 {steps} 步\",\n",
+            "replace": "\t\t\t\"stats.counts\": \"{turns} 轮 {steps} 步\",\n\t\t\t\"stats.agentsRunning.one\": \"{count} 个 agent 运行中\",\n\t\t\t\"stats.agentsRunning.other\": \"{count} 个 agent 运行中\",\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-chat",
+            "files": ["lib/client.js"],
+            "find": "\t\t\t\"stats.counts\": \"{turns} turns {steps} steps\",\n",
+            "replace": "\t\t\t\"stats.counts\": \"{turns} turns {steps} steps\",\n\t\t\t\"stats.agentsRunning.one\": \"{count} agent running\",\n\t\t\t\"stats.agentsRunning.other\": \"{count} agents running\",\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-chat",
+            "files": ["lib/client.js"],
+            "find": "\t\t\t\"stats.counts\": \"{turns}ターン {steps}ステップ\",\n",
+            "replace": "\t\t\t\"stats.counts\": \"{turns}ターン {steps}ステップ\",\n\t\t\t\"stats.agentsRunning.one\": \"{count} エージェントが実行中\",\n\t\t\t\"stats.agentsRunning.other\": \"{count} エージェントが実行中\",\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-chat",
+            "files": ["lib/client.js"],
+            "find": "\t\t\t\"stats.counts\": \"{turns} turnos, {steps} pasos\",\n",
+            "replace": "\t\t\t\"stats.counts\": \"{turns} turnos, {steps} pasos\",\n\t\t\t\"stats.agentsRunning.one\": \"{count} agente en ejecución\",\n\t\t\t\"stats.agentsRunning.other\": \"{count} agentes en ejecución\",\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-chat",
+            "files": ["lib/client.js"],
+            "find": "\t\t\t\"stats.counts\": \"{turns} tours, {steps} étapes\",\n",
+            "replace": "\t\t\t\"stats.counts\": \"{turns} tours, {steps} étapes\",\n\t\t\t\"stats.agentsRunning.one\": \"{count} agent en cours d’exécution\",\n\t\t\t\"stats.agentsRunning.other\": \"{count} agents en cours d’exécution\",\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-chat",
+            "files": ["lib/client.js"],
+            "find": "\t\t\t\"stats.counts\": \"{turns} Runden, {steps} Schritte\",\n",
+            "replace": "\t\t\t\"stats.counts\": \"{turns} Runden, {steps} Schritte\",\n\t\t\t\"stats.agentsRunning.one\": \"{count} Agent läuft\",\n\t\t\t\"stats.agentsRunning.other\": \"{count} Agenten laufen\",\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-chat",
+            "files": ["lib/client.js"],
+            "find": "\t\t\t\"stats.counts\": \"Ходов: {turns}, шагов: {steps}\",\n",
+            "replace": "\t\t\t\"stats.counts\": \"Ходов: {turns}, шагов: {steps}\",\n\t\t\t\"stats.agentsRunning.one\": \"Агентов работает: {count}\",\n\t\t\t\"stats.agentsRunning.other\": \"Агентов работает: {count}\",\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-chat",
+            "files": ["lib/client.js"],
+            "find": "\t\t\t\"stats.counts\": \"{turns} turnos, {steps} etapas\",\n",
+            "replace": "\t\t\t\"stats.counts\": \"{turns} turnos, {steps} etapas\",\n\t\t\t\"stats.agentsRunning.one\": \"{count} agente em execução\",\n\t\t\t\"stats.agentsRunning.other\": \"{count} agentes em execução\",\n",
+        },
+    ]
+)
+
 def build_rewrites(checkout: Path) -> list[tuple[str, str]]:
     """The ordered (regex, replacement) table — most specific forms first."""
     return [

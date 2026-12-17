@@ -6609,6 +6609,8 @@ window.__ModuleLoader__.load({
 			"duration.compactMinutes": "{minutes}分{seconds}秒",
 			"duration.milliseconds": "{milliseconds}毫秒",
 			"stats.counts": "{turns} 轮 {steps} 步",
+			"stats.agentsRunning.one": "{count} 个 agent 运行中",
+			"stats.agentsRunning.other": "{count} 个 agent 运行中",
 			"stats.cacheHit": "缓存命中 {percent}%",
 			"stats.dialog.title": "会话统计",
 			"stats.dialog.usageTitle": "Token 用量",
@@ -6813,6 +6815,8 @@ window.__ModuleLoader__.load({
 			"duration.compactMinutes": "{minutes}m{seconds}s",
 			"duration.milliseconds": "{milliseconds}ms",
 			"stats.counts": "{turns} turns {steps} steps",
+			"stats.agentsRunning.one": "{count} agent running",
+			"stats.agentsRunning.other": "{count} agents running",
 			"stats.cacheHit": "Cache hit {percent}%",
 			"stats.dialog.title": "Session statistics",
 			"stats.dialog.usageTitle": "Token usage",
@@ -7017,6 +7021,8 @@ window.__ModuleLoader__.load({
 			"duration.compactMinutes": "{minutes}分{seconds}秒",
 			"duration.milliseconds": "{milliseconds}ms",
 			"stats.counts": "{turns}ターン {steps}ステップ",
+			"stats.agentsRunning.one": "{count} エージェントが実行中",
+			"stats.agentsRunning.other": "{count} エージェントが実行中",
 			"stats.cacheHit": "キャッシュヒット {percent}%",
 			"stats.dialog.title": "セッション統計",
 			"stats.dialog.usageTitle": "トークン使用量",
@@ -7221,6 +7227,8 @@ window.__ModuleLoader__.load({
 			"duration.compactMinutes": "{minutes}m{seconds}s",
 			"duration.milliseconds": "{milliseconds}ms",
 			"stats.counts": "{turns} turnos, {steps} pasos",
+			"stats.agentsRunning.one": "{count} agente en ejecución",
+			"stats.agentsRunning.other": "{count} agentes en ejecución",
 			"stats.cacheHit": "Aciertos de caché: {percent}%",
 			"stats.dialog.title": "Estadísticas de sesión",
 			"stats.dialog.usageTitle": "Uso de tokens",
@@ -7425,6 +7433,8 @@ window.__ModuleLoader__.load({
 			"duration.compactMinutes": "{minutes}m{seconds}s",
 			"duration.milliseconds": "{milliseconds}ms",
 			"stats.counts": "{turns} tours, {steps} étapes",
+			"stats.agentsRunning.one": "{count} agent en cours d’exécution",
+			"stats.agentsRunning.other": "{count} agents en cours d’exécution",
 			"stats.cacheHit": "Taux de réussite du cache : {percent} %",
 			"stats.dialog.title": "Statistiques de session",
 			"stats.dialog.usageTitle": "Utilisation des jetons",
@@ -7629,6 +7639,8 @@ window.__ModuleLoader__.load({
 			"duration.compactMinutes": "{minutes}m{seconds}s",
 			"duration.milliseconds": "{milliseconds}ms",
 			"stats.counts": "{turns} Runden, {steps} Schritte",
+			"stats.agentsRunning.one": "{count} Agent läuft",
+			"stats.agentsRunning.other": "{count} Agenten laufen",
 			"stats.cacheHit": "Cache-Treffer: {percent}%",
 			"stats.dialog.title": "Sitzungsstatistiken",
 			"stats.dialog.usageTitle": "Token-Nutzung",
@@ -7833,6 +7845,8 @@ window.__ModuleLoader__.load({
 			"duration.compactMinutes": "{minutes}m{seconds}s",
 			"duration.milliseconds": "{milliseconds}ms",
 			"stats.counts": "Ходов: {turns}, шагов: {steps}",
+			"stats.agentsRunning.one": "Агентов работает: {count}",
+			"stats.agentsRunning.other": "Агентов работает: {count}",
 			"stats.cacheHit": "Попадание в кэш: {percent}%",
 			"stats.dialog.title": "Статистика сеансов",
 			"stats.dialog.usageTitle": "Использование токена",
@@ -8037,6 +8051,8 @@ window.__ModuleLoader__.load({
 			"duration.compactMinutes": "{minutes}m{seconds}s",
 			"duration.milliseconds": "{milliseconds}ms",
 			"stats.counts": "{turns} turnos, {steps} etapas",
+			"stats.agentsRunning.one": "{count} agente em execução",
+			"stats.agentsRunning.other": "{count} agentes em execução",
 			"stats.cacheHit": "Acertos no cache: {percent}%",
 			"stats.dialog.title": "Estatísticas da sessão",
 			"stats.dialog.usageTitle": "Uso de token",
@@ -9597,24 +9613,27 @@ window.__ModuleLoader__.load({
 		function exactCount(value, t) {
 			return t("message.turnUsage.count", { count: formatExactTokens(value, t) });
 		}
-		/** One or two reading segments, visually joined by a separator glyph. */
-		function reading(first, second) {
-			if (second === null) return {
-				label: first,
-				text: first
-			};
-			return {
-				label: (0, react_jsx_runtime.jsxs)(react_jsx_runtime.Fragment, { children: [
-					first,
+		/**
+		* The shown reading segments, visually joined by a separator glyph. A null
+		* segment is absent; with every segment null the reading has no text and the
+		* caller renders nothing.
+		*/
+		function reading(...parts) {
+			const shown = parts.filter((part) => part !== null);
+			const [first = "", ...rest] = shown;
+			let label = first;
+			for (const part of rest) {
+				label = (0, react_jsx_runtime.jsxs)(react_jsx_runtime.Fragment, { children: [
+					label,
 					(0, react_jsx_runtime.jsx)("span", {
 						className: StatsPills_module_css_default.sep,
 						"aria-hidden": true,
 						children: "·"
 					}),
-					second
-				] }),
-				text: `${first} · ${second}`
-			};
+					part
+				] });
+			}
+			return { label, text: shown.join(" · ") };
 		}
 		function useSessionStats(useChat, useProjection) {
 			const settledNodes = useChat((s) => s.legacy.nodes);
@@ -9706,20 +9725,34 @@ window.__ModuleLoader__.load({
 			});
 		}
 		/**
-		* Turn and step counts with whole-session speed, opening the time and speed
-		* dialog; Compact keeps only the speed reading.
+		* Live agent concurrency (the bridge's `agentActivity`: the main agent while
+		* its turn is open plus the running sub-agents; absent at rest), turn and
+		* step counts and whole-session speed, opening the time and speed dialog.
+		* Compact keeps the live readings (agents, speed).
 		*/
 		const ActivityPill = (0, react.memo)(function ActivityPill({ useChat, useProjection, usePerformanceUsage, t }) {
 			const mode = usePerformanceUsage((value) => value);
 			const stats = useSessionStats(useChat, useProjection);
 			const speed = stats.decodeMs > 0 ? decodeSpeed(stats, t) : null;
+			const agents = useProjection("agentActivity")?.running ?? 0;
+			const agentsText = agents > 0 ? t(agents === 1 ? "stats.agentsRunning.one" : "stats.agentsRunning.other", { count: agents }) : null;
 			const icon = (0, react_jsx_runtime.jsx)(_codesmith_client_ui_primitives.IconGaugeOutlineRegular, {});
-			if (mode === "compact") return speed === null ? null : (0, react_jsx_runtime.jsx)(PlainPill, {
-				stat: "activity",
-				icon,
-				...reading(speed, null)
-			});
-			if (stats.steps === 0) return null;
+			if (mode === "compact") {
+				const live = reading(agentsText, speed);
+				return live.text === "" ? null : (0, react_jsx_runtime.jsx)(PlainPill, {
+					stat: "activity",
+					icon,
+					...live
+				});
+			}
+			// Before the first step settles only the live count reads: the counts would say 0 turns 0 steps.
+			if (stats.steps === 0) {
+				return agentsText === null ? null : (0, react_jsx_runtime.jsx)(PlainPill, {
+					stat: "activity",
+					icon,
+					...reading(agentsText)
+				});
+			}
 			const counts = t("stats.counts", {
 				turns: stats.turns,
 				steps: stats.steps
@@ -9727,7 +9760,7 @@ window.__ModuleLoader__.load({
 			const content = {
 				stat: "activity",
 				icon,
-				...reading(counts, speed)
+				...reading(agentsText, counts, speed)
 			};
 			if (stats.llmMs <= 0 && stats.toolMs <= 0 && stats.ttftSteps <= 0 && speed === null) return (0, react_jsx_runtime.jsx)(PlainPill, { ...content });
 			return (0, react_jsx_runtime.jsx)(DialogPill, {

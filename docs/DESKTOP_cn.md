@@ -736,6 +736,17 @@ fail-loud 并附构建指引；`[desktop] enabled = false` 显式退出。被拉
   的 `contextWindow` 提供，来自 `GET /v1/models` 的逐模型
   `context_window` 估计（运行时估不出时省略——表随之保持隐藏）；
   CodeSmith 不上报缓存写桶，该行永不出现。
+- 活动 pill 的实时 agent 并发读数走 `agentActivity` 投影：`running` =
+  回合进行中的主 agent 加上 `GET /v1/threads/{id}/subagents` 里
+  `status == running` 的子 agent（子会话 journal 的记录，即 REPL 状态行
+  的 🤖 计数），`subagents` 只计子 agent 份额。桥在 REPL 重读计数的同
+  几个时点重读目录并推送投影：`turn.started`、`agent.spawned` /
+  `agent.completed`、`agent_*` 工具调用落定（`agent_cancel` 改记录但
+  不发事件）、回合落定（那里整份控制投影刷新），以及每次（重）连接的
+  follow 基线；越过回合仍在跑的后台子 agent 继续计入。只要有 agent 在
+  跑 pill 就显示该读数（紧凑与详细模式相同），静止时不显示。已知局限：
+  目录是持久化 journal，进程中途死掉的子 agent 会一直读作 `running`，
+  直到重启把它标为 interrupted。
 - 用量 pill 的全量 token 与上下文表的提示规模读会话文件的逐轮用量账本
   （`~/.codesmith/sessions/*.json` 的 `metadata.turn_usages`：每次写回
   ——REPL、runtime、ACP——追加一条 provider 样本，随线程 detail 的

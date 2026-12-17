@@ -947,6 +947,20 @@ Known limitations of the current implementation:
   `GET /v1/models`'s per-model `context_window` estimate (absent when the
   runtime can't estimate one — the meter then stays hidden); CodeSmith
   reports no cache-write bucket, so that row never appears.
+- The activity pill's live agent-concurrency reading rides the `agentActivity`
+  projection: `running` = the main agent while its turn is open plus the
+  running sub-agents of `GET /v1/threads/{id}/subagents` (`status == running`,
+  the child journal's record — the REPL status line's 🤖 count),
+  `subagents` the sub-agent share alone. The bridge re-reads the catalog and
+  pushes the projection where the REPL re-reads its count: `turn.started`,
+  `agent.spawned` / `agent.completed`, a settled `agent_*` tool call
+  (`agent_cancel` moves the record without an event of its own), the turn's
+  settle (the whole control projection refreshes there), and the follow
+  baseline on every (re)connect; a background child that outlives the turn
+  keeps counting. The pill shows the reading while anything runs (Compact and
+  Detailed alike) and nothing at rest. Known limitation: the catalog is the
+  durable journal, so a child whose process died mid-turn reads `running`
+  until the restart marks it interrupted.
 - The usage pill's whole-log total and the context meter's prompt size read
   the saved session's per-turn usage ledger (`metadata.turn_usages` on
   `~/.codesmith/sessions/*.json`: one provider sample appended at every

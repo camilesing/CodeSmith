@@ -1327,7 +1327,7 @@
    "entry": "client.js",
    "files": {
     "lib/assets/running-whale@2x-06738fa29b2f.png": "0fd990d118113d19af7af4480f2b55d610b103451a08be6f7bf5a146823f8bd3",
-    "lib/client.js": "d40a5c39fbff21275f0431b21e10abcd8af047dce4fdb94a859cbcd661704243",
+    "lib/client.js": "436ca0fbd29a5e2303f9cea282efb39ccbe52ff72ebc2efd3ab68c894a8ec764",
     "lib/index.js": "1f3da3c0a7f9cb4772e607c378c7f548ec09a60404275e3c30574543f0b1d645",
     "lib/types/chat-settings.d.ts": "5de4af10d09143c927b4994decab2e2091ec671ba2f9bfef59696fff40e6e4bc",
     "lib/types/chat-settings.js": "c9a21255acd39ac102873e4bba0899aca3d1b46704b44492ea3627a0e18401ee",
@@ -1573,7 +1573,7 @@
     "src/client/chat/RunningStatus.tsx": "cb4d95f1ddafe7142f1aa5a2ff8841d78c52bf7d14c84d7d70f10cf9ba290626",
     "src/client/chat/RunningWhaleTail.tsx": "0ddb0ab3819c0eb3b8a5ab96d8c3d5ada30771fa66d16e594faa5e552161905d",
     "src/client/chat/StatsPills.module.css": "729c3394c465325705124293b5d6364c2b99a969ef21219886bdc386d9af6fd8",
-    "src/client/chat/StatsPills.tsx": "f3d10928b5715439ec433ea997d8898daa1c130278979a6f09cb32a55bd14f2d",
+    "src/client/chat/StatsPills.tsx": "35886d364cde4f4e54e8c6d51c70a2fb27844cbee03b9b0b3079abf9f1e7b1ae",
     "src/client/chat/SystemPromptRow.tsx": "5f9a4ef563c878b2a142ed247a30613ca194b3ab11ce05c9db6a3b8d3e5c4374",
     "src/client/chat/TurnNavigator.module.css": "43cb7ed4865d7cf4d76db2b6287a3b25e3ae07a5e3bf5b5efe6f6af9fe0effe2",
     "src/client/chat/TurnNavigator.tsx": "be03cfad53e5b0211651ba17a3d5170872139c8f3d7c086e60625f5d38a0998f",
@@ -1647,7 +1647,7 @@
     "src/client/conversation-nodes/turn-tail.ts": "7dfc52ba543e19269670c478dbf2948f4b647b7b862e5e0dd41a8ad8d3bc755b",
     "src/client/file-path.ts": "8368f98b97b7996d188f72f1b4624b9dc972af88ca10bbf097cf192826e50868",
     "src/client/index.ts": "b2c9083316b0f2720c0c91d1244660f794a75ab71fd0a6363c60c4db43dec590",
-    "src/client/locale.ts": "ba9db97d279c834fbfc7cde7d3d77c0d8696a9640b71a05f3169cd3c851661f7",
+    "src/client/locale.ts": "af873bffe2516054c6ceb37f40e268ec811f8b9884d8e78a7aed0a622c34ca1d",
     "src/client/markdown-labels.ts": "c6d0e101620aa50f5a9bd44da9d7f2857fae305057e55bb6d2c3b9f6ae95bd0d",
     "src/client/model/conversation-context.ts": "4fafad5759f2c8c36ca8f8aa35d4c0eee106bc4a3b26f8b8bf6da7b355c0adc8",
     "src/client/model/steering-history.ts": "a30242ad094eace35f91f44bcf4a2f7f0e361c4c02b5bc874875e40bf7637ced",
@@ -1665,7 +1665,11 @@
     "src/css-modules.d.ts": "e28410d74a0d763364c04fa690c2ca2202ad3019c74f8f5205e8dc6cba69c02f",
     "src/index.ts": "a4f5b393cb628af491407968c05ce9dadb7b1496c7fa7bbe9d3c0dda65eb496d"
    },
-   "patched_files": [],
+   "patched_files": [
+    "lib/client.js",
+    "src/client/chat/StatsPills.tsx",
+    "src/client/locale.ts"
+   ],
    "plugin": true,
    "pruned_deps": [
     "devDependencies:@deepseek-ai/dsh-agent",

@@ -11,6 +11,8 @@ import type { UseProjection } from '@codesmith/api-session-controller/client'
 import type { InjectFace, SnapshotSelectorHook } from '@codesmith/client-ui-slots'
 // Type-only: merges the sessionStats key into SessionProjectionMap for useProjection.
 import type {} from '@codesmith/session-stats/client'
+// Type-only: the module SessionProjectionMap lives in.
+import type {} from '@codesmith/session-projection/types'
 import type { TokenUsageProjection } from '@codesmith/token-meter/client'
 import type { ChatViewSlotProps, PerformanceUsageInjected } from '../contract/slots.ts'
 import type { ChatSnapshot } from '../contract/snapshot.ts'
@@ -20,6 +22,17 @@ import { formatCacheHitPercent, formatExactTokens, formatTokens } from './token-
 import { MEASURE_STYLE, useStatDialog } from './stat-dialog.ts'
 import css from './StatsPills.module.css'
 import dialogCss from './stat-dialog.module.css'
+
+declare module '@codesmith/session-projection/types' {
+  interface SessionProjectionMap {
+    /**
+     * The desktop bridge's live agent concurrency (CodeSmith-only, not an
+     * upstream unit): `running` counts the main agent while its turn is open
+     * plus the running sub-agents, `subagents` the sub-agent share alone.
+     */
+    agentActivity: { readonly running: number; readonly subagents: number }
+  }
+}
 
 interface WindowStats {
   turns: number
@@ -144,19 +157,25 @@ function exactCount(value: number, t: Translate): string {
   return t('message.turnUsage.count', { count: formatExactTokens(value, t) })
 }
 
-/** One or two reading segments, visually joined by a separator glyph. */
-function reading(first: string, second: string | null): Pick<PillContent, 'label' | 'text'> {
-  if (second === null) return { label: first, text: first }
-  return {
-    label: (
+/**
+ * The shown reading segments, visually joined by a separator glyph. A null
+ * segment is absent; with every segment null the reading has no text and the
+ * caller renders nothing.
+ */
+function reading(...parts: (string | null)[]): Pick<PillContent, 'label' | 'text'> {
+  const shown = parts.filter((part): part is string => part !== null)
+  const [first = '', ...rest] = shown
+  let label: ReactNode = first
+  for (const part of rest) {
+    label = (
       <>
-        {first}
+        {label}
         <span className={css.sep} aria-hidden>·</span>
-        {second}
+        {part}
       </>
-    ),
-    text: `${first} · ${second}`,
+    )
   }
+  return { label, text: shown.join(' · ') }
 }
 
 // Every figure rides the durable sessionStats projection, so paging and
@@ -245,18 +264,30 @@ function DialogPill({ stat, icon, label, text, title, titleValue, children }: Pi
 }
 
 /**
- * Turn and step counts with whole-session speed, opening the time and speed
- * dialog; Compact keeps only the speed reading.
+ * Live agent concurrency (the bridge's `agentActivity`: the main agent while
+ * its turn is open plus the running sub-agents; absent at rest), turn and
+ * step counts and whole-session speed, opening the time and speed dialog.
+ * Compact keeps the live readings (agents, speed).
  */
 export const ActivityPill = memo(function ActivityPill({ useChat, useProjection, usePerformanceUsage, t }: StatPillProps) {
   const mode = usePerformanceUsage(value => value)
   const stats = useSessionStats(useChat, useProjection)
   const speed = stats.decodeMs > 0 ? decodeSpeed(stats, t) : null
+  const agents = useProjection('agentActivity')?.running ?? 0
+  const agentsText = agents > 0
+    ? t(agents === 1 ? 'stats.agentsRunning.one' : 'stats.agentsRunning.other', { count: agents })
+    : null
   const icon = <IconGaugeOutlineRegular />
-  if (mode === 'compact') return speed === null ? null : <PlainPill stat="activity" icon={icon} {...reading(speed, null)} />
-  if (stats.steps === 0) return null
+  if (mode === 'compact') {
+    const live = reading(agentsText, speed)
+    return live.text === '' ? null : <PlainPill stat="activity" icon={icon} {...live} />
+  }
+  // Before the first step settles only the live count reads: the counts would say 0 turns 0 steps.
+  if (stats.steps === 0) {
+    return agentsText === null ? null : <PlainPill stat="activity" icon={icon} {...reading(agentsText)} />
+  }
   const counts = t('stats.counts', { turns: stats.turns, steps: stats.steps })
-  const content: PillContent = { stat: 'activity', icon, ...reading(counts, speed) }
+  const content: PillContent = { stat: 'activity', icon, ...reading(agentsText, counts, speed) }
   // A window without one timed figure has no dialog rows to show, so the pill
   // stays a plain reading instead of a button opening an empty dialog.
   if (stats.llmMs <= 0 && stats.toolMs <= 0 && stats.ttftSteps <= 0 && speed === null) return <PlainPill {...content} />
