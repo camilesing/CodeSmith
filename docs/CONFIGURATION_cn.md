@@ -208,10 +208,10 @@ context_window = 131072                # 后端真正接受的 token 数
 字符串，而请求载荷、会话元数据和日志仍保留真实模型 id。`context_window`
 是唯一的有效窗口：它驱动 `🧭` 分母、`/context`、`/tokens`、
 `doctor --json` 的 `capability.context_window`、自动压缩阈值，以及引擎的
-容量预检与压缩限额。未设置时按 provider 能力（Anthropic 200,000、
-Ollama 8,192 等）→ 静态模型名表（例如任何 `claude-*` id 都会解析为
-200,000）→ 128K 兜底的顺序解析。两个键都属于 provider，因此在该 provider
-上 `/model` 切换到别的 id 后依然生效。
+容量预检与压缩限额。未设置时按 provider 能力（除 Ollama 的 8,192 外各行
+均为 1,000,000 默认值；`openai` / AtlasCloud / Moonshot 行先查静态模型名表，
+例如任何 `claude-*` id 在那里解析为 200,000）→ 同样的 1M 默认值的顺序解析。
+两个键都属于 provider，因此在该 provider 上 `/model` 切换到别的 id 后依然生效。
 
 显式 `main_model` 若命中当前路由的可用模型目录（桌面 Models 页维护的列表，
 存于 `~/.codesmith/state.db`）中的某一行，则优先于该路由的 `model`：
@@ -1648,8 +1648,10 @@ allowed_sandbox_modes = ["read-only", "workspace-write"]
 值，包括已废弃别名的映射（DeepSeek `deepseek-chat` → V4 的窗口）。
 
 在 CI 脚本中使用 `capability.context_window` 和 `capability.max_output`
-进行模型上限检查；不要把 `capability.max_output` 当作每轮请求预算。
-使用 `capability.thinking_supported` 决定是否配置推理力度。
+进行模型上限检查。一轮请求的 `max_tokens` 由 `capability.max_output` 推导——
+不超过 128K 的 `API_MAX_OUTPUT_TOKENS`，且窗口低于 500K 时不超过窗口的一半——
+除非 `CODESMITH_MAX_OUTPUT_TOKENS` 覆盖它。使用 `capability.thinking_supported`
+决定是否配置推理力度。
 
 ## setup 的 status、clean 与扩展目录
 

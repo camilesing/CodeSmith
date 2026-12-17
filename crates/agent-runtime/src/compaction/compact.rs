@@ -66,14 +66,14 @@ pub struct SummaryInputLimits {
 }
 
 pub fn summary_input_limits_for_model(model: &str) -> SummaryInputLimits {
-    let window = context_window_for_model(model)
-        .unwrap_or(crate::models::LEGACY_MODEL_CONTEXT_WINDOW_TOKENS);
+    let window =
+        context_window_for_model(model).unwrap_or(crate::models::DEFAULT_CONTEXT_WINDOW_TOKENS);
     summary_input_limits_for_window(window)
 }
 
 /// Summary limits for an already-resolved context window. The engine passes
 /// the one effective window (config override → provider capability → static
-/// table → 128K) so this decision cannot disagree with the preflight.
+/// table → the 1M default) so this decision cannot disagree with the preflight.
 pub fn summary_input_limits_for_window(window_tokens: u32) -> SummaryInputLimits {
     let is_large_context = window_tokens >= LARGE_CONTEXT_WINDOW_TOKENS;
     if is_large_context {
@@ -100,12 +100,12 @@ pub fn summary_input_limits_for_window(window_tokens: u32) -> SummaryInputLimits
 }
 
 /// The window a compaction config was resolved against: the engine-filled
-/// effective window, else the static table, else the legacy floor.
+/// effective window, else the static table, else the product default.
 pub fn window_tokens_for_config(config: &CompactionConfig) -> u32 {
     config
         .context_window
         .or_else(|| context_window_for_model(&config.model))
-        .unwrap_or(crate::models::LEGACY_MODEL_CONTEXT_WINDOW_TOKENS)
+        .unwrap_or(crate::models::DEFAULT_CONTEXT_WINDOW_TOKENS)
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1359,8 +1359,8 @@ pub async fn create_summary(
     messages: &[Message],
     model: &str,
 ) -> Result<SummaryResult> {
-    let window = context_window_for_model(model)
-        .unwrap_or(crate::models::LEGACY_MODEL_CONTEXT_WINDOW_TOKENS);
+    let window =
+        context_window_for_model(model).unwrap_or(crate::models::DEFAULT_CONTEXT_WINDOW_TOKENS);
     create_summary_for_window(client, messages, model, window, None).await
 }
 
@@ -1686,8 +1686,8 @@ pub fn log_summary_cache_telemetry(used_cache_aligned: bool, usage: &crate::mode
 /// `target = "compaction"` after each call so the path choice and
 /// cache-hit rate are observable post-deploy without UI surface.
 pub fn should_use_cache_aligned_summary(model: &str, messages: &[Message]) -> bool {
-    let window = context_window_for_model(model)
-        .unwrap_or(crate::models::LEGACY_MODEL_CONTEXT_WINDOW_TOKENS);
+    let window =
+        context_window_for_model(model).unwrap_or(crate::models::DEFAULT_CONTEXT_WINDOW_TOKENS);
     should_use_cache_aligned_summary_for_window(window, messages)
 }
 

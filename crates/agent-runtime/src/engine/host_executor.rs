@@ -812,7 +812,7 @@ pub struct ReinjectProbe {
     /// [`effective_window`](Self::effective_window). `ApiProvider` is `Copy`.
     api_provider: ApiProvider,
     /// The turn's one effective context window, resolved by the engine
-    /// (config override → provider capability → static table → 128K). Every
+    /// (config override → provider capability → static table → the 1M default). Every
     /// budget on this probe derives from it.
     effective_window: u32,
 }
@@ -897,7 +897,7 @@ pub struct CapacityProbe {
     pub(crate) api_provider: ApiProvider,
     pub(crate) model: String,
     /// The turn's one effective context window (config override → provider
-    /// capability → static table → 128K), resolved by the engine. Preflight
+    /// capability → static table → the 1M default), resolved by the engine. Preflight
     /// and reactive recovery both budget against it.
     pub(crate) effective_window: u32,
     compaction_config: CompactionConfig,
@@ -13146,21 +13146,22 @@ mod tests {
 
     /// Tight small-window ordering (context-engineering §3): a "test-128k"
     /// model whose transcript exceeds the tightened compaction trigger
-    /// (`compaction_threshold_for_model` = 63,333 raw tokens) but whose
-    /// conservative estimate stays under the preflight budget
-    /// (128,000 − 4,096 − 1,024 − 1,280 = 121,600) must compact through the
-    /// clean automatic path — never emergency recovery, never a provider
-    /// context-length rejection. Under the old fixed-buffer threshold
-    /// (95,000) no compaction would fire at all.
+    /// (`compaction_threshold_for_model` = 32,464 raw tokens once the window
+    /// bounds the 128K request cap at 64K) but whose conservative estimate
+    /// stays under the preflight budget (128,000 − 64,000 − 1,024 − 1,280 =
+    /// 61,696) must compact through the clean automatic path — never
+    /// emergency recovery, never a provider context-length rejection. Under
+    /// the old fixed-buffer threshold (95,000) no compaction would fire at
+    /// all.
     #[tokio::test]
     async fn capacity_small_window_auto_compacts_before_preflight_budget() {
         let mut sess = fresh_session();
-        // 70 messages × 4,200 'x' chars = 1,050 raw tokens each (chars/4):
-        // summarizable ≈ 66 × 1,050 = 69,300 > 63,333 trigger, while the
-        // conservative estimate ≈ 70 × 1,050 × 1.5 + framing ≈ 111,150 stays
-        // under the 121,600 preflight budget.
+        // 36 messages × 4,200 'x' chars = 1,050 raw tokens each (chars/4):
+        // summarizable ≈ 32 × 1,050 = 33,600 > 32,464 trigger, while the
+        // conservative estimate ≈ 36 × 1,050 × 1.5 + framing ≈ 57,200 stays
+        // under the 61,696 preflight budget.
         let body = "x".repeat(4_200);
-        for i in 0..70 {
+        for i in 0..36 {
             sess.add_message(Message {
                 role: if i % 2 == 0 {
                     "user".to_string()
@@ -13177,7 +13178,7 @@ mod tests {
         let callback: Arc<dyn Callback> = Arc::new(codesmith_agent::callback::NoopCallback);
         let mock = Arc::new(MockLlm::new(vec![end_call()]).with_compaction_summary("SUMMARY"));
         let threshold = crate::models::compaction_threshold_for_model("test-128k");
-        assert_eq!(threshold, 63_333);
+        assert_eq!(threshold, 32_464);
         let compaction_config = CompactionConfig {
             token_threshold: threshold,
             model: "test-128k".to_string(),
@@ -13220,7 +13221,7 @@ mod tests {
         // compaction call can only come from the automatic `run_compaction`
         // path — emergency recovery never ran.
         assert_eq!(mock.compaction_calls(), 1);
-        assert!(history.len() < 71, "history len = {}", history.len());
+        assert!(history.len() < 37, "history len = {}", history.len());
     }
 
     #[tokio::test]

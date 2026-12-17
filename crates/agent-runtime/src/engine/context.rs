@@ -47,8 +47,8 @@ fn heuristic_max_output_tokens(model: &str, window_tokens: u32) -> u32 {
 /// with the engine's resolved context window.
 pub fn effective_max_output_tokens(model: &str) -> u32 {
     env_max_output_tokens().unwrap_or_else(|| {
-        let window = context_window_for_model(model)
-            .unwrap_or(crate::models::LEGACY_MODEL_CONTEXT_WINDOW_TOKENS);
+        let window =
+            context_window_for_model(model).unwrap_or(crate::models::DEFAULT_CONTEXT_WINDOW_TOKENS);
         heuristic_max_output_tokens(model, window)
     })
 }
@@ -71,6 +71,15 @@ pub fn effective_max_output_tokens_for_provider(provider: ApiProvider, model: &s
 /// Provider-aware `max_tokens` against an already-resolved context window.
 /// The engine passes its effective window so the output heuristic and the
 /// input budget derive from the same denominator.
+///
+/// Priority:
+/// 1. `CODESMITH_MAX_OUTPUT_TOKENS` (or legacy `DEEPSEEK_MAX_OUTPUT_TOKENS`),
+/// 2. the provider capability matrix — or, where it declares nothing, the
+///    model table / window heuristic — under `API_MAX_OUTPUT_TOKENS`,
+/// 3. `request_output_cap_for_window`: below the large-window threshold a
+///    request never asks for more than half the window, because the input
+///    budget reserves the whole request cap there — the 128K default against
+///    a 128K window would otherwise leave no input budget at all.
 pub fn effective_max_output_tokens_for_window(
     provider: ApiProvider,
     model: &str,
@@ -79,11 +88,13 @@ pub fn effective_max_output_tokens_for_window(
     if let Some(override_tokens) = env_max_output_tokens() {
         return override_tokens;
     }
-    let capability = provider_capability(provider, model);
-    if capability.max_output > 0 {
-        return capability.max_output.min(API_MAX_OUTPUT_TOKENS);
-    }
-    heuristic_max_output_tokens(model, window_tokens)
+    let declared = provider_capability(provider, model).max_output;
+    let cap = if declared > 0 {
+        declared.min(API_MAX_OUTPUT_TOKENS)
+    } else {
+        heuristic_max_output_tokens(model, window_tokens)
+    };
+    cap.min(crate::models::request_output_cap_for_window(window_tokens))
 }
 /// Keep this many most recent messages when emergency trimming is required.
 pub const MIN_RECENT_MESSAGES_TO_KEEP: usize = 4;
@@ -425,7 +436,7 @@ pub fn context_input_budget_for_provider(provider: ApiProvider, model: &str) -> 
 
 /// Input-side token budget against an already-resolved context window. The
 /// engine passes its one effective window (config override → provider
-/// capability → static table → 128K) so preflight, emergency recovery and
+/// capability → static table → the 1M default) so preflight, emergency recovery and
 /// capacity trimming all trip at the same threshold. The reservation rules
 /// (the full 262K turn output from 500K windows, the headroom) are
 /// [`context_input_budget_from_request_output`]'s, shared with the
@@ -466,7 +477,7 @@ mod tests {
 
     #[test]
     fn context_input_budget_returns_some_for_known_models() {
-        // deepseek-chat is known, has 128K context window
+        // deepseek-chat is known and takes the 1M default window
         let budget = context_input_budget("deepseek-chat");
         assert!(budget.is_some());
         assert!(budget.unwrap() > 0);

@@ -451,10 +451,11 @@ pub struct ProviderCapability {
     pub resolved_model: String,
     /// Context window in tokens (the maximum input the model can accept).
     pub context_window: u32,
-    /// Official maximum output tokens for this combo.
-    ///
-    /// This is model metadata for diagnostics and CI policy. Normal turns use
-    /// a separate, more conservative request cap in the engine.
+    /// The output ceiling this combo declares: official metadata where the
+    /// matrix knows it, the 128K default otherwise. The engine derives a
+    /// request's `max_tokens` from it (`engine::effective_max_output_tokens_for_window`:
+    /// under `API_MAX_OUTPUT_TOKENS`, and never more than half a window
+    /// below the large-window threshold).
     pub max_output: u32,
     /// Whether the provider+model supports thinking/reasoning mode.
     pub thinking_supported: bool,
@@ -509,14 +510,15 @@ pub fn provider_capability(provider: ApiProvider, resolved_model: &str) -> Provi
         return ProviderCapability {
             provider,
             resolved_model: resolved_model.to_string(),
-            // These gateways front many backends, so they declare no window
+            // These gateways front many backends, so they declare no limits
             // of their own: the model-name table (including an explicit `_Nk`
             // served-name hint) is the provider's best knowledge, with the
-            // legacy floor for names it does not know. A hardcoded 128K here
-            // would shadow the table and the vLLM/SGLang served-name hint.
+            // product defaults (1M window, 128K output) for names it does not
+            // know. A literal window here would shadow the table and the
+            // vLLM/SGLang served-name hint.
             context_window: crate::models::context_window_for_model(resolved_model)
-                .unwrap_or(crate::models::LEGACY_MODEL_CONTEXT_WINDOW_TOKENS),
-            max_output: 4096,
+                .unwrap_or(crate::models::DEFAULT_CONTEXT_WINDOW_TOKENS),
+            max_output: crate::models::DEFAULT_MODEL_MAX_OUTPUT_TOKENS,
             thinking_supported: false,
             vision_supported: openai_family_model_supports_vision(resolved_model),
             cache_telemetry_supported: false,
@@ -565,11 +567,21 @@ pub fn provider_capability(provider: ApiProvider, resolved_model: &str) -> Provi
                 || model_lower.contains("3-7")
                 || model_lower.contains("3.7")
                 || model_lower.contains("haiku-4"));
+        // The Messages dialect is also how GLM / Qwen / Kimi gateways are
+        // reached, and none of those backends fits the Claude-3-era 200K /
+        // 8K row this used to hardcode (a reasoning model spent the whole 8K
+        // on thinking before its first tool call — founder decision
+        // 2026-12-17). The product defaults apply (1M window, 128K output); a
+        // deployment whose real limits are smaller declares them —
+        // `context_window` on the provider, `CODESMITH_MAX_OUTPUT_TOKENS`
+        // for the request cap. Known limitation: a real Claude endpoint caps
+        // `max_tokens` at its own ceiling (64K on Sonnet 4.5) and rejects a
+        // larger request, so it needs that env override.
         return ProviderCapability {
             provider,
             resolved_model: resolved_model.to_string(),
-            context_window: 200_000,
-            max_output: 8_192,
+            context_window: crate::models::DEFAULT_CONTEXT_WINDOW_TOKENS,
+            max_output: crate::models::DEFAULT_MODEL_MAX_OUTPUT_TOKENS,
             thinking_supported,
             // Every Claude model in the API era accepts inline images.
             vision_supported: model_lower.contains("claude-"),
@@ -594,16 +606,17 @@ pub fn provider_capability(provider: ApiProvider, resolved_model: &str) -> Provi
         && (model_lower.contains("reasoner") || model_lower.contains("r1"));
 
     // Context window: V4-class models get 1M, everything else falls through
-    // to the model's own lookup or a default.
+    // to the model's own lookup or the product default.
     let context_window = if is_v4_pro || is_v4_flash {
         crate::models::DEEPSEEK_V4_CONTEXT_WINDOW_TOKENS
     } else {
         crate::models::context_window_for_model(resolved_model)
-            .unwrap_or(crate::models::LEGACY_MODEL_CONTEXT_WINDOW_TOKENS)
+            .unwrap_or(crate::models::DEFAULT_CONTEXT_WINDOW_TOKENS)
     };
 
     // Max output tokens: official DeepSeek V4 API metadata lists 384K;
-    // runtime request caps remain separate and more conservative.
+    // everything else takes the model table or the 128K default. The request
+    // cap is derived from it separately and bounded by the window.
     let max_output = if is_v4_pro || is_v4_flash {
         384_000
     } else {
@@ -650,7 +663,7 @@ pub fn provider_capability(provider: ApiProvider, resolved_model: &str) -> Provi
 /// Resolution order: an explicit host override (the `[providers.*]
 /// context_window` key — the endpoint's real backend window), then the
 /// provider's capability window, then the static model table, then
-/// [`crate::models::LEGACY_MODEL_CONTEXT_WINDOW_TOKENS`].
+/// [`crate::models::DEFAULT_CONTEXT_WINDOW_TOKENS`].
 ///
 /// Every window-dependent decision — the REPL status line, `/context`,
 /// the compaction threshold, the capacity preflight, capacity observation,
@@ -671,7 +684,7 @@ pub fn effective_context_window(
             (capability.context_window > 0).then_some(capability.context_window)
         })
         .or_else(|| crate::models::context_window_for_model(model))
-        .unwrap_or(crate::models::LEGACY_MODEL_CONTEXT_WINDOW_TOKENS)
+        .unwrap_or(crate::models::DEFAULT_CONTEXT_WINDOW_TOKENS)
 }
 
 /// Static model-name heuristic for vision-capable model IDs across

@@ -64,7 +64,7 @@ pub struct CompactionConfig {
     /// `[compaction] summary_model`.
     pub summary_model: Option<String>,
     /// The resolved context window for `model` (override → provider
-    /// capability → static table → 128K), filled by the engine at
+    /// capability → static table → the 1M default), filled by the engine at
     /// construction and refreshed when the model changes. Compaction's
     /// large-window decisions (summary input limits, cache-aligned summary)
     /// read this instead of re-deriving the window from the model name.

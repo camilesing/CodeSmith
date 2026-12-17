@@ -670,7 +670,7 @@ pub struct CapacityGateProbe {
     controller: Arc<std::sync::Mutex<CapacityController>>,
     model: String,
     /// The turn's one effective context window, resolved by the engine
-    /// (config override → provider capability → static table → 128K). The
+    /// (config override → provider capability → static table → the 1M default). The
     /// observed `context_used_ratio` divides by it.
     effective_window: u32,
     /// Workspace root for the mid-loop `TargetedContextRefresh` transcript

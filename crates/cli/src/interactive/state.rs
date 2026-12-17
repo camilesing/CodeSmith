@@ -700,7 +700,7 @@ impl ReplState {
 
     /// The session's context-window denominator in tokens: the one resolver
     /// shared with the engine — provider `context_window` override, then
-    /// provider capability, then the static table, then the 128K floor.
+    /// provider capability, then the static table, then the 1M default.
     pub fn context_window(&self) -> Option<u32> {
         self.config
             .effective_context_window(self.effective_model_for_budget())

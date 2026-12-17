@@ -224,7 +224,7 @@ cannot see through a gateway alias. A provider table (or
 
 ```toml
 [providers.anthropic]
-context_window = 131072                # replaces the 200,000 row for claude-*
+context_window = 131072                # replaces the 1,000,000 default for this route
 display_model = "GLM-4.6 (BigModel)"   # what the REPL prints for this provider
 ```
 
@@ -236,19 +236,28 @@ status line and the enforced budget cannot disagree. `display_model` is
 presentation only — requests, session metadata, and logs keep the real model
 id.
 
+Where the matrix has no official metadata a row carries the product defaults
+(founder decision 2026-12-17): a 1,000,000-token window and a 128K output
+ceiling. A request's `max_tokens` derives from its row — never above
+`API_MAX_OUTPUT_TOKENS` (131,072) and, below a 500K window, never more than
+half the window, so a bounded window keeps an input budget;
+`CODESMITH_MAX_OUTPUT_TOKENS` overrides it outright. Known limitation: a real
+Claude endpoint caps `max_tokens` at its own ceiling (64K on Sonnet 4.5) and
+rejects a larger request, so it needs that override.
+
 | Provider/model class | Context window | Max output metadata | Thinking support | Cache telemetry | FIM endpoint |
 | --- | --- | --- | --- | --- | --- |
 | DeepSeek V4 (`deepseek-v4-pro`, `deepseek-v4-flash`) | 1,000,000 | 384,000 | yes | yes | DeepSeek beta only |
 | DeepSeek compatibility aliases (`deepseek-chat`, `deepseek-reasoner`) | 1,000,000 | 384,000 | yes | yes | DeepSeek beta only |
-| Anthropic (`claude-*` models) | 200,000 | 8,192 | yes (Claude 3.7 and 4-series names only) | yes | not documented in code |
+| Anthropic (`claude-*` models, and the GLM / Qwen / Kimi gateways reached over the Messages dialect) | 1,000,000 | 131,072 | yes (Claude 3.7 and 4-series names only) | yes | not documented in code |
 | NVIDIA NIM V4 registry models | 1,000,000 | 384,000 | yes | yes | not documented in code |
 | Volcengine Ark V4 model IDs | 1,000,000 | 384,000 | yes | yes | not documented in code |
 | OpenRouter, Novita, Fireworks, SiliconFlow, SGLang, and vLLM V4 model IDs | 1,000,000 | 384,000 | yes | no | not documented in code |
 | Xiaomi MiMo models | 1,000,000 | 128,000 | yes | no | not documented in code |
-| Wanjie Ark `reasoner` / `r1` model IDs | 128,000 | 4,096 | yes | no | not documented in code |
-| Generic `openai`, AtlasCloud, and Moonshot/Kimi | 128,000 | 4,096 | no in doctor capability metadata | no | not documented in code |
+| Wanjie Ark `reasoner` / `r1` model IDs | 1,000,000 | 131,072 | yes | no | not documented in code |
+| Generic `openai`, AtlasCloud, and Moonshot/Kimi | the static table's window for a known id (an `_Nk` served-name hint included), else 1,000,000 | 131,072 | no in doctor capability metadata | no | not documented in code |
 | Ollama | 8,192 | 4,096 | no | no | not documented in code |
-| Other recognized DeepSeek model IDs | 128,000 unless the model name carries an explicit `Nk` hint | 4,096 | no unless V4/reasoner logic matches | DeepSeek/NIM only | DeepSeek beta only |
+| Other recognized DeepSeek model IDs | 1,000,000 unless the model name carries an explicit `Nk` hint | 131,072 | no unless V4/reasoner logic matches | DeepSeek/NIM only | DeepSeek beta only |
 
 Tool-call support is tracked separately by the static `ModelRegistry` and by
 the endpoint's ability to accept OpenAI-compatible `tools` payloads. A custom

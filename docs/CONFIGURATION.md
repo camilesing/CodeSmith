@@ -230,10 +230,11 @@ logs keep the real model id. `context_window` is the one effective window: it
 drives the `🧭` denominator, `/context`, `/tokens`, `doctor --json`'s
 `capability.context_window`, the auto-compaction trigger, and the engine's
 capacity preflight and compaction limits. Without it the window resolves in
-order from the provider's capability (Anthropic 200,000, Ollama 8,192, …),
-the static model-name table (any `claude-*` id, for instance, resolves to
-200,000), then the 128K floor. Both keys belong to the provider, so a `/model`
-switch to another id on it keeps them.
+order from the provider's capability — the 1,000,000 default on every row
+but Ollama's 8,192; the `openai` / AtlasCloud / Moonshot rows ask the static
+model-name table first (any `claude-*` id there resolves to 200,000) — then
+the same 1M default. Both keys belong to the provider, so a `/model` switch
+to another id on it keeps them.
 
 An explicit `main_model` naming a row of the active route's available-models
 catalog (the desktop Models page's list, kept in `~/.codesmith/state.db`)
@@ -1875,9 +1876,12 @@ the static value stands, including the deprecated-alias mappings (DeepSeek
 `deepseek-chat` → V4's window).
 
 Use `capability.context_window` and `capability.max_output` for model-limit
-checks in CI scripts; do not treat `capability.max_output` as the per-turn
-request budget. Use `capability.thinking_supported` to decide whether to
-configure reasoning effort.
+checks in CI scripts. A turn's request `max_tokens` derives from
+`capability.max_output` — under the 128K `API_MAX_OUTPUT_TOKENS`, and below a
+500K window never more than half the window — unless
+`CODESMITH_MAX_OUTPUT_TOKENS` overrides it. Use
+`capability.thinking_supported` to decide whether to configure reasoning
+effort.
 
 ## Setup status, clean, and extension dirs
 

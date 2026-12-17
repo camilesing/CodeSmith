@@ -2984,7 +2984,7 @@ impl Engine {
     /// The one context window for `model` on this engine's provider.
     ///
     /// Resolution order: [`EngineConfig::context_window_override`] → provider
-    /// capability → static model table → the 128K legacy floor. Every
+    /// capability → static model table → the 1M default. Every
     /// window-dependent path (preflight, capacity observation, compaction
     /// limits, status via the host's mirror of the same resolver) reads this
     /// answer, so a configured 1M window can no longer be displayed while the

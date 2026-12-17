@@ -140,7 +140,7 @@ pub struct TurnContextSources {
     pub model: String,
     /// The one effective context window for `api_provider` + `model`,
     /// resolved by the engine (config override → provider capability →
-    /// static table → 128K). Probes budget against this value, never a
+    /// static table → the 1M default). Probes budget against this value, never a
     /// second model-name lookup.
     pub effective_context_window: u32,
     pub capacity_controller: Arc<StdMutex<CapacityController>>,
