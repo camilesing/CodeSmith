@@ -379,7 +379,10 @@ fail-loud 并附构建指引；`[desktop] enabled = false` 显式退出。被拉
 - 通用设置文档还服务 `locale`（Language 行跨重启持久）、`ui-settings`
   （开发者工具；默认开启，恢复 Trajectory 标签、changed-files 卡片与脚本
   HTML 预览）和 `permission`（下条的新会话默认值）。通用页自身的子面全部
-  可用：外观与排版、展开后的正文字体/代码字体/终端字体、工作步骤展示与
+  可用：外观（浅色/深色/跟随系统，外加 Catppuccin Mocha 与 Solarized Light
+  两套配色——`theme-settings.ts` 里的 alias token 表，由同一个 presenter 应用；
+  终端 ANSI 16 色仍为 xterm 默认）与排版、展开后的正文字体/代码字体/终端字体、
+  工作步骤展示与
   收起、转录视图、语言、快捷键编辑器、繁忙发送行为、性能与用量详略。
   `settings/openSettingsDocument` 在文档不存在时创建它，并用系统默认应用
   打开 `~/.codesmith/desktop/settings.json`（设置头的文档动作）。上游的

@@ -1,9 +1,9 @@
 /**
  * Appearance preference row registered into the General section item slot
- * (figma 501:30012 'Frame 2117131228'): title + three preference cubes.
- * Registered by this package — the theme feature owns its own settings
- * surface. Selection follows the persisted preference, never the resolved
- * active theme.
+ * (figma 501:30012 'Frame 2117131228'): title + one preference cube per
+ * built-in theme. Registered by this package — the theme feature owns its own
+ * settings surface. Selection follows the persisted preference, never the
+ * resolved active theme.
  */
 import clsx from 'clsx'
 import {
@@ -27,11 +27,21 @@ export type AppearanceRowComponentProps =
   PropsRuntime<'settings.general.item'> & PropsStore<ReturnType<typeof createAppearanceRowStore>>
   & PropsLocale<'settings.theme'> & AppearanceRowInjected
 
-/** Cube order and icons (figma 501:30015-30017: Light, Dark, System). */
-const CUBES: readonly { id: ThemePreference; labelKey: ThemeKey; Icon: typeof IconLightOutlineMedium }[] = [
+/** One cube: an outline icon (the base palettes and `system`) or an accent-over-base swatch (a color theme). */
+type Cube = { id: ThemePreference; labelKey: ThemeKey } & (
+  { Icon: typeof IconLightOutlineMedium } | { swatch: string })
+
+/**
+ * Cube order and marks (figma 501:30015-30017: Light, Dark, System). A color
+ * theme's swatch is its palette's brand over base: THEME_PALETTES in
+ * theme-settings.ts is the color authority, these two gradients mirror it.
+ */
+const CUBES: readonly Cube[] = [
   { id: 'light', labelKey: 'appearance.light', Icon: IconLightOutlineMedium },
   { id: 'dark', labelKey: 'appearance.dark', Icon: IconDarkOutlineMedium },
   { id: 'system', labelKey: 'appearance.system', Icon: IconFollowsystemOutlineMedium },
+  { id: 'catppuccin-mocha', labelKey: 'appearance.catppuccin-mocha', swatch: 'linear-gradient(135deg, #89b4fa 50%, #1e1e2e 50%)' },
+  { id: 'solarized-light', labelKey: 'appearance.solarized-light', swatch: 'linear-gradient(135deg, #1e6fa8 50%, #fdf6e3 50%)' },
 ]
 
 /**
@@ -45,16 +55,18 @@ export function AppearanceRow({ t, setTheme, useStore }: AppearanceRowComponentP
     <div className={css.group}>
       <div className={css.title}>{t('appearance.title')}</div>
       <div className={css.cubeRow}>
-        {CUBES.map(({ id, labelKey, Icon }) => (
+        {CUBES.map((cube) => (
           <button
-            key={id}
+            key={cube.id}
             type="button"
-            className={clsx(css.themeCube, preference === id && css.selected)}
-            aria-pressed={preference === id}
-            onClick={() => { setTheme(id) }}
+            className={clsx(css.themeCube, preference === cube.id && css.selected)}
+            aria-pressed={preference === cube.id}
+            onClick={() => { setTheme(cube.id) }}
           >
-            <Icon />
-            {t(labelKey)}
+            {'swatch' in cube
+              ? <span className={css.swatch} style={{ background: cube.swatch }} aria-hidden="true" />
+              : <cube.Icon />}
+            {t(cube.labelKey)}
           </button>
         ))}
       </div>

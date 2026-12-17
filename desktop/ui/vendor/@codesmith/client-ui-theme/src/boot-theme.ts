@@ -8,20 +8,30 @@
 
 import type { IndexInjection } from '@codesmith/host-webserver'
 import {
-  DEFAULT_FONT_SIZES, DEFAULT_PREFERENCE, FONT_ROLES, FONT_SIZE_SPECS, fontFamilyVariable, normalizeFontFamily,
+  DEFAULT_FONT_SIZES, DEFAULT_PREFERENCE, FONT_ROLES, FONT_SIZE_SPECS, THEME_COLOR_SCHEMES, THEME_PALETTES,
+  fontFamilyVariable, normalizeFontFamily,
   type FontFamilies, type FontSizes, type ThemePreference,
 } from './theme-settings.ts'
 
 const LIGHT_BACKGROUND = '#fff'
 const DARK_BACKGROUND = '#151517'
 
+/** The palette's own canvas for a color theme; the base pair and `system` return undefined. */
+function paletteBackground(preference: ThemePreference): string | undefined {
+  return preference === 'light' || preference === 'dark' || preference === 'system'
+    ? undefined
+    : THEME_PALETTES[preference]['--dsw-alias-bg-base']
+}
+
 /** CSS that colors the document canvas before any script executes. */
 function bootThemeStyle(preference: ThemePreference): string {
-  const light = `:root{color-scheme:light}body{background-color:${LIGHT_BACKGROUND};--cds-boot-bg:${LIGHT_BACKGROUND}}`
-  const dark = `:root{color-scheme:dark}body{background-color:${DARK_BACKGROUND};--cds-boot-bg:${DARK_BACKGROUND}}`
-  if (preference === 'light') return light
-  if (preference === 'dark') return dark
-  return `${light}@media(prefers-color-scheme:dark){${dark}}`
+  const canvas = (scheme: 'light' | 'dark'): string => {
+    const background = paletteBackground(preference) ?? (scheme === 'dark' ? DARK_BACKGROUND : LIGHT_BACKGROUND)
+    return `:root{color-scheme:${scheme}}body{background-color:${background};--cds-boot-bg:${background}}`
+  }
+  const scheme = THEME_COLOR_SCHEMES[preference]
+  if (scheme === 'system') return `${canvas('light')}@media(prefers-color-scheme:dark){${canvas('dark')}`
+  return canvas(scheme)
 }
 
 /** Build the body script that installs the palette selector and font variables. */
@@ -33,12 +43,12 @@ function bootThemeBodyScript(preference: ThemePreference, fontSizes: FontSizes, 
     return list === '' ? [] : [`\n  document.body.style.setProperty(${JSON.stringify(fontFamilyVariable(kind))}, ${JSON.stringify(list)})`]
   }).join('')
   return `(() => {
-  const preference = ${JSON.stringify(preference)}
-  const systemDark = preference === 'system'
+  const scheme = ${JSON.stringify(THEME_COLOR_SCHEMES[preference])}
+  const systemDark = scheme === 'system'
     && typeof matchMedia !== 'undefined'
     && matchMedia('(prefers-color-scheme: dark)').matches
-  const dark = preference === 'dark' || systemDark
-  document.documentElement.dataset.dsThemeSource = preference
+  const dark = scheme === 'dark' || systemDark
+  document.documentElement.dataset.dsThemeSource = scheme
   document.body.toggleAttribute('data-ds-dark-theme', dark)${sizes}${families}
 })()`
 }

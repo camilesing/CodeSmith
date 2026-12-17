@@ -5,6 +5,8 @@ export declare const zh: {
     'appearance.light': string;
     'appearance.dark': string;
     'appearance.system': string;
+    'appearance.catppuccin-mocha': string;
+    'appearance.solarized-light': string;
     'fontSize.text.title': string;
     'fontSize.text.description': string;
     'fontSize.text.increase': string;
@@ -35,6 +37,8 @@ export declare const en: {
     'appearance.light': string;
     'appearance.dark': string;
     'appearance.system': string;
+    'appearance.catppuccin-mocha': string;
+    'appearance.solarized-light': string;
     'fontSize.text.title': string;
     'fontSize.text.description': string;
     'fontSize.text.increase': string;
@@ -63,6 +67,8 @@ export declare const ja: {
     'appearance.light': string;
     'appearance.dark': string;
     'appearance.system': string;
+    'appearance.catppuccin-mocha': string;
+    'appearance.solarized-light': string;
     'fontSize.text.title': string;
     'fontSize.text.description': string;
     'fontSize.text.increase': string;
@@ -91,6 +97,8 @@ export declare const es: {
     'appearance.light': string;
     'appearance.dark': string;
     'appearance.system': string;
+    'appearance.catppuccin-mocha': string;
+    'appearance.solarized-light': string;
     'fontSize.text.title': string;
     'fontSize.text.description': string;
     'fontSize.text.increase': string;
@@ -119,6 +127,8 @@ export declare const fr: {
     'appearance.light': string;
     'appearance.dark': string;
     'appearance.system': string;
+    'appearance.catppuccin-mocha': string;
+    'appearance.solarized-light': string;
     'fontSize.text.title': string;
     'fontSize.text.description': string;
     'fontSize.text.increase': string;
@@ -147,6 +157,8 @@ export declare const de: {
     'appearance.light': string;
     'appearance.dark': string;
     'appearance.system': string;
+    'appearance.catppuccin-mocha': string;
+    'appearance.solarized-light': string;
     'fontSize.text.title': string;
     'fontSize.text.description': string;
     'fontSize.text.increase': string;
@@ -175,6 +187,8 @@ export declare const ru: {
     'appearance.light': string;
     'appearance.dark': string;
     'appearance.system': string;
+    'appearance.catppuccin-mocha': string;
+    'appearance.solarized-light': string;
     'fontSize.text.title': string;
     'fontSize.text.description': string;
     'fontSize.text.increase': string;
@@ -203,6 +217,8 @@ export declare const pt: {
     'appearance.light': string;
     'appearance.dark': string;
     'appearance.system': string;
+    'appearance.catppuccin-mocha': string;
+    'appearance.solarized-light': string;
     'fontSize.text.title': string;
     'fontSize.text.description': string;
     'fontSize.text.increase': string;

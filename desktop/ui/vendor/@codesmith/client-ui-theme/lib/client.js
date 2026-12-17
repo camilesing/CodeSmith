@@ -24,7 +24,7 @@ window.__ModuleLoader__.load({
 		}
 		//#endregion
 		//#region \0cds-css:/upstream/packages/client/ui-theme/src/client/AppearanceRow.module.css.mjs
-		const css$3 = ".zWkD9a_group{border-bottom:.5px solid var(--dsw-alias-border-l2);flex-direction:column;gap:8px;padding:16px 0;display:flex}.zWkD9a_title{color:var(--dsw-alias-label-primary);font-size:14px;font-weight:400;line-height:22px}.zWkD9a_cubeRow{flex-wrap:wrap;align-items:stretch;gap:8px;display:flex}.zWkD9a_themeCube{box-sizing:border-box;border:.5px solid var(--dsw-alias-border-l4);border-radius:var(--dsw-radius-xl);font:inherit;color:var(--dsw-alias-label-primary);cursor:pointer;background:0 0;flex-direction:column;flex:180px;justify-content:center;align-items:center;gap:4px;padding:20px 32px;font-size:14px;line-height:22px;display:flex}@media (hover:hover){.zWkD9a_themeCube:hover:not(.zWkD9a_selected){background:var(--dsw-alias-interactive-bg-hover)}}.zWkD9a_selected{background:var(--dsw-alias-bg-module-platform);border-color:var(--dsw-static-neutral-bluish-400)}@media (width<=767px){html:not([data-windows-titlebar]):not([data-platform=darwin]) .zWkD9a_themeCube{flex:1 1 0;padding:12px 6px}}";
+		const css$3 = ".zWkD9a_group{border-bottom:.5px solid var(--dsw-alias-border-l2);flex-direction:column;gap:8px;padding:16px 0;display:flex}.zWkD9a_title{color:var(--dsw-alias-label-primary);font-size:14px;font-weight:400;line-height:22px}.zWkD9a_cubeRow{flex-wrap:wrap;align-items:stretch;gap:8px;display:flex}.zWkD9a_themeCube{box-sizing:border-box;border:.5px solid var(--dsw-alias-border-l4);border-radius:var(--dsw-radius-xl);font:inherit;color:var(--dsw-alias-label-primary);cursor:pointer;background:0 0;flex-direction:column;flex:150px;justify-content:center;align-items:center;gap:4px;padding:20px 16px;font-size:14px;line-height:22px;display:flex}.zWkD9a_swatch{width:24px;height:24px;border:.5px solid var(--dsw-alias-border-l2);border-radius:8px}@media (hover:hover){.zWkD9a_themeCube:hover:not(.zWkD9a_selected){background:var(--dsw-alias-interactive-bg-hover)}}.zWkD9a_selected{background:var(--dsw-alias-bg-module-platform);border-color:var(--dsw-static-neutral-bluish-400)}@media (width<=767px){html:not([data-windows-titlebar]):not([data-platform=darwin]) .zWkD9a_themeCube{flex:1 1 28%;padding:12px 6px}}";
 		const tagId$3 = "@codesmith/client-ui-theme/AppearanceRow.module.css";
 		if (typeof document !== "undefined" && document.querySelector("style[data-plugin-css=" + JSON.stringify(tagId$3) + "]") === null) {
 			const tag = document.createElement("style");
@@ -37,6 +37,7 @@ window.__ModuleLoader__.load({
 			"cubeRow": "zWkD9a_cubeRow",
 			"group": "zWkD9a_group",
 			"selected": "zWkD9a_selected",
+			"swatch": "zWkD9a_swatch",
 			"themeCube": "zWkD9a_themeCube",
 			"title": "zWkD9a_title"
 		};
@@ -44,28 +45,23 @@ window.__ModuleLoader__.load({
 		//#region lib/types/client/AppearanceRow.js
 		/**
 		* Appearance preference row registered into the General section item slot
-		* (figma 501:30012 'Frame 2117131228'): title + three preference cubes.
+		* (figma 501:30012 'Frame 2117131228'): title + one preference cube per built-in theme.
 		* Registered by this package — the theme feature owns its own settings
 		* surface. Selection follows the persisted preference, never the resolved
 		* active theme.
 		*/
-		/** Cube order and icons (figma 501:30015-30017: Light, Dark, System). */
+		/** One cube: an outline icon (the base palettes and `system`) or an accent-over-base swatch (a color theme). */
+		/**
+		 * Cube order and marks (figma 501:30015-30017: Light, Dark, System). A color
+		 * theme's swatch is its palette's brand over base: THEME_PALETTES in
+		 * theme-settings.ts is the color authority, these two gradients mirror it.
+		 */
 		const CUBES = [
-			{
-				id: "light",
-				labelKey: "appearance.light",
-				Icon: _codesmith_client_ui_primitives.IconLightOutlineMedium
-			},
-			{
-				id: "dark",
-				labelKey: "appearance.dark",
-				Icon: _codesmith_client_ui_primitives.IconDarkOutlineMedium
-			},
-			{
-				id: "system",
-				labelKey: "appearance.system",
-				Icon: _codesmith_client_ui_primitives.IconFollowsystemOutlineMedium
-			}
+			{ id: "light", labelKey: "appearance.light", Icon: _codesmith_client_ui_primitives.IconLightOutlineMedium },
+			{ id: "dark", labelKey: "appearance.dark", Icon: _codesmith_client_ui_primitives.IconDarkOutlineMedium },
+			{ id: "system", labelKey: "appearance.system", Icon: _codesmith_client_ui_primitives.IconFollowsystemOutlineMedium },
+			{ id: "catppuccin-mocha", labelKey: "appearance.catppuccin-mocha", swatch: "linear-gradient(135deg, #89b4fa 50%, #1e1e2e 50%)" },
+			{ id: "solarized-light", labelKey: "appearance.solarized-light", swatch: "linear-gradient(135deg, #1e6fa8 50%, #fdf6e3 50%)" }
 		];
 		/**
 		* Render the Appearance row.
@@ -81,15 +77,21 @@ window.__ModuleLoader__.load({
 					children: t("appearance.title")
 				}), (0, react_jsx_runtime.jsx)("div", {
 					className: AppearanceRow_module_css_default.cubeRow,
-					children: CUBES.map(({ id, labelKey, Icon }) => (0, react_jsx_runtime.jsxs)("button", {
+					children: CUBES.map((cube) => (0, react_jsx_runtime.jsxs)("button", {
 						type: "button",
-						className: clsx(AppearanceRow_module_css_default.themeCube, preference === id && AppearanceRow_module_css_default.selected),
-						"aria-pressed": preference === id,
+						className: clsx(AppearanceRow_module_css_default.themeCube, preference === cube.id && AppearanceRow_module_css_default.selected),
+						"aria-pressed": preference === cube.id,
 						onClick: () => {
-							setTheme(id);
+							setTheme(cube.id);
 						},
-						children: [(0, react_jsx_runtime.jsx)(Icon, {}), t(labelKey)]
-					}, id))
+						children: ["swatch" in cube ? (0, react_jsx_runtime.jsx)("span", {
+							className: AppearanceRow_module_css_default.swatch,
+							style: {
+								background: cube.swatch
+							},
+							"aria-hidden": "true"
+						}) : (0, react_jsx_runtime.jsx)(cube.Icon, {}), t(cube.labelKey)]
+					}, cube.id))
 				})]
 			});
 		}
@@ -987,8 +989,257 @@ window.__ModuleLoader__.load({
 		const THEME_PREFERENCES = [
 			"light",
 			"dark",
-			"system"
+			"system",
+			"catppuccin-mocha",
+			"solarized-light"
 		];
+		/**
+		 * Base palette each built-in preference renders on; `system` follows the OS.
+		 * The Host boot script and the client registry both read the scheme from here,
+		 * never from the id.
+		 */
+		const THEME_COLOR_SCHEMES = {
+			light: "light",
+			dark: "dark",
+			system: "system",
+			"catppuccin-mocha": "dark",
+			"solarized-light": "light"
+		};
+		/**
+		 * Token tables of the color themes built in beside light/dark, mapped from the
+		 * official Catppuccin Mocha and Solarized Light swatches onto the alias sheet;
+		 * the shiki syntax tokens and the diff colors ride along because the base
+		 * sheets key those only on the dark attribute. Solarized Light's accent, state
+		 * and diff-marker colors sit one step deeper than the official swatches: the
+		 * official values are 3.0–3.4:1 on the cream base, under AA for text. Mocha's
+		 * layer-1 and layer-3 are the base↔surface0↔surface1 midpoints so inputs,
+		 * toolbars and nested fields lift as gently as they do on the neutral palettes.
+		 *
+		 * Known limitations (recorded beside the behaviour it owns):
+		 *
+		 * - The sidebar terminal's ANSI 16 colors stay xterm's defaults (it follows
+		 *   only the resolved background/foreground), as under light/dark.
+		 * - `--dsw-static-*` consumers (illustrations, the selected cube's border) and
+		 *   the sheets' own `body[data-ds-dark-theme]` rules keep their base values.
+		 */
+		const THEME_PALETTES = Object.freeze({
+			/** Catppuccin Mocha: base, mantle and crust surfaces; pastel accents. */
+			"catppuccin-mocha": Object.freeze({
+				"--dsw-alias-bg-base": "#1e1e2e",
+				"--dsw-alias-bg-layer-1": "#282839",
+				"--dsw-alias-bg-layer-2": "#313244",
+				"--dsw-alias-bg-layer-3": "#3b3c4f",
+				"--dsw-alias-bg-overlay": "#45475a",
+				"--dsw-alias-bg-module-platform": "#313244",
+				"--dsw-alias-bg-multi-select": "#181825",
+				"--dsw-alias-bg-skeleton": "rgba(205, 214, 244, 0.08)",
+				"--dsw-alias-border-inverted": "rgba(205, 214, 244, 0.06)",
+				"--dsw-alias-border-inverted2": "rgba(205, 214, 244, 0.08)",
+				"--dsw-alias-border-l1": "rgba(205, 214, 244, 0.06)",
+				"--dsw-alias-border-l2-darkmode-thin": "rgba(205, 214, 244, 0.06)",
+				"--dsw-alias-border-l2": "rgba(205, 214, 244, 0.12)",
+				"--dsw-alias-border-l3": "rgba(205, 214, 244, 0.16)",
+				"--dsw-alias-border-l4": "rgba(205, 214, 244, 0.20)",
+				"--dsw-alias-brand-primary": "#89b4fa",
+				"--dsw-alias-brand-primary-new-colorprimary-new-color": "#89b4fa",
+				"--dsw-alias-brand-text": "#cdd6f4",
+				"--dsw-alias-button-contrast-fill": "#cdd6f4",
+				"--dsw-alias-button-elevated-fill": "#313244",
+				"--dsw-alias-button-floating-fill": "#181825",
+				"--dsw-alias-button-floating-hover": "#313244",
+				"--dsw-alias-button-ghost-active-border": "#585b70",
+				"--dsw-alias-button-ghost-active-fill": "#313244",
+				"--dsw-alias-button-ghost-active-hover": "#45475a",
+				"--dsw-alias-button-info-fill": "#74c7ec",
+				"--dsw-alias-button-info-hover": "#89dceb",
+				"--dsw-alias-button-primary-dimmed": "#45475a",
+				"--dsw-alias-button-primary-hover": "#9bbffb",
+				"--dsw-alias-interactive-bg-active": "rgba(205, 214, 244, 0.14)",
+				"--dsw-alias-interactive-bg-hover-accent": "rgba(205, 214, 244, 0.24)",
+				"--dsw-alias-interactive-bg-hover-danger": "rgba(243, 139, 168, 0.15)",
+				"--dsw-alias-interactive-bg-hover-solid": "#313244",
+				"--dsw-alias-interactive-bg-hover": "rgba(205, 214, 244, 0.08)",
+				"--dsw-alias-label-caption": "#7f849c",
+				"--dsw-alias-label-deep-diving": "#b4befe",
+				"--dsw-alias-label-deep-diving-shimmer": "rgba(180, 190, 254, 0.35)",
+				"--dsw-alias-label-dimmed": "#585b70",
+				"--dsw-alias-label-primary-bluish": "#89b4fa",
+				"--dsw-alias-label-primary-dimmed": "#bac2de",
+				"--dsw-alias-label-primary-foreground": "#1e1e2e",
+				"--dsw-alias-label-primary-inverted": "#1e1e2e",
+				"--dsw-alias-label-primary": "#cdd6f4",
+				"--dsw-alias-label-secondary": "#a6adc8",
+				"--dsw-alias-label-shimmer": "rgba(205, 214, 244, 0.3)",
+				"--dsw-alias-label-tertiary": "#7f849c",
+				"--dsw-alias-link": "#89b4fa",
+				"--dsw-alias-markdown-citation": "#313244",
+				"--dsw-alias-markdown-code-block-banner": "#11111b",
+				"--dsw-alias-markdown-code-block": "#181825",
+				"--dsw-alias-markdown-code-segment-selected": "#313244",
+				"--dsw-alias-markdown-code-segment-unselected": "#181825",
+				"--dsw-alias-markdown-inline-code": "#313244",
+				"--dsw-alias-markdown-placeholder": "#313244",
+				"--dsw-alias-markdown-tag": "#313244",
+				"--dsw-alias-scrollbar-bg-l1": "#313244",
+				"--dsw-alias-scrollbar-bg-l2": "#45475a",
+				"--dsw-alias-scrollbar-hover-l1": "#45475a",
+				"--dsw-alias-scrollbar-hover-l2": "#585b70",
+				"--dsw-alias-state-business-primary": "#89b4fa",
+				"--dsw-alias-state-business-tertiary": "rgba(137, 180, 250, 0.16)",
+				"--dsw-alias-code-diff-added": "rgba(166, 227, 161, 0.12)",
+				"--dsw-alias-code-diff-deleted": "rgba(243, 139, 168, 0.12)",
+				"--dsw-alias-file-diff-added-bg": "rgb(38 48 44)",
+				"--dsw-alias-file-diff-added-gutter": "rgb(30 38 36)",
+				"--dsw-alias-file-diff-added-marker": "#a6e3a1",
+				"--dsw-alias-file-diff-deleted-bg": "rgb(54 38 48)",
+				"--dsw-alias-file-diff-deleted-gutter": "rgb(44 30 40)",
+				"--dsw-alias-file-diff-deleted-marker": "#f38ba8",
+				"--dsw-alias-state-done-primary": "#cba6f7",
+				"--dsw-alias-state-error-primary": "#f38ba8",
+				"--dsw-alias-state-error-secondary": "#f38ba8",
+				"--dsw-alias-state-idle-primary": "#6c7086",
+				"--dsw-alias-state-success-primary": "#a6e3a1",
+				"--dsw-alias-state-success-secondary": "#a6e3a1",
+				"--dsw-alias-state-success-tertiary": "rgba(166, 227, 161, 0.15)",
+				"--dsw-alias-state-warn-label": "#f9e2af",
+				"--dsw-alias-state-warn-primary": "#f9e2af",
+				"--dsw-alias-state-warn-secondary": "#f9e2af",
+				"--dsw-alias-state-warn-tertiary": "rgba(249, 226, 175, 0.15)",
+				"--dsw-alias-switch-thumb": "#a6adc8",
+				"--dsw-alias-toast-bg": "#45475a",
+				"--dsw-alias-toast-label": "#cdd6f4",
+				"--dsw-alias-tooltip-bg": "#45475a",
+				"--dsw-menu-surface-fill": "rgba(49, 50, 68, 0.72)",
+				"--dsw-alias-menu-group-header-fill": "rgba(49, 50, 68, 0.94)",
+				"--dsw-specific-bubble-highlight": "#45475a",
+				"--dsw-specific-bubble": "#313244",
+				"--dsw-specific-input-major": "#181825",
+				"--dsw-specific-login-input": "#11111b",
+				"--dsw-specific-selector": "#313244",
+				"--dsw-specific-sidebar-fill": "#181825",
+				"--dsw-specific-sidebar-nav-item-active-accent": "#313244",
+				"--dsw-specific-sidebar-nav-item-active": "#313244",
+				"--dsw-specific-tip": "#313244",
+				"--dsw-specific-menu": "rgba(49, 50, 68, 0.94)",
+				"--dsw-alias-label-document-preview": "#a6adc8",
+				"--shiki-token-constant": "#fab387",
+				"--shiki-token-string": "#a6e3a1",
+				"--shiki-token-comment": "#6c7086",
+				"--shiki-token-keyword": "#cba6f7",
+				"--shiki-token-parameter": "#eba0ac",
+				"--shiki-token-function": "#89b4fa",
+				"--shiki-token-string-expression": "#94e2d5",
+				"--shiki-token-punctuation": "#9399b2",
+				"--shiki-token-link": "#89b4fa",
+			}),
+			/** Solarized Light: base3 canvas and base2 panels; accent and markers deepened one step for AA. */
+			"solarized-light": Object.freeze({
+				"--dsw-alias-bg-base": "#fdf6e3",
+				"--dsw-alias-bg-layer-1": "#fdf6e3",
+				"--dsw-alias-bg-layer-2": "#fdf6e3",
+				"--dsw-alias-bg-layer-3": "#fdf6e3",
+				"--dsw-alias-bg-overlay": "#eee8d5",
+				"--dsw-alias-bg-module-platform": "#eee8d5",
+				"--dsw-alias-bg-multi-select": "#eee8d5",
+				"--dsw-alias-bg-skeleton": "rgba(7, 54, 66, 0.05)",
+				"--dsw-alias-border-l1": "rgba(7, 54, 66, 0.06)",
+				"--dsw-alias-border-l2-darkmode-thin": "rgba(7, 54, 66, 0.10)",
+				"--dsw-alias-border-l2": "rgba(7, 54, 66, 0.14)",
+				"--dsw-alias-border-l3": "rgba(7, 54, 66, 0.18)",
+				"--dsw-alias-border-l4": "rgba(7, 54, 66, 0.22)",
+				"--dsw-alias-brand-primary": "#1e6fa8",
+				"--dsw-alias-brand-primary-new-colorprimary-new-color": "#1e6fa8",
+				"--dsw-alias-brand-text": "#073642",
+				"--dsw-alias-button-contrast-fill": "#586e75",
+				"--dsw-alias-button-elevated-fill": "#fdf6e3",
+				"--dsw-alias-button-floating-fill": "#fdf6e3",
+				"--dsw-alias-button-floating-hover": "#eee8d5",
+				"--dsw-alias-button-ghost-active-border": "#93a1a1",
+				"--dsw-alias-button-ghost-active-fill": "#e3ddc8",
+				"--dsw-alias-button-ghost-active-hover": "#ddd6c1",
+				"--dsw-alias-button-info-fill": "#1e6fa8",
+				"--dsw-alias-button-info-hover": "#4085b5",
+				"--dsw-alias-button-primary-dimmed": "#e3ddc8",
+				"--dsw-alias-button-primary-hover": "#4085b5",
+				"--dsw-alias-interactive-bg-active": "rgba(7, 54, 66, 0.10)",
+				"--dsw-alias-interactive-bg-hover-accent": "rgba(30, 111, 168, 0.14)",
+				"--dsw-alias-interactive-bg-hover-danger": "rgba(220, 50, 47, 0.08)",
+				"--dsw-alias-interactive-bg-hover-solid": "#eee8d5",
+				"--dsw-alias-interactive-bg-hover": "rgba(7, 54, 66, 0.06)",
+				"--dsw-alias-label-caption": "#657b83",
+				"--dsw-alias-label-deep-diving": "#1e6fa8",
+				"--dsw-alias-label-deep-diving-shimmer": "rgba(30, 111, 168, 0.3)",
+				"--dsw-alias-label-dimmed": "#93a1a1",
+				"--dsw-alias-label-primary-bluish": "#1e6fa8",
+				"--dsw-alias-label-primary-dimmed": "#073642",
+				"--dsw-alias-label-primary-foreground": "#fdf6e3",
+				"--dsw-alias-label-primary-inverted": "#fdf6e3",
+				"--dsw-alias-label-primary": "#073642",
+				"--dsw-alias-label-secondary": "#586e75",
+				"--dsw-alias-label-shimmer": "rgba(7, 54, 66, 0.3)",
+				"--dsw-alias-label-tertiary": "#657b83",
+				"--dsw-alias-link": "#1e6fa8",
+				"--dsw-alias-markdown-citation": "#e3ddc8",
+				"--dsw-alias-markdown-code-block-banner": "#e8e2cf",
+				"--dsw-alias-markdown-code-block": "#eee8d5",
+				"--dsw-alias-markdown-code-segment-selected": "#fdf6e3",
+				"--dsw-alias-markdown-code-segment-unselected": "#e8e2cf",
+				"--dsw-alias-markdown-inline-code": "#eee8d5",
+				"--dsw-alias-markdown-placeholder": "#eee8d5",
+				"--dsw-alias-markdown-tag": "#e8e2cf",
+				"--dsw-alias-scrollbar-bg-l1": "#ddd6c1",
+				"--dsw-alias-scrollbar-bg-l2": "#ddd6c1",
+				"--dsw-alias-scrollbar-hover-l1": "#c9c1a8",
+				"--dsw-alias-scrollbar-hover-l2": "#c9c1a8",
+				"--dsw-alias-state-business-primary": "#1e6fa8",
+				"--dsw-alias-state-business-tertiary": "#dbe7ec",
+				"--dsw-alias-code-diff-added": "rgba(133, 153, 0, 0.16)",
+				"--dsw-alias-code-diff-deleted": "rgba(220, 50, 47, 0.12)",
+				"--dsw-alias-file-diff-added-bg": "rgb(231 229 186)",
+				"--dsw-alias-file-diff-added-gutter": "rgb(241 237 205)",
+				"--dsw-alias-file-diff-added-marker": "#667600",
+				"--dsw-alias-file-diff-deleted-bg": "rgb(249 222 205)",
+				"--dsw-alias-file-diff-deleted-gutter": "rgb(251 234 218)",
+				"--dsw-alias-file-diff-deleted-marker": "#c9302c",
+				"--dsw-alias-state-done-primary": "#6c71c4",
+				"--dsw-alias-state-error-primary": "#c9302c",
+				"--dsw-alias-state-error-secondary": "#c9302c",
+				"--dsw-alias-state-idle-primary": "#93a1a1",
+				"--dsw-alias-state-success-primary": "#667600",
+				"--dsw-alias-state-success-secondary": "#667600",
+				"--dsw-alias-state-success-tertiary": "#e3e7cc",
+				"--dsw-alias-state-warn-label": "#8a6800",
+				"--dsw-alias-state-warn-primary": "#a07800",
+				"--dsw-alias-state-warn-secondary": "#a07800",
+				"--dsw-alias-state-warn-tertiary": "#efe6c4",
+				"--dsw-alias-switch-thumb": "#fdf6e3",
+				"--dsw-alias-toast-bg": "#073642",
+				"--dsw-alias-toast-label": "#fdf6e3",
+				"--dsw-alias-tooltip-bg": "#073642",
+				"--dsw-menu-surface-fill": "rgba(253, 246, 227, 0.86)",
+				"--dsw-alias-menu-group-header-fill": "rgba(238, 232, 213, 0.94)",
+				"--dsw-specific-bubble-highlight": "#e3ddc8",
+				"--dsw-specific-bubble": "#eee8d5",
+				"--dsw-specific-input-major": "#fdf6e3",
+				"--dsw-specific-login-input": "#eee8d5",
+				"--dsw-specific-selector": "#eee8d5",
+				"--dsw-specific-sidebar-fill": "#eee8d5",
+				"--dsw-specific-sidebar-nav-item-active-accent": "#d8e6e3",
+				"--dsw-specific-sidebar-nav-item-active": "#e3ddc8",
+				"--dsw-specific-tip": "#eee8d5",
+				"--dsw-specific-menu": "rgba(238, 232, 213, 0.94)",
+				"--dsw-alias-label-document-preview": "#586e75",
+				"--shiki-token-constant": "#d33682",
+				"--shiki-token-string": "#2aa198",
+				"--shiki-token-comment": "#93a1a1",
+				"--shiki-token-keyword": "#859900",
+				"--shiki-token-parameter": "#cb4b16",
+				"--shiki-token-function": "#268bd2",
+				"--shiki-token-string-expression": "#2aa198",
+				"--shiki-token-punctuation": "#586e75",
+				"--shiki-token-link": "#1e6fa8",
+			})
+		});
 		/** Settings namespace owned by the theme plugin. */
 		const THEME_SETTINGS_NAMESPACE = "ui-theme";
 		/** Field carrying the selected built-in theme preference. */
@@ -1545,6 +1796,8 @@ window.__ModuleLoader__.load({
 			"appearance.light": "浅色",
 			"appearance.dark": "深色",
 			"appearance.system": "跟随系统",
+			"appearance.catppuccin-mocha": "Catppuccin Mocha",
+			"appearance.solarized-light": "Solarized Light",
 			"fontSize.text.title": "字号大小",
 			"fontSize.text.description": "仅影响会话内容的字号",
 			"fontSize.text.increase": "增大字号",
@@ -1573,6 +1826,8 @@ window.__ModuleLoader__.load({
 			"appearance.light": "Light",
 			"appearance.dark": "Dark",
 			"appearance.system": "System",
+			"appearance.catppuccin-mocha": "Catppuccin Mocha",
+			"appearance.solarized-light": "Solarized Light",
 			"fontSize.text.title": "Font size",
 			"fontSize.text.description": "Only affects conversation content",
 			"fontSize.text.increase": "Increase font size",
@@ -1601,6 +1856,8 @@ window.__ModuleLoader__.load({
 			"appearance.light": "ライト",
 			"appearance.dark": "ダーク",
 			"appearance.system": "システム",
+			"appearance.catppuccin-mocha": "Catppuccin Mocha",
+			"appearance.solarized-light": "Solarized Light",
 			"fontSize.text.title": "フォントサイズ",
 			"fontSize.text.description": "会話コンテンツにのみ適用",
 			"fontSize.text.increase": "フォントサイズを大きくする",
@@ -1629,6 +1886,8 @@ window.__ModuleLoader__.load({
 			"appearance.light": "Claro",
 			"appearance.dark": "Oscuro",
 			"appearance.system": "Sistema",
+			"appearance.catppuccin-mocha": "Catppuccin Mocha",
+			"appearance.solarized-light": "Solarized Light",
 			"fontSize.text.title": "Tamaño de fuente",
 			"fontSize.text.description": "Sólo afecta al contenido de la conversación.",
 			"fontSize.text.increase": "Aumentar el tamaño de fuente",
@@ -1657,6 +1916,8 @@ window.__ModuleLoader__.load({
 			"appearance.light": "Clair",
 			"appearance.dark": "Sombre",
 			"appearance.system": "Système",
+			"appearance.catppuccin-mocha": "Catppuccin Mocha",
+			"appearance.solarized-light": "Solarized Light",
 			"fontSize.text.title": "Taille de la police",
 			"fontSize.text.description": "Affecte uniquement le contenu de la conversation",
 			"fontSize.text.increase": "Augmenter la taille de la police",
@@ -1685,6 +1946,8 @@ window.__ModuleLoader__.load({
 			"appearance.light": "Hell",
 			"appearance.dark": "Dunkel",
 			"appearance.system": "System",
+			"appearance.catppuccin-mocha": "Catppuccin Mocha",
+			"appearance.solarized-light": "Solarized Light",
 			"fontSize.text.title": "Schriftgröße",
 			"fontSize.text.description": "Betrifft nur Konversationsinhalte",
 			"fontSize.text.increase": "Schriftgröße erhöhen",
@@ -1713,6 +1976,8 @@ window.__ModuleLoader__.load({
 			"appearance.light": "Светлая",
 			"appearance.dark": "Тёмная",
 			"appearance.system": "Система",
+			"appearance.catppuccin-mocha": "Catppuccin Mocha",
+			"appearance.solarized-light": "Solarized Light",
 			"fontSize.text.title": "Размер шрифта",
 			"fontSize.text.description": "Влияет только на содержание разговора",
 			"fontSize.text.increase": "Увеличить размер шрифта",
@@ -1741,6 +2006,8 @@ window.__ModuleLoader__.load({
 			"appearance.light": "Claro",
 			"appearance.dark": "Escuro",
 			"appearance.system": "Sistema",
+			"appearance.catppuccin-mocha": "Catppuccin Mocha",
+			"appearance.solarized-light": "Solarized Light",
 			"fontSize.text.title": "Tamanho da fonte",
 			"fontSize.text.description": "Afeta apenas o conteúdo da conversa",
 			"fontSize.text.increase": "Aumentar o tamanho da fonte",
@@ -1767,15 +2034,27 @@ window.__ModuleLoader__.load({
 		//#region lib/types/client/index.js
 		/** Namespace owning this feature's settings-row copy. */
 		const SETTINGS_NS = "settings.theme";
-		const BUILTIN_THEMES = Object.freeze([Object.freeze({
-			id: "light",
-			colorScheme: "light",
-			tokens: Object.freeze({})
-		}), Object.freeze({
-			id: "dark",
-			colorScheme: "dark",
-			tokens: Object.freeze({})
-		})]);
+		const BUILTIN_THEMES = Object.freeze([
+			Object.freeze({
+				id: "light",
+				colorScheme: "light",
+				tokens: Object.freeze({})
+			}),
+			Object.freeze({
+				id: "dark",
+				colorScheme: "dark",
+				tokens: Object.freeze({})
+			}),
+			...paletteThemes()
+		]);
+		/** The color themes built in beside light/dark, in THEME_PALETTES order. */
+		function paletteThemes() {
+			return Object.keys(THEME_PALETTES).map((id) => Object.freeze({
+				id,
+				colorScheme: THEME_COLOR_SCHEMES[id],
+				tokens: Object.freeze({ ...THEME_PALETTES[id] })
+			}));
+		}
 		const BUILTIN_INSPECT_TOKENS = Object.freeze([
 			{
 				name: "--dsw-alias-bg-base",

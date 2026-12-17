@@ -5,8 +5,246 @@ import z from "@codesmith/schemastery";
 const THEME_PREFERENCES = [
 	"light",
 	"dark",
-	"system"
+	"system",
+	"catppuccin-mocha",
+	"solarized-light"
 ];
+/**
+ * Base palette each built-in preference renders on; `system` follows the OS.
+ * The Host boot script and the client registry both read the scheme from here,
+ * never from the id.
+ */
+const THEME_COLOR_SCHEMES = {
+	light: "light",
+	dark: "dark",
+	system: "system",
+	"catppuccin-mocha": "dark",
+	"solarized-light": "light"
+};
+/**
+ * Token tables of the color themes built in beside light/dark (the boot script
+ * reads only each palette's `--dsw-alias-bg-base`; the browser registry applies
+ * the whole table). See theme-settings.ts for the mapping notes and known
+ * limitations.
+ */
+const THEME_PALETTES = Object.freeze({
+	/** Catppuccin Mocha: base, mantle and crust surfaces; pastel accents. */
+	"catppuccin-mocha": Object.freeze({
+		"--dsw-alias-bg-base": "#1e1e2e",
+		"--dsw-alias-bg-layer-1": "#282839",
+		"--dsw-alias-bg-layer-2": "#313244",
+		"--dsw-alias-bg-layer-3": "#3b3c4f",
+		"--dsw-alias-bg-overlay": "#45475a",
+		"--dsw-alias-bg-module-platform": "#313244",
+		"--dsw-alias-bg-multi-select": "#181825",
+		"--dsw-alias-bg-skeleton": "rgba(205, 214, 244, 0.08)",
+		"--dsw-alias-border-inverted": "rgba(205, 214, 244, 0.06)",
+		"--dsw-alias-border-inverted2": "rgba(205, 214, 244, 0.08)",
+		"--dsw-alias-border-l1": "rgba(205, 214, 244, 0.06)",
+		"--dsw-alias-border-l2-darkmode-thin": "rgba(205, 214, 244, 0.06)",
+		"--dsw-alias-border-l2": "rgba(205, 214, 244, 0.12)",
+		"--dsw-alias-border-l3": "rgba(205, 214, 244, 0.16)",
+		"--dsw-alias-border-l4": "rgba(205, 214, 244, 0.20)",
+		"--dsw-alias-brand-primary": "#89b4fa",
+		"--dsw-alias-brand-primary-new-colorprimary-new-color": "#89b4fa",
+		"--dsw-alias-brand-text": "#cdd6f4",
+		"--dsw-alias-button-contrast-fill": "#cdd6f4",
+		"--dsw-alias-button-elevated-fill": "#313244",
+		"--dsw-alias-button-floating-fill": "#181825",
+		"--dsw-alias-button-floating-hover": "#313244",
+		"--dsw-alias-button-ghost-active-border": "#585b70",
+		"--dsw-alias-button-ghost-active-fill": "#313244",
+		"--dsw-alias-button-ghost-active-hover": "#45475a",
+		"--dsw-alias-button-info-fill": "#74c7ec",
+		"--dsw-alias-button-info-hover": "#89dceb",
+		"--dsw-alias-button-primary-dimmed": "#45475a",
+		"--dsw-alias-button-primary-hover": "#9bbffb",
+		"--dsw-alias-interactive-bg-active": "rgba(205, 214, 244, 0.14)",
+		"--dsw-alias-interactive-bg-hover-accent": "rgba(205, 214, 244, 0.24)",
+		"--dsw-alias-interactive-bg-hover-danger": "rgba(243, 139, 168, 0.15)",
+		"--dsw-alias-interactive-bg-hover-solid": "#313244",
+		"--dsw-alias-interactive-bg-hover": "rgba(205, 214, 244, 0.08)",
+		"--dsw-alias-label-caption": "#7f849c",
+		"--dsw-alias-label-deep-diving": "#b4befe",
+		"--dsw-alias-label-deep-diving-shimmer": "rgba(180, 190, 254, 0.35)",
+		"--dsw-alias-label-dimmed": "#585b70",
+		"--dsw-alias-label-primary-bluish": "#89b4fa",
+		"--dsw-alias-label-primary-dimmed": "#bac2de",
+		"--dsw-alias-label-primary-foreground": "#1e1e2e",
+		"--dsw-alias-label-primary-inverted": "#1e1e2e",
+		"--dsw-alias-label-primary": "#cdd6f4",
+		"--dsw-alias-label-secondary": "#a6adc8",
+		"--dsw-alias-label-shimmer": "rgba(205, 214, 244, 0.3)",
+		"--dsw-alias-label-tertiary": "#7f849c",
+		"--dsw-alias-link": "#89b4fa",
+		"--dsw-alias-markdown-citation": "#313244",
+		"--dsw-alias-markdown-code-block-banner": "#11111b",
+		"--dsw-alias-markdown-code-block": "#181825",
+		"--dsw-alias-markdown-code-segment-selected": "#313244",
+		"--dsw-alias-markdown-code-segment-unselected": "#181825",
+		"--dsw-alias-markdown-inline-code": "#313244",
+		"--dsw-alias-markdown-placeholder": "#313244",
+		"--dsw-alias-markdown-tag": "#313244",
+		"--dsw-alias-scrollbar-bg-l1": "#313244",
+		"--dsw-alias-scrollbar-bg-l2": "#45475a",
+		"--dsw-alias-scrollbar-hover-l1": "#45475a",
+		"--dsw-alias-scrollbar-hover-l2": "#585b70",
+		"--dsw-alias-state-business-primary": "#89b4fa",
+		"--dsw-alias-state-business-tertiary": "rgba(137, 180, 250, 0.16)",
+		"--dsw-alias-code-diff-added": "rgba(166, 227, 161, 0.12)",
+		"--dsw-alias-code-diff-deleted": "rgba(243, 139, 168, 0.12)",
+		"--dsw-alias-file-diff-added-bg": "rgb(38 48 44)",
+		"--dsw-alias-file-diff-added-gutter": "rgb(30 38 36)",
+		"--dsw-alias-file-diff-added-marker": "#a6e3a1",
+		"--dsw-alias-file-diff-deleted-bg": "rgb(54 38 48)",
+		"--dsw-alias-file-diff-deleted-gutter": "rgb(44 30 40)",
+		"--dsw-alias-file-diff-deleted-marker": "#f38ba8",
+		"--dsw-alias-state-done-primary": "#cba6f7",
+		"--dsw-alias-state-error-primary": "#f38ba8",
+		"--dsw-alias-state-error-secondary": "#f38ba8",
+		"--dsw-alias-state-idle-primary": "#6c7086",
+		"--dsw-alias-state-success-primary": "#a6e3a1",
+		"--dsw-alias-state-success-secondary": "#a6e3a1",
+		"--dsw-alias-state-success-tertiary": "rgba(166, 227, 161, 0.15)",
+		"--dsw-alias-state-warn-label": "#f9e2af",
+		"--dsw-alias-state-warn-primary": "#f9e2af",
+		"--dsw-alias-state-warn-secondary": "#f9e2af",
+		"--dsw-alias-state-warn-tertiary": "rgba(249, 226, 175, 0.15)",
+		"--dsw-alias-switch-thumb": "#a6adc8",
+		"--dsw-alias-toast-bg": "#45475a",
+		"--dsw-alias-toast-label": "#cdd6f4",
+		"--dsw-alias-tooltip-bg": "#45475a",
+		"--dsw-menu-surface-fill": "rgba(49, 50, 68, 0.72)",
+		"--dsw-alias-menu-group-header-fill": "rgba(49, 50, 68, 0.94)",
+		"--dsw-specific-bubble-highlight": "#45475a",
+		"--dsw-specific-bubble": "#313244",
+		"--dsw-specific-input-major": "#181825",
+		"--dsw-specific-login-input": "#11111b",
+		"--dsw-specific-selector": "#313244",
+		"--dsw-specific-sidebar-fill": "#181825",
+		"--dsw-specific-sidebar-nav-item-active-accent": "#313244",
+		"--dsw-specific-sidebar-nav-item-active": "#313244",
+		"--dsw-specific-tip": "#313244",
+		"--dsw-specific-menu": "rgba(49, 50, 68, 0.94)",
+		"--dsw-alias-label-document-preview": "#a6adc8",
+		"--shiki-token-constant": "#fab387",
+		"--shiki-token-string": "#a6e3a1",
+		"--shiki-token-comment": "#6c7086",
+		"--shiki-token-keyword": "#cba6f7",
+		"--shiki-token-parameter": "#eba0ac",
+		"--shiki-token-function": "#89b4fa",
+		"--shiki-token-string-expression": "#94e2d5",
+		"--shiki-token-punctuation": "#9399b2",
+		"--shiki-token-link": "#89b4fa",
+	}),
+	/** Solarized Light: base3 canvas and base2 panels; accent and markers deepened one step for AA. */
+	"solarized-light": Object.freeze({
+		"--dsw-alias-bg-base": "#fdf6e3",
+		"--dsw-alias-bg-layer-1": "#fdf6e3",
+		"--dsw-alias-bg-layer-2": "#fdf6e3",
+		"--dsw-alias-bg-layer-3": "#fdf6e3",
+		"--dsw-alias-bg-overlay": "#eee8d5",
+		"--dsw-alias-bg-module-platform": "#eee8d5",
+		"--dsw-alias-bg-multi-select": "#eee8d5",
+		"--dsw-alias-bg-skeleton": "rgba(7, 54, 66, 0.05)",
+		"--dsw-alias-border-l1": "rgba(7, 54, 66, 0.06)",
+		"--dsw-alias-border-l2-darkmode-thin": "rgba(7, 54, 66, 0.10)",
+		"--dsw-alias-border-l2": "rgba(7, 54, 66, 0.14)",
+		"--dsw-alias-border-l3": "rgba(7, 54, 66, 0.18)",
+		"--dsw-alias-border-l4": "rgba(7, 54, 66, 0.22)",
+		"--dsw-alias-brand-primary": "#1e6fa8",
+		"--dsw-alias-brand-primary-new-colorprimary-new-color": "#1e6fa8",
+		"--dsw-alias-brand-text": "#073642",
+		"--dsw-alias-button-contrast-fill": "#586e75",
+		"--dsw-alias-button-elevated-fill": "#fdf6e3",
+		"--dsw-alias-button-floating-fill": "#fdf6e3",
+		"--dsw-alias-button-floating-hover": "#eee8d5",
+		"--dsw-alias-button-ghost-active-border": "#93a1a1",
+		"--dsw-alias-button-ghost-active-fill": "#e3ddc8",
+		"--dsw-alias-button-ghost-active-hover": "#ddd6c1",
+		"--dsw-alias-button-info-fill": "#1e6fa8",
+		"--dsw-alias-button-info-hover": "#4085b5",
+		"--dsw-alias-button-primary-dimmed": "#e3ddc8",
+		"--dsw-alias-button-primary-hover": "#4085b5",
+		"--dsw-alias-interactive-bg-active": "rgba(7, 54, 66, 0.10)",
+		"--dsw-alias-interactive-bg-hover-accent": "rgba(30, 111, 168, 0.14)",
+		"--dsw-alias-interactive-bg-hover-danger": "rgba(220, 50, 47, 0.08)",
+		"--dsw-alias-interactive-bg-hover-solid": "#eee8d5",
+		"--dsw-alias-interactive-bg-hover": "rgba(7, 54, 66, 0.06)",
+		"--dsw-alias-label-caption": "#657b83",
+		"--dsw-alias-label-deep-diving": "#1e6fa8",
+		"--dsw-alias-label-deep-diving-shimmer": "rgba(30, 111, 168, 0.3)",
+		"--dsw-alias-label-dimmed": "#93a1a1",
+		"--dsw-alias-label-primary-bluish": "#1e6fa8",
+		"--dsw-alias-label-primary-dimmed": "#073642",
+		"--dsw-alias-label-primary-foreground": "#fdf6e3",
+		"--dsw-alias-label-primary-inverted": "#fdf6e3",
+		"--dsw-alias-label-primary": "#073642",
+		"--dsw-alias-label-secondary": "#586e75",
+		"--dsw-alias-label-shimmer": "rgba(7, 54, 66, 0.3)",
+		"--dsw-alias-label-tertiary": "#657b83",
+		"--dsw-alias-link": "#1e6fa8",
+		"--dsw-alias-markdown-citation": "#e3ddc8",
+		"--dsw-alias-markdown-code-block-banner": "#e8e2cf",
+		"--dsw-alias-markdown-code-block": "#eee8d5",
+		"--dsw-alias-markdown-code-segment-selected": "#fdf6e3",
+		"--dsw-alias-markdown-code-segment-unselected": "#e8e2cf",
+		"--dsw-alias-markdown-inline-code": "#eee8d5",
+		"--dsw-alias-markdown-placeholder": "#eee8d5",
+		"--dsw-alias-markdown-tag": "#e8e2cf",
+		"--dsw-alias-scrollbar-bg-l1": "#ddd6c1",
+		"--dsw-alias-scrollbar-bg-l2": "#ddd6c1",
+		"--dsw-alias-scrollbar-hover-l1": "#c9c1a8",
+		"--dsw-alias-scrollbar-hover-l2": "#c9c1a8",
+		"--dsw-alias-state-business-primary": "#1e6fa8",
+		"--dsw-alias-state-business-tertiary": "#dbe7ec",
+		"--dsw-alias-code-diff-added": "rgba(133, 153, 0, 0.16)",
+		"--dsw-alias-code-diff-deleted": "rgba(220, 50, 47, 0.12)",
+		"--dsw-alias-file-diff-added-bg": "rgb(231 229 186)",
+		"--dsw-alias-file-diff-added-gutter": "rgb(241 237 205)",
+		"--dsw-alias-file-diff-added-marker": "#667600",
+		"--dsw-alias-file-diff-deleted-bg": "rgb(249 222 205)",
+		"--dsw-alias-file-diff-deleted-gutter": "rgb(251 234 218)",
+		"--dsw-alias-file-diff-deleted-marker": "#c9302c",
+		"--dsw-alias-state-done-primary": "#6c71c4",
+		"--dsw-alias-state-error-primary": "#c9302c",
+		"--dsw-alias-state-error-secondary": "#c9302c",
+		"--dsw-alias-state-idle-primary": "#93a1a1",
+		"--dsw-alias-state-success-primary": "#667600",
+		"--dsw-alias-state-success-secondary": "#667600",
+		"--dsw-alias-state-success-tertiary": "#e3e7cc",
+		"--dsw-alias-state-warn-label": "#8a6800",
+		"--dsw-alias-state-warn-primary": "#a07800",
+		"--dsw-alias-state-warn-secondary": "#a07800",
+		"--dsw-alias-state-warn-tertiary": "#efe6c4",
+		"--dsw-alias-switch-thumb": "#fdf6e3",
+		"--dsw-alias-toast-bg": "#073642",
+		"--dsw-alias-toast-label": "#fdf6e3",
+		"--dsw-alias-tooltip-bg": "#073642",
+		"--dsw-menu-surface-fill": "rgba(253, 246, 227, 0.86)",
+		"--dsw-alias-menu-group-header-fill": "rgba(238, 232, 213, 0.94)",
+		"--dsw-specific-bubble-highlight": "#e3ddc8",
+		"--dsw-specific-bubble": "#eee8d5",
+		"--dsw-specific-input-major": "#fdf6e3",
+		"--dsw-specific-login-input": "#eee8d5",
+		"--dsw-specific-selector": "#eee8d5",
+		"--dsw-specific-sidebar-fill": "#eee8d5",
+		"--dsw-specific-sidebar-nav-item-active-accent": "#d8e6e3",
+		"--dsw-specific-sidebar-nav-item-active": "#e3ddc8",
+		"--dsw-specific-tip": "#eee8d5",
+		"--dsw-specific-menu": "rgba(238, 232, 213, 0.94)",
+		"--dsw-alias-label-document-preview": "#586e75",
+		"--shiki-token-constant": "#d33682",
+		"--shiki-token-string": "#2aa198",
+		"--shiki-token-comment": "#93a1a1",
+		"--shiki-token-keyword": "#859900",
+		"--shiki-token-parameter": "#cb4b16",
+		"--shiki-token-function": "#268bd2",
+		"--shiki-token-string-expression": "#2aa198",
+		"--shiki-token-punctuation": "#586e75",
+		"--shiki-token-link": "#1e6fa8",
+	})
+});
 /** Settings namespace owned by the theme plugin. */
 const THEME_SETTINGS_NAMESPACE = "ui-theme";
 /** Field carrying the selected built-in theme preference. */
@@ -133,13 +371,20 @@ function normalizeFontFamily(value) {
 */
 const LIGHT_BACKGROUND = "#fff";
 const DARK_BACKGROUND = "#151517";
+/** The palette's own canvas for a color theme; the base pair and `system` return undefined. */
+function paletteBackground(preference) {
+	return preference === "light" || preference === "dark" || preference === "system" ? void 0 : THEME_PALETTES[preference]["--dsw-alias-bg-base"];
+}
 /** CSS that colors the document canvas before any script executes. */
 function bootThemeStyle(preference) {
-	const light = `:root{color-scheme:light}body{background-color:${LIGHT_BACKGROUND};--cds-boot-bg:${LIGHT_BACKGROUND}}`;
-	const dark = `:root{color-scheme:dark}body{background-color:${DARK_BACKGROUND};--cds-boot-bg:${DARK_BACKGROUND}}`;
-	if (preference === "light") return light;
-	if (preference === "dark") return dark;
-	return `${light}@media(prefers-color-scheme:dark){${dark}}`;
+	const canvas = (scheme) => {
+		const background = paletteBackground(preference) ?? (scheme === "dark" ? DARK_BACKGROUND : LIGHT_BACKGROUND);
+		return `:root{color-scheme:${scheme}}body{background-color:${background};--cds-boot-bg:${background}}`;
+	};
+	const scheme = THEME_COLOR_SCHEMES[preference];
+	if (scheme === "system")
+		return `${canvas("light")}@media(prefers-color-scheme:dark){${canvas("dark")}`;
+	return canvas(scheme);
 }
 /** Build the body script that installs the palette selector and font variables. */
 function bootThemeBodyScript(preference, fontSizes, fontFamilies) {
@@ -149,12 +394,12 @@ function bootThemeBodyScript(preference, fontSizes, fontFamilies) {
 		return list === "" ? [] : [`\n  document.body.style.setProperty(${JSON.stringify(fontFamilyVariable(kind))}, ${JSON.stringify(list)})`];
 	}).join("");
 	return `(() => {
-  const preference = ${JSON.stringify(preference)}
-  const systemDark = preference === 'system'
+  const scheme = ${JSON.stringify(THEME_COLOR_SCHEMES[preference])}
+  const systemDark = scheme === 'system'
     && typeof matchMedia !== 'undefined'
     && matchMedia('(prefers-color-scheme: dark)').matches
-  const dark = preference === 'dark' || systemDark
-  document.documentElement.dataset.dsThemeSource = preference
+  const dark = scheme === 'dark' || systemDark
+  document.documentElement.dataset.dsThemeSource = scheme
   document.body.toggleAttribute('data-ds-dark-theme', dark)${sizes}${families}
 })()`;
 }

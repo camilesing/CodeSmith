@@ -474,7 +474,10 @@ Known limitations of the current implementation:
   persists across reloads), `ui-settings` (developer tools; default on, which
   restores the Trajectory tab, the changed-files card and scripted HTML
   previews), and `permission` (the new-session default below). The General
-  page's own sub-surfaces are all live: appearance and typography, the
+  page's own sub-surfaces are all live: appearance (light/dark/system plus
+  the Catppuccin Mocha and Solarized Light color themes — alias-token
+  tables in `theme-settings.ts` applied by the same presenter; the terminal's
+  ANSI 16 colors stay xterm's defaults either way) and typography, the
   expanded font/code-font/terminal settings, work-step display and folding,
   transcript view, language, the shortcuts editor, busy-send behavior, and
   performance/usage detail. `settings/openSettingsDocument` creates the
