@@ -168,8 +168,16 @@ mod tests {
     use crate::runtime::SandboxPolicy;
 
     #[test]
-    fn test_is_available_does_not_panic() {
-        let _ = is_available();
+    fn test_is_available_answers_by_the_binary() {
+        // Asserted instead of only checked for a panic: availability is the
+        // presence of BWRAP_PATH and nothing else. The module is Linux-only
+        // (runtime/mod.rs), so no other platform compiles code that could
+        // claim a bwrap sandbox.
+        assert_eq!(
+            is_available(),
+            std::path::Path::new(BWRAP_PATH).exists(),
+            "availability follows the binary at {BWRAP_PATH}"
+        );
     }
 
     #[test]

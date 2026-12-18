@@ -8892,8 +8892,11 @@ model = "account-model-id"
         Ok(())
     }
 
-    #[test]
-    fn anthropic_provider_reads_anthropic_base_url_env() -> Result<()> {
+    /// The scenario of anthropic_provider_reads_anthropic_base_url_env,
+    /// kept as a plain function so the cleanup test below runs the same
+    /// steps without calling one test from another: each stays runnable
+    /// alone, in any order.
+    fn anthropic_base_url_env_scenario() -> Result<()> {
         let _lock = lock_test_env();
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -8926,7 +8929,13 @@ model = "account-model-id"
         Ok(())
     }
 
-    /// The test above used to leave `ANTHROPIC_API_KEY` and
+    #[test]
+    fn anthropic_provider_reads_anthropic_base_url_env() -> Result<()> {
+        anthropic_base_url_env_scenario()?;
+        Ok(())
+    }
+
+    /// The scenario above used to leave `ANTHROPIC_API_KEY` and
     /// `ANTHROPIC_BASE_URL` exported for the rest of the process — `EnvGuard`
     /// never saved them — so a later test reading the Anthropic key
     /// (`utility_provider_own_key_reads_the_providers_config_and_env`) saw a
@@ -8940,7 +8949,7 @@ model = "account-model-id"
                 env::var_os("ANTHROPIC_BASE_URL"),
             )
         };
-        anthropic_provider_reads_anthropic_base_url_env().expect("the env test itself passes");
+        anthropic_base_url_env_scenario().expect("the env scenario itself passes");
         let _lock = lock_test_env();
         assert_eq!(
             env::var_os("ANTHROPIC_API_KEY"),
@@ -12646,13 +12655,25 @@ context_window = 200000
     /// requirements, nothing to enforce.
     #[test]
     fn apply_requirements_is_a_no_op_without_the_default_file() {
-        if default_requirements_path().is_some_and(|path| path.exists()) {
-            // This host has a real requirements file; nothing to assert here.
-            eprintln!("the default requirements file exists on this host: not asserted");
-            return;
+        // A host-managed requirements file removes the precondition this
+        // test exists for. That fails loud instead of returning: the old
+        // early return reported ok having asserted nothing.
+        if let Some(path) = default_requirements_path()
+            && path.exists()
+        {
+            panic!(
+                "this host has a default requirements file at {}; the no-op path needs a host without one",
+                path.display()
+            );
         }
         let mut config = Config::default();
+        let before = serde_json::to_string(&config).expect("config serializes");
         apply_requirements(&mut config).expect("no requirements file is a no-op");
+        assert_eq!(
+            serde_json::to_string(&config).expect("config serializes"),
+            before,
+            "a missing default file leaves the config untouched"
+        );
     }
 
     #[test]
@@ -12671,12 +12692,24 @@ context_window = 200000
 
     #[test]
     fn apply_managed_overrides_is_a_no_op_without_the_default_file() {
-        if default_managed_config_path().is_some_and(|path| path.exists()) {
-            eprintln!("the default managed config file exists on this host: not asserted");
-            return;
+        // Same rule as the requirements test above: a host-managed file
+        // fails loud rather than reporting ok for a path that never ran.
+        if let Some(path) = default_managed_config_path()
+            && path.exists()
+        {
+            panic!(
+                "this host has a default managed config file at {}; the no-op path needs a host without one",
+                path.display()
+            );
         }
         let mut config = Config::default();
+        let before = serde_json::to_string(&config).expect("config serializes");
         apply_managed_overrides(&mut config).expect("no managed config file is a no-op");
+        assert_eq!(
+            serde_json::to_string(&config).expect("config serializes"),
+            before,
+            "a missing default file leaves the config untouched"
+        );
     }
 
     #[test]

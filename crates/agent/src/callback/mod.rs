@@ -404,6 +404,7 @@ impl Callback for CallbackSet {
 mod tests {
     use super::*;
 
+    /// Smoke: every default callback method is callable; the Noop has no observable effect.
     #[tokio::test]
     async fn noop_callback_defaults_are_callable() {
         let cb = NoopCallback;

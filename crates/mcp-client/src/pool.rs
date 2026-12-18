@@ -8644,8 +8644,11 @@ mod tests {
             Duration::from_secs(1),
             None,
         );
-        // Streamable mode: shutdown is a no-op (no long-lived stream).
-        transport.shutdown().await;
+        // Streamable mode: shutdown is a no-op (no long-lived stream) — and
+        // it has to return, which a bare await can never fail to prove.
+        tokio::time::timeout(Duration::from_secs(5), transport.shutdown())
+            .await
+            .expect("streamable-mode shutdown returns");
 
         // After a switch to SSE the shutdown forwards to the SSE transport
         // (itself the trait's no-op once the GET stream is gone).
@@ -8659,7 +8662,9 @@ mod tests {
             receiver: rx,
             pending_messages: VecDeque::new(),
         });
-        transport.shutdown().await;
+        tokio::time::timeout(Duration::from_secs(5), transport.shutdown())
+            .await
+            .expect("SSE-mode shutdown returns");
     }
 
     #[tokio::test]

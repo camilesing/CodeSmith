@@ -1203,6 +1203,7 @@ mod tests {
         }
     }
 
+    /// Smoke: with no tx the delta is a no-op — nothing observable to assert.
     #[tokio::test]
     async fn bridge_stream_delta_noop_without_tx() {
         // No tx → on_stream_delta is a silent no-op (no panic).

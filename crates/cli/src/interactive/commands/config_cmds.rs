@@ -946,6 +946,7 @@ mod tests {
         assert_eq!(expand_tilde("/abs/path"), "/abs/path");
     }
 
+    /// Print-only smoke: the readouts go to the terminal on a fresh environment.
     #[test]
     fn show_config_and_settings_render_on_a_fresh_environment() {
         let _env = scratch_env();
@@ -1165,6 +1166,7 @@ mod tests {
         );
     }
 
+    /// Print-only smoke: every action renders on an isolated ledger; nothing is read back.
     #[test]
     fn slop_handles_actions_on_an_isolated_ledger() {
         let _env = scratch_env();

@@ -930,7 +930,7 @@ mod tests {
         assert!(decision.cooldown_blocked);
     }
 
-    /// Hot-path microbench for `compute_profile`. Run with:
+    /// Print-only microbench (a manual timing smoke run) for `compute_profile`. Run with:
     ///
     /// ```text
     /// cargo test -p codesmith-agent-runtime --release capacity::tests::bench_compute_profile -- --ignored --nocapture
@@ -943,7 +943,7 @@ mod tests {
     // inside the interactive REPL.
     #[allow(clippy::print_stdout)]
     #[test]
-    #[ignore]
+    #[ignore = "manual microbench: prints per-call timing and gates nothing; the doc comment has the command"]
     fn bench_compute_profile() {
         use std::time::Instant;
 

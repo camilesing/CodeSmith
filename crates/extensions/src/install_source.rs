@@ -1072,14 +1072,17 @@ mod cargo_builder_tests {
     /// toolchain). Uses a temp `--target-dir` (no workspace lock conflict).
     #[test]
     fn cargo_builder_builds_tiny_cdylib() {
-        if std::process::Command::new("cargo")
-            .arg("--version")
-            .output()
-            .is_err()
-        {
-            eprintln!("cargo not on PATH; skipping cargo_builder test");
-            return;
-        }
+        // A missing cargo fails the test, as in
+        // cargo_builder_reports_this_builds_artifact_not_the_directories:
+        // cargo test runs under cargo, and the silent return used to
+        // report ok having asserted nothing.
+        assert!(
+            std::process::Command::new("cargo")
+                .arg("--version")
+                .output()
+                .is_ok(),
+            "cargo-backed test needs cargo on PATH"
+        );
         let src = tempfile::tempdir().expect("src tempdir");
         let pkg = src.path();
         std::fs::write(

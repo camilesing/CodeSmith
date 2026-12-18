@@ -2233,15 +2233,17 @@ pub(crate) fn run_setup(config: &Config, workspace: &Path, args: SetupArgs) -> R
 }
 
 pub(crate) fn report_write_status(label: &str, path: &Path, status: WriteStatus) {
+    println!("{}", write_status_line(label, path, status));
+}
+
+/// The one line report_write_status prints, separate from the printing so
+/// a test can read back what each status says.
+fn write_status_line(label: &str, path: &Path, status: WriteStatus) -> String {
     match status {
-        WriteStatus::Created => {
-            println!("  ✓ Created {label} at {}", path.display());
-        }
-        WriteStatus::Overwritten => {
-            println!("  ✓ Overwrote {label} at {}", path.display());
-        }
+        WriteStatus::Created => format!("  ✓ Created {label} at {}", path.display()),
+        WriteStatus::Overwritten => format!("  ✓ Overwrote {label} at {}", path.display()),
         WriteStatus::SkippedExists => {
-            println!("  · {label} already exists at {}", path.display());
+            format!("  · {label} already exists at {}", path.display())
         }
     }
 }
@@ -9586,12 +9588,6 @@ mod dispatch_helper_tests {
     }
 
     #[test]
-    fn generate_completions_renders_shells_without_panicking() {
-        generate_completions(Shell::Bash);
-        generate_completions(Shell::Fish);
-    }
-
-    #[test]
     fn swebench_prompt_table() {
         // Prefix present and trimmed.
         let with_prefix = swebench_prompt(
@@ -10050,23 +10046,35 @@ mod dispatch_helper_tests {
 
     #[test]
     fn report_write_status_covers_all_statuses() {
-        report_write_status("Tools README", Path::new("/tmp/a.md"), WriteStatus::Created);
-        report_write_status(
-            "Tools README",
-            Path::new("/tmp/a.md"),
-            WriteStatus::Overwritten,
-        );
-        report_write_status(
-            "Tools README",
-            Path::new("/tmp/a.md"),
-            WriteStatus::SkippedExists,
-        );
+        // Read the line back instead of only proving the print does not
+        // panic: every status names the file, and each says its own thing.
+        let line = |status| write_status_line("Tools README", Path::new("/tmp/a.md"), status);
+        let created = line(WriteStatus::Created);
+        let overwritten = line(WriteStatus::Overwritten);
+        let skipped = line(WriteStatus::SkippedExists);
+        for text in [&created, &overwritten, &skipped] {
+            assert!(
+                text.contains("Tools README") && text.contains("/tmp/a.md"),
+                "{text}"
+            );
+        }
+        assert!(created.contains("Created"), "{created}");
+        assert!(overwritten.contains("Overwrote"), "{overwritten}");
+        assert!(skipped.contains("already exists"), "{skipped}");
+        assert_ne!(created, overwritten);
     }
 
     #[test]
     fn install_token_counter_tolerates_missing_and_bad_paths() {
+        use codesmith_agent_runtime::tokenizer;
+        // "Keep the heuristic counter" is a claim about process state, so
+        // the counter is read back, not only watched for an error.
+        let probe = "the counter in place before the install survives it";
+        let before = tokenizer::default_counter().count_text(probe);
+
         // No tokenizer configured: no-op.
         install_token_counter(&Config::default());
+        assert_eq!(tokenizer::default_counter().count_text(probe), before);
 
         // Bad path: warn and keep the heuristic counter (never an error).
         let config = Config {
@@ -10077,6 +10085,11 @@ mod dispatch_helper_tests {
             ..Config::default()
         };
         install_token_counter(&config);
+        assert_eq!(
+            tokenizer::default_counter().count_text(probe),
+            before,
+            "a tokenizer_path that fails to load must leave the counter in place"
+        );
     }
 
     #[test]

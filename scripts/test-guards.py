@@ -287,5 +287,84 @@ class SingleTurnLoopGuard(unittest.TestCase):
             self.assertIn("allowlist entry matches no file", result.stdout)
 
 
+class TestHygieneGuard(unittest.TestCase):
+    """verify-test-hygiene.py: the AIR checks over #[test] functions."""
+
+    # A module header whose every test is clean; each case appends one
+    # offender before the closing brace.
+    HEAD = (
+        "#[cfg(test)]\n"
+        "mod tests {\n"
+        "    fn env_lock() -> std::sync::MutexGuard<'static, ()> {\n"
+        "        unimplemented!()\n"
+        "    }\n"
+        "\n"
+        "    #[test]\n"
+        "    fn asserting() {\n"
+        "        assert_eq!(1 + 1, 2);\n"
+        "    }\n"
+        "\n"
+        "    /// Print-only: the readout goes to the terminal.\n"
+        "    #[test]\n"
+        "    fn declared_smoke() {\n"
+        '        println!("x");\n'
+        "    }\n"
+        "\n"
+        "    #[test]\n"
+        '    #[ignore = "needs a device"]\n'
+        "    fn ignored_with_reason() {\n"
+        "        assert!(true);\n"
+        "    }\n"
+        "\n"
+        "    #[test]\n"
+        "    fn env_mutation_under_the_lock() {\n"
+        "        let _lock = env_lock();\n"
+        '        std::env::set_var("DEMO", "1");\n'
+        "        assert!(std::env::var_os(\"DEMO\").is_some());\n"
+        "    }\n"
+    )
+
+    def run_with(self, extra: str) -> subprocess.CompletedProcess:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root, "crates/demo/src/lib.rs", self.HEAD + extra + "}\n")
+            return run_guard("verify-test-hygiene.py", root, "--enforce")
+
+    def test_clean_tree_passes(self) -> None:
+        result = self.run_with("")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("0 findings", result.stdout)
+
+    def test_undeclared_no_assert_test_fails_and_names_it(self) -> None:
+        result = self.run_with(
+            "\n    #[test]\n    fn undeclared() {\n        do_thing();\n    }\n"
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("undeclared: no-assert", result.stdout)
+
+    def test_bare_ignore_fails_and_names_it(self) -> None:
+        result = self.run_with(
+            "\n    #[test]\n    #[ignore]\n    fn bare() {\n        assert!(true);\n    }\n"
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("bare: ignore-reason", result.stdout)
+
+    def test_test_calling_test_fails_and_names_it(self) -> None:
+        result = self.run_with(
+            "\n    #[test]\n    fn inner() {\n        assert!(true);\n    }\n"
+            "\n    #[test]\n    fn outer() {\n        inner();\n    }\n"
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("outer: test-calls-test", result.stdout)
+
+    def test_env_mutation_without_lock_fails_and_names_it(self) -> None:
+        result = self.run_with(
+            "\n    #[test]\n    fn unlocked() {\n        assert!(true);\n"
+            '        unsafe { std::env::set_var("DEMO", "1") };\n    }\n'
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("unlocked: env-unlocked", result.stdout)
+
+
 if __name__ == "__main__":
     unittest.main()

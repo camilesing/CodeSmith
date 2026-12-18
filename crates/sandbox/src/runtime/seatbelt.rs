@@ -513,9 +513,17 @@ mod tests {
     // so they don't race with sibling tests in this crate that read those vars.
     #[test]
     fn test_is_available() {
-        // This test just checks the function doesn't panic
-        // On macOS it should return true, on other platforms false
-        let _ = is_available();
+        // Asserted instead of only checked for a panic. A false is a
+        // legitimate host answer (an outer sandbox can deny the probe), so
+        // only the implication is pinned: a true without the binary never
+        // is. The module is macOS-only (runtime/mod.rs), so no other
+        // platform compiles code that could claim a seatbelt sandbox.
+        if is_available() {
+            assert!(
+                Path::new(SANDBOX_EXEC_PATH).exists(),
+                "seatbelt reported available without {SANDBOX_EXEC_PATH}"
+            );
+        }
     }
 
     #[test]

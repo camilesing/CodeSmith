@@ -1791,6 +1791,7 @@ mod tests {
         ReplState::new(options, &crate::config::Config::default())
     }
 
+    /// Print-only smoke: every subcommand renders, the unknown one included.
     #[test]
     fn hooks_command_covers_subcommands() {
         let _env = scratch_env();
@@ -1801,6 +1802,7 @@ mod tests {
         hooks(&state, Some("explode"));
     }
 
+    /// Print-only smoke: the readout renders across the subcommands.
     #[tokio::test]
     async fn network_command_prints_across_subcommands() {
         let _env = scratch_env();
@@ -1811,6 +1813,7 @@ mod tests {
         network(&state, Some("bogus subcommand")).await;
     }
 
+    /// Print-only smoke: the readouts render for a provider and for no provider.
     #[tokio::test]
     async fn readouts_cover_provider_and_empty_states() {
         let _env = scratch_env();
@@ -1834,6 +1837,7 @@ mod tests {
         terminal_setup();
     }
 
+    /// Print-only smoke: the links render for every provider family.
     #[test]
     fn links_cover_every_provider_family() {
         let _env = scratch_env();
@@ -2006,6 +2010,7 @@ mod tests {
         output_style(&mut state, "fancy");
     }
 
+    /// Print-only smoke: the notes render for every argument shape.
     #[test]
     fn release_notes_prints_across_argument_shapes() {
         let _env = scratch_env();
@@ -2070,6 +2075,7 @@ mod tests {
         memory(&state, Some("bogus")).await;
     }
 
+    /// Print-only smoke: the queue lists empty and populated alike.
     #[test]
     fn queue_lists_queued_messages() {
         let _env = scratch_env();

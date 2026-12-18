@@ -2409,11 +2409,12 @@ mod tests {
         // Proves a downstream match can carry a `_` arm for future variants
         // without breaking (compile-time check via match).
         let ev = ExtensionEvent::SessionShutdown;
-        let _label: &str = match &ev {
+        let label: &str = match &ev {
             ExtensionEvent::SessionStart { .. } => "start",
             ExtensionEvent::SessionShutdown => "shutdown",
             _ => "other",
         };
+        assert_eq!(label, "shutdown");
     }
 
     #[test]
@@ -2695,7 +2696,16 @@ mod tests {
             reason: "confirm?".into(),
         };
         let t = HandlerOutcome::Transform(ExtensionEvent::SessionShutdown);
-        let _ = format!("{c:?} {b:?} {a:?} {t:?}");
+        // Debug is what the session log and the journal show, so each
+        // variant must carry its reason (Transform: its event) into it.
+        for (outcome, carried) in [(&c, "no"), (&b, "denied"), (&a, "confirm?")] {
+            let debug = format!("{outcome:?}");
+            assert!(debug.contains(carried), "{debug} must carry {carried:?}");
+        }
+        assert!(
+            format!("{t:?}").contains("SessionShutdown"),
+            "Transform carries its event into Debug"
+        );
     }
 
     #[test]

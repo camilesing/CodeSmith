@@ -2520,16 +2520,17 @@ mod tests {
 
     #[tokio::test]
     async fn test_write_file_rustfmt_renormalizes_clean_files() {
-        // Skip silently when rustfmt is not installed in this environment.
-        let Ok(out) = std::process::Command::new("rustfmt")
+        // A missing or broken rustfmt fails the test, as parse_gate's
+        // rustfmt test does: the silent returns used to report ok having
+        // asserted nothing about the re-normalization they exist to prove.
+        let out = std::process::Command::new("rustfmt")
             .arg("--version")
             .output()
-        else {
-            return;
-        };
-        if !out.status.success() {
-            return;
-        }
+            .expect("this test needs rustfmt on PATH (rustup's default profile)");
+        assert!(
+            out.status.success(),
+            "rustfmt --version must succeed; a broken rustfmt is not skipped"
+        );
 
         let tmp = tempdir().expect("tempdir");
         let ctx = ToolContext::new(tmp.path().to_path_buf());

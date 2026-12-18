@@ -584,6 +584,7 @@ mod tests {
         }
     }
 
+    /// Print-only smoke: an empty and a populated session both render.
     #[test]
     fn readouts_print_across_telemetry_states() {
         // Empty session and a populated one both render without panicking;
@@ -619,6 +620,7 @@ mod tests {
         edit(&state);
     }
 
+    /// Print-only smoke: block and over-long text prompts both render.
     #[test]
     fn system_prompt_handles_blocks_and_truncation() {
         let mut state = test_repl_state();

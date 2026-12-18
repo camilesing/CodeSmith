@@ -1889,6 +1889,7 @@ mod tests {
     }
 
     /// `/purge` engine-less is silent (no engine means no context to purge).
+    /// Print-only smoke: with no engine the purge only prints.
     #[tokio::test]
     async fn purge_without_an_engine_is_silent() {
         let _env = scratch_env();
