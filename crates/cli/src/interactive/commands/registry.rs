@@ -369,7 +369,7 @@ impl Command {
             args: &[],
             aliases: &["qingchu"],
             group: Group::Session,
-            help: "delete this session's saved log",
+            help: "purge the agent's in-memory context (the saved log stays on disk; /sessions prune or delete the file for that)",
         },
         CommandInfo {
             command: Command::New,
