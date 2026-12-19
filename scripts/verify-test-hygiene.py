@@ -276,7 +276,14 @@ def main() -> int:
         help="exit 1 on any finding (default: report only)",
     )
     args = parser.parse_args()
-    tests, findings = scan_tree(args.root.resolve())
+    root = args.root.resolve()
+    # A missing scan root yields zero tests and zero findings: without this
+    # check `--enforce` passed on a renamed `crates/` or a wrong `--root`
+    # (the sibling guards fail on a missing root for the same reason).
+    if not (root / SCAN).is_dir():
+        print("test-hygiene: scan root {} not found under {}".format(SCAN, root))
+        return 1
+    tests, findings = scan_tree(root)
     for where, rule, detail in sorted(findings):
         print(where + ": " + rule + " — " + detail)
     counts = collections.Counter(rule for _, rule, _ in findings)
@@ -286,6 +293,9 @@ def main() -> int:
             len(findings), summary or "0 findings", len(tests)
         )
     )
+    if args.enforce and not tests:
+        print("test-hygiene: no test functions found; nothing was checked")
+        return 1
     if args.enforce and findings:
         return 1
     return 0
