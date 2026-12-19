@@ -619,7 +619,20 @@ async fn dispatcher_task(
             }
             continue;
         }
-        // Replies have an `id` and a `result` or `error`.
+        // Replies have an `id` and no `method`. A server-to-client request
+        // (`workspace/configuration`, `window/workDoneProgress/create`)
+        // carries both, and servers number theirs from 0/1 while client ids
+        // start at 2: matched as a reply, it answered an unrelated pending
+        // request with `result: Null`. Such requests are logged and dropped
+        // until the client answers them.
+        if method.is_some() {
+            tracing::debug!(
+                target: "lsp",
+                "dropping server-to-client request {}",
+                method.unwrap_or_default()
+            );
+            continue;
+        }
         if let Some(id) = value.get("id").and_then(|v| v.as_i64()) {
             let mut map = pending.lock().await;
             if let Some(slot) = map.remove(&id) {
@@ -1045,6 +1058,49 @@ mod tests {
             .expect("slot not dropped");
         assert_eq!(reply["id"], json!(7));
         assert!(reply.get("result").is_some());
+
+        drop(tx_inbound);
+        let _ = task.await;
+    }
+
+    /// Found in the review: any inbound message with a numeric `id` was
+    /// taken as a reply, so a server-to-client request (`method` + `id`,
+    /// numbered from 0/1 while client ids start at 2) answered an unrelated
+    /// pending request with `result: Null`.
+    #[tokio::test]
+    async fn dispatcher_does_not_answer_a_pending_request_with_a_server_request() {
+        let (tx_inbound, rx_inbound) = mpsc::channel::<Value>(8);
+        let cache = Arc::new(DiagnosticsCache::default());
+        let (version_tx, _version_rx) = watch::channel(0u64);
+        let pending: Arc<AsyncMutex<HashMap<i64, oneshot::Sender<Value>>>> =
+            Arc::new(AsyncMutex::new(HashMap::new()));
+
+        let task = tokio::spawn(dispatcher_task(
+            rx_inbound,
+            cache,
+            version_tx,
+            pending.clone(),
+        ));
+
+        let (slot_tx, mut slot_rx) = oneshot::channel::<Value>();
+        pending.lock().await.insert(7, slot_tx);
+        tx_inbound
+            .send(json!({"jsonrpc": "2.0", "id": 7, "method": "workspace/configuration", "params": {}}))
+            .await
+            .expect("send inbound");
+        // Let the dispatcher run: the slot must still be pending.
+        tokio::task::yield_now().await;
+        assert!(
+            matches!(
+                timeout(Duration::from_millis(100), &mut slot_rx).await,
+                Err(_)
+            ),
+            "a server request never completes a pending slot"
+        );
+        assert!(
+            pending.lock().await.contains_key(&7),
+            "the slot stays registered"
+        );
 
         drop(tx_inbound);
         let _ = task.await;
