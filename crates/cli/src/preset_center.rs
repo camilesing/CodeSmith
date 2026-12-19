@@ -691,9 +691,15 @@ fn table_to_json(table: &toml_edit::Table, prefix: &str) -> Json {
 /// Paths whose file-tree values are masked (they are secrets). Any leaf
 /// named `api_key` masks — provider credentials live at
 /// `providers.<id>.api_key` and inside `[[providers.custom]]` entries, not
-/// just at the root.
+/// just at the root — and so does every string under an `http_headers`
+/// table (`Authorization = "Bearer <token>"`, `x-api-key`), at the root and
+/// under `providers.<id>`: the values rode the preset snapshot and the file
+/// tree in clear.
 fn is_secret_path(path: &str) -> bool {
-    path == "sandbox_api_key" || path == "api_key" || path.ends_with(".api_key")
+    path == "sandbox_api_key"
+        || path == "api_key"
+        || path.ends_with(".api_key")
+        || path.split('.').any(|segment| segment == "http_headers")
 }
 
 /// The selected preset's baseline value for a governed path, if the tier
@@ -783,11 +789,13 @@ fn effective_value(config: &Config, path: &str) -> Option<Json> {
         "strict_tool_mode" => b(config.strict_tool_mode),
         "api_key" => config.api_key.as_ref().map(|_| Json::Null),
         "base_url" => s(config.base_url.as_deref()),
+        // Header names stay visible so the dial can be edited; the values are
+        // credentials (`Authorization`, `x-api-key`) and mask like `api_key`.
         "http_headers" => config.http_headers.as_ref().map(|headers| {
             Json::Object(
                 headers
                     .iter()
-                    .map(|(k, v)| (k.clone(), Json::String(v.clone())))
+                    .map(|(k, _)| (k.clone(), Json::String("•••".to_string())))
                     .collect(),
             )
         }),
@@ -1989,6 +1997,38 @@ mod tests {
         assert_eq!(
             snap.file_tree.get("api_key"),
             Some(&Json::String("•••".to_string()))
+        );
+    }
+
+    /// Found in the review: only `api_key` paths masked, so `http_headers` —
+    /// whose values carry `Authorization: Bearer …` — was served in clear by
+    /// the preset snapshot and the file tree.
+    #[test]
+    fn http_header_values_are_masked_in_snapshot_and_file_tree() {
+        let (_dir, path) =
+            temp_config("api_key = \"sk-x\"\n[http_headers]\nAuthorization = \"Bearer s3cret\"\n");
+        let mut startup = folded_startup();
+        startup.api_key = Some("sk-x".to_string());
+        startup.http_headers = Some(std::collections::HashMap::from([(
+            "Authorization".to_string(),
+            "Bearer s3cret".to_string(),
+        )]));
+        let snap = snapshot_with(&startup, &path, &builtin_catalog(), None, &[]).expect("snapshot");
+        let headers = key_state(&snap, "http_headers");
+        assert_eq!(
+            headers.value["Authorization"],
+            Json::String("•••".to_string()),
+            "the snapshot masks header values"
+        );
+        assert_eq!(
+            snap.file_tree["http_headers"]["Authorization"],
+            Json::String("•••".to_string()),
+            "the file tree masks header values"
+        );
+        assert!(
+            !snap.file_tree.to_string().contains("s3cret"),
+            "{}",
+            snap.file_tree
         );
     }
 
