@@ -884,17 +884,16 @@ impl ConfigToml {
         // Field by field, like every other table above: a project that
         // only sets `progressive_disclosure` used to replace the whole
         // table and drop the user's `always_load`.
-        if let Some(project_tools) = project.tools {
-            if !project_tools.always_load.is_empty()
-                || project_tools.progressive_disclosure.is_some()
-            {
-                let tools = self.tools.get_or_insert_with(ToolsToml::default);
-                if !project_tools.always_load.is_empty() {
-                    tools.always_load = project_tools.always_load;
-                }
-                if project_tools.progressive_disclosure.is_some() {
-                    tools.progressive_disclosure = project_tools.progressive_disclosure;
-                }
+        if let Some(project_tools) = project.tools
+            && (!project_tools.always_load.is_empty()
+                || project_tools.progressive_disclosure.is_some())
+        {
+            let tools = self.tools.get_or_insert_with(ToolsToml::default);
+            if !project_tools.always_load.is_empty() {
+                tools.always_load = project_tools.always_load;
+            }
+            if project_tools.progressive_disclosure.is_some() {
+                tools.progressive_disclosure = project_tools.progressive_disclosure;
             }
         }
         merge_project_provider_config(&mut self.providers.deepseek, &project.providers.deepseek);
@@ -4141,11 +4140,13 @@ unix_socket_path = "/tmp/cw-hooks.sock"
         // Found in the review: the project overlay replaced the whole
         // `[tools]` table, so a repo setting only `progressive_disclosure`
         // dropped the user's `tools.always_load` for that workspace.
-        let mut base = ConfigToml::default();
-        base.tools = Some(ToolsToml {
-            always_load: vec!["web_search".to_string()],
-            ..ToolsToml::default()
-        });
+        let mut base = ConfigToml {
+            tools: Some(ToolsToml {
+                always_load: vec!["web_search".to_string()],
+                ..ToolsToml::default()
+            }),
+            ..ConfigToml::default()
+        };
         base.merge_project_overrides(ConfigToml {
             tools: Some(ToolsToml {
                 progressive_disclosure: Some(false),

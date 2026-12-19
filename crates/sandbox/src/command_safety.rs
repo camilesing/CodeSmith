@@ -2744,13 +2744,12 @@ mod tests {
         // Safe and read-only — the body is accounted for, not treated as a
         // refusal. (An `if …; then …; fi` body carries `;` and so reads
         // as a chain, which already requires approval.)
-        for command in ["(ls) | grep ok"] {
-            assert!(
-                matches!(analyze_command(command).level, SafetyLevel::Safe),
-                "{command}"
-            );
-            assert!(is_read_only_command(command), "{command}");
-        }
+        let command = "(ls) | grep ok";
+        assert!(
+            matches!(analyze_command(command).level, SafetyLevel::Safe),
+            "{command}"
+        );
+        assert!(is_read_only_command(command), "{command}");
     }
 
     #[test]

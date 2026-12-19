@@ -1091,10 +1091,9 @@ mod tests {
         // Let the dispatcher run: the slot must still be pending.
         tokio::task::yield_now().await;
         assert!(
-            matches!(
-                timeout(Duration::from_millis(100), &mut slot_rx).await,
-                Err(_)
-            ),
+            timeout(Duration::from_millis(100), &mut slot_rx)
+                .await
+                .is_err(),
             "a server request never completes a pending slot"
         );
         assert!(

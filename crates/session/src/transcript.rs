@@ -74,22 +74,6 @@ pub fn normalize_path_candidate(candidate: &str, workspace: Option<&Path>) -> Op
     None
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn repo_relative_look_needs_a_directory_and_an_extension() {
-        // Found in the review: the last arm ended in
-        // `rsplit('.').next().is_some()`, which holds for any non-empty
-        // string, so every slashed string — a nonexistent `a/b` included —
-        // read as repo-relative and filled the path signatures with noise.
-        assert!(looks_repo_relative("src/main.rs"));
-        assert!(looks_repo_relative("docs/guide.md"));
-        assert!(!looks_repo_relative("a/b"));
-    }
-}
-
 pub fn looks_repo_relative(path: &str) -> bool {
     matches!(
         path,
@@ -256,4 +240,20 @@ pub fn tool_call_pairs_balanced(messages: &[Message]) -> bool {
             _ => true,
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repo_relative_look_needs_a_directory_and_an_extension() {
+        // Found in the review: the last arm ended in
+        // `rsplit('.').next().is_some()`, which holds for any non-empty
+        // string, so every slashed string — a nonexistent `a/b` included —
+        // read as repo-relative and filled the path signatures with noise.
+        assert!(looks_repo_relative("src/main.rs"));
+        assert!(looks_repo_relative("docs/guide.md"));
+        assert!(!looks_repo_relative("a/b"));
+    }
 }

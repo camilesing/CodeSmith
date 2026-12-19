@@ -8116,8 +8116,10 @@ modle = "x"
         }
         let blank_model_writes_nothing =
             |provider: &str, slot: fn(&ProvidersConfig) -> Option<&String>| {
-                let mut config = Config::default();
-                config.provider = Some(provider.to_string());
+                let mut config = Config {
+                    provider: Some(provider.to_string()),
+                    ..Config::default()
+                };
                 apply_env_overrides(&mut config).expect("env overrides apply");
                 assert!(
                     config.providers.as_ref().and_then(slot).is_none(),

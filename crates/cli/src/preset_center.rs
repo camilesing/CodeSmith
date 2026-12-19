@@ -794,8 +794,8 @@ fn effective_value(config: &Config, path: &str) -> Option<Json> {
         "http_headers" => config.http_headers.as_ref().map(|headers| {
             Json::Object(
                 headers
-                    .iter()
-                    .map(|(k, _)| (k.clone(), Json::String("•••".to_string())))
+                    .keys()
+                    .map(|k| (k.clone(), Json::String("•••".to_string())))
                     .collect(),
             )
         }),
