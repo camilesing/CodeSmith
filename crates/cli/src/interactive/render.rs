@@ -2669,10 +2669,13 @@ async fn handle_elevation(
         return;
     }
 
+    // Scrubbed the way the approval gate scrubs it: a denied shell command
+    // carrying an inline token landed on the terminal verbatim only because
+    // it arrived through ElevationRequired.
     println!(
         "{} sandbox denied {} ({denial_reason})",
         "⚠".yellow(),
-        command.as_deref().unwrap_or(&tool_name)
+        crate::doctor_llm::redact_credentials(command.as_deref().unwrap_or(&tool_name))
     );
     keys.suspend();
     let answer =
