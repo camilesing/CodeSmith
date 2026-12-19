@@ -687,11 +687,29 @@ mod tests {
         );
     }
 
+    /// Found in the review: this compared two literals against the config
+    /// constant and never called `should_cycle`, so an inverted comparison
+    /// or a dropped `enabled` guard left it green.
     #[test]
-    fn cycle_threshold_check() {
-        let config = SeamConfig::default();
-        assert!(768_000 >= config.cycle_threshold);
-        assert!(700_000 < config.cycle_threshold);
+    fn should_cycle_fires_at_the_threshold_and_only_when_enabled() {
+        use crate::llm_client::mock::MockLlmClient;
+        let mock = Arc::new(MockLlmClient::new(Vec::new()));
+        let manager = SeamManager::new(mock.clone(), SeamConfig::default());
+        let threshold = SeamConfig::default().cycle_threshold;
+        assert!(!manager.should_cycle(threshold - 1), "below the threshold");
+        assert!(manager.should_cycle(threshold), "at the threshold");
+        assert!(manager.should_cycle(threshold + 1), "above the threshold");
+        let disabled = SeamManager::new(
+            mock,
+            SeamConfig {
+                enabled: false,
+                ..SeamConfig::default()
+            },
+        );
+        assert!(
+            !disabled.should_cycle(usize::MAX),
+            "a disabled seam never cycles"
+        );
     }
 
     #[test]
