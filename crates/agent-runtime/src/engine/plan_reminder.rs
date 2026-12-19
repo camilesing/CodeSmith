@@ -485,8 +485,24 @@ fn is_real_user_turn(message: &Message) -> bool {
     if text.starts_with(RUNTIME_EVENT_PREFIX) {
         return false;
     }
-    let remainder = strip_turn_meta(text);
-    !remainder.trim_start().starts_with('<')
+    let remainder = strip_turn_meta(text).trim_start();
+    // The production wrapper is two Text blocks — `<turn_meta>…</turn_meta>`
+    // then the note (`user_text_message_with_turn_metadata`): an empty
+    // remainder means the payload sits in the next block; classify on that.
+    let payload = if remainder.is_empty() {
+        message
+            .content
+            .iter()
+            .filter_map(|block| match block {
+                ContentBlock::Text { text, .. } => Some(text.trim_start()),
+                _ => None,
+            })
+            .nth(1)
+            .unwrap_or("")
+    } else {
+        remainder
+    };
+    !payload.starts_with('<')
 }
 
 /// Strip one leading `<turn_meta>…</turn_meta>` block, when present.
@@ -569,10 +585,22 @@ mod tests {
         turn
     }
 
+    /// The production shape: `user_text_message_with_turn_metadata` emits
+    /// the wrapper and the note as two Text blocks, not one merged string.
     fn lsp_note() -> Message {
-        user(
-            "<turn_meta>\nprobe\n</turn_meta>\n<diagnostics file=\"foo.rs\">\nboom\n</diagnostics>",
-        )
+        Message {
+            role: "user".to_string(),
+            content: vec![
+                ContentBlock::Text {
+                    text: "<turn_meta>\nprobe\n</turn_meta>".to_string(),
+                    cache_control: None,
+                },
+                ContentBlock::Text {
+                    text: "<diagnostics file=\"foo.rs\">\nboom\n</diagnostics>".to_string(),
+                    cache_control: None,
+                },
+            ],
+        }
     }
 
     /// The cap a plan turn advertises in these tests — a stand-in for the
