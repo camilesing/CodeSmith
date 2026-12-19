@@ -318,7 +318,6 @@ pub fn set_config_value(state: &mut ReplState, key: &str, value: &str, persist: 
             // (e.g. `models`, `network`) from replacing a table section
             // with a plain string on the next save.
             const PERSISTABLE_ROOT_KEYS: &[&str] = &[
-                "api_key",
                 "base_url",
                 "main_model",
                 "custom_provider",
