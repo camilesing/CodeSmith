@@ -2174,14 +2174,19 @@ fn route_is_catalogable(config: &Config, provider: &str) -> bool {
             .providers
             .as_ref()
             .is_some_and(|providers| providers.custom.iter().any(|entry| entry.id == provider))
-        || codesmith_config::ConfigStore::load(None).is_ok_and(|store| {
-            store
-                .config
-                .providers
-                .custom
-                .iter()
-                .any(|entry| entry.id == provider)
-        })
+}
+
+/// The config.toml fallback for [`route_is_catalogable`]: a synchronous
+/// file read plus TOML parse, so callers run it on the blocking pool.
+fn route_declared_in_config_file(provider: &str) -> bool {
+    codesmith_config::ConfigStore::load(None).is_ok_and(|store| {
+        store
+            .config
+            .providers
+            .custom
+            .iter()
+            .any(|entry| entry.id == provider)
+    })
 }
 
 /// `GET /v1/models/catalog` — the whole available-models catalog, providers
@@ -2218,7 +2223,17 @@ async fn replace_models_catalog(
     Json(rows): Json<Vec<CatalogRow>>,
 ) -> Result<Json<Vec<codesmith_state::AvailableModel>>, ApiError> {
     let provider = provider.trim().to_string();
-    if !route_is_catalogable(&state.config, &provider) {
+    let catalogable = if route_is_catalogable(&state.config, &provider) {
+        true
+    } else {
+        // The file fallback reads and parses config.toml: off the worker,
+        // like the catalog write below.
+        let candidate = provider.clone();
+        tokio::task::spawn_blocking(move || route_declared_in_config_file(&candidate))
+            .await
+            .map_err(|err| ApiError::internal(format!("config read join failed: {err}")))?
+    };
+    if !catalogable {
         return Err(ApiError::bad_request(format!(
             "provider {provider:?} is neither a builtin provider nor a declared [[providers.custom]] entry"
         )));
