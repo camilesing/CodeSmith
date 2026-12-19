@@ -1172,21 +1172,26 @@ fn apply_pending_writes_blocking(pending: &[PendingWrite]) -> Result<(), ToolErr
 
     for entry in pending {
         let result = if let Some(content) = entry.content.as_ref() {
-            if let Some(parent) = entry.path.parent() {
+            // A failed directory creation is a write failure like any other:
+            // it used to return before `result` existed, so the rollback
+            // below never ran and the entries before it stayed applied.
+            let prepared = entry.path.parent().map_or(Ok(()), |parent| {
                 fs::create_dir_all(parent).map_err(|e| {
                     ToolError::execution_failed(format!(
                         "Failed to create directory {}: {}",
                         parent.display(),
                         e
                     ))
-                })?;
-            }
-            fs::write(&entry.path, content).map_err(|e| {
-                ToolError::execution_failed(format!(
-                    "Failed to write {}: {}",
-                    entry.path.display(),
-                    e
-                ))
+                })
+            });
+            prepared.and_then(|()| {
+                fs::write(&entry.path, content).map_err(|e| {
+                    ToolError::execution_failed(format!(
+                        "Failed to write {}: {}",
+                        entry.path.display(),
+                        e
+                    ))
+                })
             })
         } else if entry.path.exists() {
             fs::remove_file(&entry.path).map_err(|e| {
@@ -1509,6 +1514,43 @@ mod tests {
 
     fn parse_patch_result(result: ToolResult) -> PatchResult {
         serde_json::from_str(&result.content).expect("patch result json")
+    }
+
+    /// Found in the review: `create_dir_all` returned before `result`
+    /// existed, so the rollback block never ran — a batch whose later entry
+    /// could not create its parent left the earlier files modified while
+    /// reporting only the directory error.
+    #[test]
+    fn a_failed_directory_creation_rolls_back_the_entries_before_it() {
+        let tmp = tempdir().unwrap();
+        let first = tmp.path().join("first.txt");
+        fs::write(&first, "before\n").unwrap();
+        let blocker = tmp.path().join("blocker");
+        fs::write(&blocker, "x").unwrap();
+        let pending = vec![
+            PendingWrite {
+                path: first.clone(),
+                content: Some("after\n".into()),
+                original: Some("before\n".into()),
+            },
+            PendingWrite {
+                path: blocker.join("nested").join("new.txt"),
+                content: Some("new\n".into()),
+                original: None,
+            },
+        ];
+
+        let err = apply_pending_writes_blocking(&pending).expect_err("ENOTDIR");
+
+        assert!(
+            format!("{err}").contains("Failed to create directory"),
+            "{err}"
+        );
+        assert_eq!(
+            fs::read_to_string(&first).unwrap(),
+            "before\n",
+            "the first entry must be restored"
+        );
     }
 
     #[test]
