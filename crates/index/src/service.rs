@@ -245,7 +245,11 @@ fn refresh_blocking(shared: &Shared, budget: RefreshBudget) -> Result<RefreshRep
 /// file is read. Known cost: the first sweep after a cold build has every
 /// defined name to look for, so every indexed file is read once.
 fn restale_files_mentioning_new_names(shared: &Shared) -> Result<usize> {
-    let names = std::mem::take(&mut *shared.new_names.lock().unwrap_or_else(|e| e.into_inner()));
+    let names = shared
+        .new_names
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
     if names.is_empty() {
         return Ok(0);
     }
@@ -259,6 +263,14 @@ fn restale_files_mentioning_new_names(shared: &Shared) -> Result<usize> {
             marked += 1;
         }
     }
+    // Cleared only once the sweep succeeded: a store error used to drop the
+    // taken set, so the files whose occurrences predate these names were
+    // never marked stale and `find_references` missed them for good.
+    shared
+        .new_names
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
     Ok(marked)
 }
 
