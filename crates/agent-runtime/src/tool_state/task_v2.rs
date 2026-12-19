@@ -489,6 +489,18 @@ impl TaskV2Manager {
         }
 
         let mut record = self.read_task_file(id)?;
+        // The documented contract: only an ownerless `Pending` task can be
+        // claimed. Callers filter before calling, but lock-free — a second
+        // process sharing the task directory, or a future caller, could
+        // otherwise steal an owned or completed task.
+        if record.owner.is_some() || record.status != TaskV2Status::Pending {
+            return Err(anyhow::anyhow!(
+                "task {} is not claimable: owner={:?} status={:?}",
+                id,
+                record.owner,
+                record.status
+            ));
+        }
         record.owner = Some(agent_name.to_string());
         self.write_task_file(&record)?;
         Ok(record)
