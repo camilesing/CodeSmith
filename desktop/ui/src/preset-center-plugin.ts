@@ -608,9 +608,15 @@ export function create(load: Load): { inject: string[]; apply: (ctx: PluginConte
                 key: `int-${entry.set}`,
                 entry: { ...entry, kind: 'string', value: initial },
                 placeholder,
+                // Clearing unsets like every other text dial: parseInt('') is
+                // NaN, so the old handler committed nothing and the field
+                // snapped back to the previous number. A draft that is not a
+                // whole number is refused outright — parseInt('12abc') === 12
+                // silently committed its leading digits.
                 commit: (value: string) => {
-                  const parsed = Number.parseInt(value, 10)
-                  if (Number.isFinite(parsed)) props.onSet(entry.path, parsed)
+                  const text = value.trim()
+                  if (text === '') return props.onUnset(entry.path)
+                  if (/^[+-]?\d+$/.test(text)) props.onSet(entry.path, Number(text))
                 },
               })
             }
