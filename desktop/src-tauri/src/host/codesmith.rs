@@ -79,8 +79,12 @@ impl CodesmithProcess {
                 .arg("--http")
                 .arg("--port")
                 .arg(port.to_string())
-                .arg("--auth-token")
-                .arg(&token)
+                // The token goes through the environment, never argv: `ps`
+                // shows every user's process arguments, so `--auth-token
+                // <token>` exposed the bearer that guards the runtime API
+                // (approvals included) to any local process. The runtime
+                // reads `CODESMITH_RUNTIME_TOKEN` ahead of generating one.
+                .env("CODESMITH_RUNTIME_TOKEN", &token)
                 .stdin(Stdio::null())
                 // Inherit: the backend's own logs (engine errors, bind info)
                 // belong in the desktop app's stderr, not a black hole.
