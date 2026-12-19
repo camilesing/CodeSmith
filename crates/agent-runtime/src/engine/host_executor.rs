@@ -4501,7 +4501,17 @@ impl HostAgentExecutor {
                         && let Some(api) = &self.subagent_api
                     {
                         let running = api.running_count().await;
-                        if should_hold_turn_for_subagents(0, running) {
+                        // A child that sent its completion after the drain
+                        // and left the running set before this count reads
+                        // as "nothing queued, nothing running": drain again,
+                        // or its sentinel waits for the next turn.
+                        if running == 0 && completions.is_empty() {
+                            let mut rx = probe.lock().await;
+                            while let Ok(c) = rx.try_recv() {
+                                completions.push(c);
+                            }
+                        }
+                        if completions.is_empty() && should_hold_turn_for_subagents(0, running) {
                             // Re-check loop (P1 review fix): a child that
                             // panicked or was aborted never emits its
                             // completion sentinel, and `running_count()` can
