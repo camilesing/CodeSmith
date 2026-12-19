@@ -855,11 +855,22 @@ async function followRedirects(url, opts = {}) {
   for (let hop = 0; hop < maxRedirects; hop++) {
     const result = await httpRequest(current, opts);
     if (result.redirect) {
+      let next;
       try {
-        current = new URL(result.redirect, current).toString();
+        next = new URL(result.redirect, current).toString();
       } catch {
-        current = result.redirect;
+        next = result.redirect;
       }
+      // No https -> http downgrade: the manifest comes from the same base
+      // as the binary, so a plaintext hop defeats checksum verification.
+      // (`resolveBaseUrl` enforces https for the same reason; an http
+      // loopback/override origin may still redirect within http.)
+      if (/^https:/i.test(current) && /^http:/i.test(next)) {
+        throw new NonRetryableError(
+          `refusing redirect downgrade from https to http: ${next}`,
+        );
+      }
+      current = next;
       continue;
     }
     return result;
