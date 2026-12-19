@@ -738,7 +738,14 @@ impl Engine {
             }
             // A decided goal round runs first unless a real op is waiting
             // (a waiting op wins; its turn's end re-runs the driver).
-            let round = self.pending_round.take().filter(|_| self.rx_op.is_empty());
+            // Taken only when it will run: a waiting op (a mode switch, a
+            // compaction) re-runs the driver at ITS turn end for SendMessage
+            // alone, so a decided round taken here was dropped for good.
+            let round = if self.rx_op.is_empty() {
+                self.pending_round.take()
+            } else {
+                None
+            };
             let op = if let Some(round) = round {
                 self.synthesizing = true;
                 round
