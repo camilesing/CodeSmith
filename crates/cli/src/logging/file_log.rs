@@ -99,7 +99,9 @@ pub(crate) struct FileLogGuard {
 /// Fails loud on a `CODESMITH_LOG_LEVEL` / `RUST_LOG` value that is not a
 /// filter, on an unreadable `CODESMITH_FILE_LOG`, and when no home resolves.
 /// It touches no disk: the directory and the file appear with the first event.
-pub(crate) fn init(verbose: bool) -> Result<Option<FileLogGuard>> {
+/// `log_level` is the `--log-level` flag: it wins over `CODESMITH_LOG_LEVEL`,
+/// which the flag was parsed and never read beside.
+pub(crate) fn init(verbose: bool, log_level: Option<&str>) -> Result<Option<FileLogGuard>> {
     if cfg!(test) {
         return Ok(None);
     }
@@ -108,7 +110,10 @@ pub(crate) fn init(verbose: bool) -> Result<Option<FileLogGuard>> {
     }
     let filter = level_filter(
         verbose,
-        codesmith_config::codesmith_env("LOG_LEVEL").as_deref(),
+        log_level
+            .map(str::trim)
+            .filter(|level| !level.is_empty())
+            .or(codesmith_config::codesmith_env("LOG_LEVEL").as_deref()),
         std::env::var("RUST_LOG").ok().as_deref(),
     )?;
     let dir = codesmith_config::codesmith_home()

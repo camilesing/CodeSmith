@@ -10765,3 +10765,48 @@ mod setup_session_tests {
         });
     }
 }
+
+#[cfg(test)]
+mod provider_flag_tests {
+    use super::*;
+
+    /// Found in the review: `--provider` / `--base-url` / `--api-key` were
+    /// read only by the first-run wizard, so `exec`, `models`, `doctor` and
+    /// `review` ran on the config's provider, endpoint and key — or failed
+    /// auth — with no warning.
+    #[test]
+    fn provider_flags_reach_the_loaded_config() -> Result<()> {
+        use codesmith_agent_runtime::test_support::{EnvVarGuard, lock_test_env};
+        let _lock = lock_test_env();
+        let tmp = tempfile::tempdir()?;
+        let _home = EnvVarGuard::set(
+            "CODESMITH_HOME",
+            tmp.path().to_string_lossy().into_owned(),
+        );
+
+        let cli = Cli::try_parse_from([
+            "codesmith",
+            "--provider",
+            "openai",
+            "--base-url",
+            "https://gateway.example/v1",
+            "--api-key",
+            "sk-flag",
+            // A custom endpoint for an OpenAI-compatible route requires an
+            // explicit model (`require_explicit_model_on_custom_gateway`).
+            "--model",
+            "gpt-test",
+            "--telemetry",
+            "false",
+            "exec",
+            "hi",
+        ])?;
+        let config = load_config_from_cli(&cli)?;
+
+        assert_eq!(config.provider.as_deref(), Some("openai"));
+        assert_eq!(config.provider_base_url(), "https://gateway.example/v1");
+        assert_eq!(config.provider_api_key()?, "sk-flag");
+        assert_eq!(config.telemetry, Some(false));
+        Ok(())
+    }
+}
