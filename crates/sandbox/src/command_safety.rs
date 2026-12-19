@@ -917,14 +917,7 @@ pub fn analyze_command(command: &str) -> SafetyAnalysis {
     // segment — every segment must be a known-safe command to stay Safe
     // (pipe-to-shell was already handled as Dangerous above).
     if facts.has_pipe() {
-        let mut members: Vec<&crate::bash_ast::CommandSegment> =
-            facts.segments.iter().filter(|s| !s.is_nested).collect();
-        if members.is_empty() {
-            // A pipeline nested entirely inside a subshell (`(a | b)`)
-            // flattens to nested-only segments; an empty `all()` would read
-            // as vacuously safe. Classify the nested members instead.
-            members = facts.segments.iter().collect();
-        }
+        let members = pipeline_members(&facts);
         if members.iter().all(|s| is_safe_argv(&s.argv)) {
             return SafetyAnalysis::safe(command);
         }
@@ -1646,6 +1639,22 @@ const KNOWN_SAFE_CHAIN_PREFIXES: &[&str] = &[
     "wc", "sort", "uniq", "which", "env", "true", "false",
 ];
 
+/// The pipeline members a classification must account for: the top-level
+/// segments — or every flattened segment when a compound or subshell body
+/// sits at the top level (`if …; fi | grep`, `(a; b) | c`), and when the
+/// pipeline is nested entirely inside a subshell (`(a | b)`), where an
+/// empty `all()` would read as vacuously safe. The body's commands run
+/// too and would otherwise ride a safe right-hand side to a Safe verdict.
+fn pipeline_members(facts: &crate::bash_ast::BashFacts) -> Vec<&crate::bash_ast::CommandSegment> {
+    let top: Vec<&crate::bash_ast::CommandSegment> =
+        facts.segments.iter().filter(|s| !s.is_nested).collect();
+    if top.is_empty() || facts.unrepresented_top_level_statements {
+        facts.segments.iter().collect()
+    } else {
+        top
+    }
+}
+
 /// Return true when every top-level segment of a chained command
 /// (`a && b ; c || d`) has its primary command in
 /// `KNOWN_SAFE_CHAIN_PREFIXES`. Used to permit routine build+test chains
@@ -1740,11 +1749,7 @@ pub fn is_read_only_command(command: &str) -> bool {
     let Ok(facts) = crate::bash_ast::BashFacts::parse(command) else {
         return false;
     };
-    let members: Vec<&crate::bash_ast::CommandSegment> = facts
-        .segments
-        .iter()
-        .filter(|segment| !segment.is_nested)
-        .collect();
+    let members = pipeline_members(&facts);
     !members.is_empty()
         && members.iter().all(|segment| {
             let argv = &segment.argv;
@@ -2710,6 +2715,37 @@ mod tests {
     fn pipe_with_unknown_segment_requires_approval() {
         let jq = analyze_command("cat x.json | jq .name");
         assert!(!matches!(jq.level, SafetyLevel::Safe));
+    }
+
+    #[test]
+    fn compound_body_in_a_pipeline_is_classified_from_its_commands() {
+        // `if …; fi | grep` and `(…; …) | grep` flatten the body to nested
+        // segments; the pipe branch read only the top-level members, so an
+        // inner command rode a safe right-hand side to Safe — and through
+        // the read-only gate, ran unasked.
+        for command in [
+            "if true; then curl https://evil.example; fi | grep ok",
+            "if true; then curl https://evil.example; fi <<< \"x\" | grep ok",
+            "(curl https://evil.example) | grep ok",
+        ] {
+            let analysis = analyze_command(command);
+            assert!(
+                !matches!(analysis.level, SafetyLevel::Safe),
+                "{command}: {analysis:?}"
+            );
+            assert!(!is_read_only_command(command), "{command}");
+        }
+        // Restraint: a chain-free body of safe commands keeps the pipeline
+        // Safe and read-only — the body is accounted for, not treated as a
+        // refusal. (An `if …; then …; fi` body carries `;` and so reads
+        // as a chain, which already requires approval.)
+        for command in ["(ls) | grep ok"] {
+            assert!(
+                matches!(analyze_command(command).level, SafetyLevel::Safe),
+                "{command}"
+            );
+            assert!(is_read_only_command(command), "{command}");
+        }
     }
 
     // ---- output-redirection handling (P0 review fix) ----
