@@ -394,15 +394,18 @@ fn read_audit_log(path: &Path, since: Option<DateTime<Utc>>, rollup: &mut Rollup
                 rollup.agents.spawns += 1;
             }
             "agent.completed" | "subagent.completed" => {
-                let success = v
+                // Judged only when the event says so: the only emitter writes
+                // no `success` field, so defaulting it to true printed a 100%
+                // success rate for every run (the tool path refuses the same
+                // default for the same reason).
+                match v
                     .pointer("/details/success")
                     .or_else(|| v.pointer("/payload/success"))
                     .and_then(|b| b.as_bool())
-                    .unwrap_or(true);
-                if success {
-                    rollup.agents.successes += 1;
-                } else {
-                    rollup.agents.failures += 1;
+                {
+                    Some(true) => rollup.agents.successes += 1,
+                    Some(false) => rollup.agents.failures += 1,
+                    None => {}
                 }
             }
             e if e.starts_with("capacity.") => {
@@ -848,14 +851,11 @@ fn read_events_jsonl(path: &Path, since: Option<DateTime<Utc>>, rollup: &mut Rol
                 rollup.agents.spawns += 1;
             }
             "agent.completed" | "subagent.completed" => {
-                let success = v
-                    .pointer("/payload/success")
-                    .and_then(|b| b.as_bool())
-                    .unwrap_or(true);
-                if success {
-                    rollup.agents.successes += 1;
-                } else {
-                    rollup.agents.failures += 1;
+                // Judged only when the event says so (see the audit branch).
+                match v.pointer("/payload/success").and_then(|b| b.as_bool()) {
+                    Some(true) => rollup.agents.successes += 1,
+                    Some(false) => rollup.agents.failures += 1,
+                    None => {}
                 }
             }
             e if e.starts_with("capacity.") => {
