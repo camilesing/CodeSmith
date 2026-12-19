@@ -16605,14 +16605,27 @@ mod tests {
         );
 
         // Suppress the panic message on stderr (the panic is caught by the
-        // JoinHandle — the test itself doesn't panic).
-        let prev_hook = std::panic::take_hook();
+        // JoinHandle — the test itself doesn't panic). The hook is
+        // process-global: the swap is serialized against other env/global
+        // tests by the crate lock, and a Drop guard restores it even when
+        // the run panics in between (a no-op hook left installed would
+        // silence every later panic message in the binary).
+        let _env = crate::test_support::lock_test_env();
+        struct RestoreHook(Option<Box<dyn Fn(&std::panic::PanicHookInfo<'_>) + Send + Sync + 'static>>);
+        impl Drop for RestoreHook {
+            fn drop(&mut self) {
+                if let Some(hook) = self.0.take() {
+                    std::panic::set_hook(hook);
+                }
+            }
+        }
+        let mut restore = RestoreHook(Some(std::panic::take_hook()));
         std::panic::set_hook(Box::new(|_| {}));
         let reason = executor
             .run(&mut history, "boom".to_string())
             .await
             .expect("run");
-        std::panic::set_hook(prev_hook);
+        std::panic::set_hook(restore.0.take().expect("previous hook"));
 
         assert_eq!(reason, StopReason::NoToolCalls);
         // The tool result is an error carrying the join-failure message.
