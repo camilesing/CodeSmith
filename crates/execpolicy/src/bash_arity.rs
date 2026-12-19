@@ -10,7 +10,7 @@
 //! `auto_allow = ["git status"]` must match `git status -s` and
 //! `git status --porcelain`, but **not** `git push`.
 //!
-//! Two hardening rules guard the match itself:
+//! Three hardening rules guard the match itself:
 //!
 //! 1. Flags whose value *executes* a command (`--receive-pack=`,
 //!    `--upload-pack=`, `--exec=`, ssh `-oProxy*`, git `-c core.sshCommand=`)
@@ -19,6 +19,9 @@
 //! 2. A bare single-word pattern whose base command has more specific arity
 //!    entries (e.g. `"git"` with `git push` in the table) does not silently
 //!    cover every subcommand; the rule must name the subcommand.
+//! 3. A token carrying `<` or `>` denies the match: a redirection writes
+//!    (or reads) a file the rule never named — `git status > f` is not
+//!    `git status`, and the command falls to the approval path.
 //!
 //! ## Known limitations
 //!
@@ -371,6 +374,15 @@ impl BashArityDict {
         let command_tokens: Vec<&str> = command.split_whitespace().collect();
 
         if contains_exec_capable_flag(&command_tokens) || is_exec_by_positioning(&command_tokens) {
+            return false;
+        }
+        // A redirection is a file access the rule never named:
+        // `git status > src/main.rs` is not `git status`. Operators reach
+        // this raw-token view as bare tokens (`>`, `>>`, `2>`) or glued
+        // to their target (`>file`, `a>b`), and a quoted `>` inside an
+        // argument cannot be told apart here — so any `<`/`>` refuses the
+        // match and the command falls to the approval path.
+        if command_tokens.iter().any(|token| token.contains(['<', '>'])) {
             return false;
         }
 

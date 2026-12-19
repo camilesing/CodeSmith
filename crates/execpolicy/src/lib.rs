@@ -1104,6 +1104,36 @@ mod tests {
     }
 
     #[test]
+    fn trusted_prefix_does_not_cover_redirection() {
+        // `git status > src/main.rs` is not `git status`: the redirect
+        // writes a file the rule never named, so the command falls to
+        // approval instead of riding the trusted prefix unasked.
+        let engine = ExecPolicyEngine::new(
+            vec!["git status".to_string(), "echo hi".to_string()],
+            vec![],
+        );
+        for command in [
+            "git status > src/main.rs",
+            "git status >>src/main.rs",
+            "git status 2>err.log",
+            "echo hi > notes.txt",
+            "echo hi < ~/.ssh/id_rsa",
+        ] {
+            let decision = engine
+                .check(ctx(command, AskForApproval::UnlessTrusted))
+                .unwrap();
+            assert!(decision.allow, "{command}");
+            assert!(decision.requires_approval, "{command}: {decision:?}");
+            assert_eq!(decision.matched_rule, None, "{command}");
+        }
+        // Control: the rule still covers the bare command.
+        let control = engine
+            .check(ctx("git status --porcelain", AskForApproval::UnlessTrusted))
+            .unwrap();
+        assert!(!control.requires_approval);
+    }
+
+    #[test]
     fn trusted_prefix_does_not_cover_process_substitution() {
         // `git status <(sh -c '…')` was one segment to a splitter that did
         // not know `<(`: the trusted rule covered the substituted command.
