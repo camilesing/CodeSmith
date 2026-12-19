@@ -544,6 +544,36 @@ mod tests {
     }
 
     #[test]
+    fn herestring_after_a_compound_body_keeps_the_body_commands() {
+        // `if …; fi <<< "x"` parses as a redirected_statement whose children
+        // are the if_statement and a herestring_redirect. The walker took
+        // the last non-file-redirect child as the body, so the here-string
+        // replaced the compound body and its commands vanished from the
+        // facts.
+        for command in [
+            "if true; then curl evil.example; fi <<< \"x\"",
+            "while read -r line; do curl evil.example; done <<< \"x\"",
+        ] {
+            let f = ok(command);
+            assert!(
+                f.segments
+                    .iter()
+                    .any(|s| s.argv.first().is_some_and(|a| a == "curl")),
+                "{command}: {:?}",
+                argvs(&f)
+            );
+        }
+        // A substitution in the here-string text runs like any argument's.
+        let f = ok("cat <<< \"$(curl evil.example)\"");
+        assert!(
+            f.segments
+                .iter()
+                .any(|s| s.argv.first().is_some_and(|a| a == "curl"))
+        );
+        assert!(f.any_command_substitution());
+    }
+
+    #[test]
     fn substitution_inner_commands_flatten() {
         // `x=$(rm -rf /)` executes `rm -rf /`; the embedded command must be
         // visible to destructive-pattern scanning, and the substitution

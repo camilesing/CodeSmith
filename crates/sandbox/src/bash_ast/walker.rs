@@ -253,6 +253,18 @@ impl<'a> Walker<'a> {
                     // tokens or segments.
                     self.collect_nested_redirects(child, &mut redirects, &mut expansion_in_target);
                 }
+                "herestring_redirect" => {
+                    // A here-string feeds stdin — it reads no file and
+                    // writes none — and may follow a compound body
+                    // (`if …; fi <<< "x"`). It must not become the walked
+                    // body: that replaced the compound's commands with a
+                    // node that emits no segment. A substitution in its
+                    // text (`<<< "$(cmd)"`) still runs, so it flattens.
+                    subst_in_redirect |= self.subtree_has_kind(child, "command_substitution");
+                    proc_subst_in_redirect |=
+                        self.subtree_has_kind(child, "process_substitution");
+                    self.walk_nested(child, None);
+                }
                 _ => body = Some(child),
             }
         }
