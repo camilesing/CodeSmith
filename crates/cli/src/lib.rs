@@ -581,40 +581,22 @@ fn write_provider_api_key_to_keyring(
 }
 /// Whether the runtime reads the secret store for `provider` as it is
 /// configured in this file and in the environment (no CLI override in play).
-/// The base URL follows the runtime's own precedence: `CODESMITH_BASE_URL`
-/// ahead of the file for Deepseek, the file first for the other providers.
+/// The base URL and auth mode come from the runtime's own resolver, so the
+/// migration decision cannot drift from what a later session consults.
 fn config_reads_secret_store(store: &ConfigStore, provider: ProviderKind) -> bool {
-    let env_base_url = match codesmith_config::env_base_url_override(provider) {
-        Ok(value) => value,
+    let resolved = match store.config.resolve_runtime_options(&codesmith_config::CliRuntimeOverrides {
+        provider: Some(provider),
+        ..codesmith_config::CliRuntimeOverrides::default()
+    }) {
+        Ok(resolved) => resolved,
         // An environment the runtime would refuse is not one to move a key
         // through: the key stays where it is.
         Err(_) => return false,
     };
-    let provider_cfg = store.config.providers.for_provider(provider);
-    let base_url = env_base_url
-        .clone()
-        .filter(|_| provider == ProviderKind::Deepseek)
-        .or_else(|| {
-            provider_cfg
-                .base_url
-                .clone()
-                .filter(|value| !value.trim().is_empty())
-        })
-        .or_else(|| {
-            (provider == ProviderKind::Deepseek)
-                .then(|| store.config.base_url.clone())
-                .flatten()
-        })
-        .or(env_base_url)
-        .unwrap_or_default();
-    let auth_mode = provider_cfg
-        .auth_mode
-        .clone()
-        .or_else(|| store.config.auth_mode.clone());
     !codesmith_config::should_skip_secret_store_for_provider(
         provider,
-        &base_url,
-        auth_mode.as_deref(),
+        &resolved.base_url,
+        resolved.auth_mode.as_deref(),
     )
 }
 
@@ -2180,6 +2162,45 @@ mod tests {
         );
         assert_eq!(
             inner.get("deepseek").unwrap(),
+            None,
+            "nothing moved into the store"
+        );
+    }
+
+    /// Found in the review: the handoff `CODESMITH_BASE_URL` names the
+    /// active provider of any kind (docs/CONFIGURATION.md), but both the
+    /// resolver and this decision read it for Deepseek only — an OpenAI
+    /// session launched at loopback read no store while `auth migrate`
+    /// moved its key there.
+    #[test]
+    fn auth_migrate_keeps_a_key_behind_a_loopback_handoff_for_every_provider() {
+        use codesmith_agent_runtime::test_support::{EnvVarGuard, lock_test_env};
+        use codesmith_secrets::{InMemoryKeyringStore, KeyringStore};
+
+        let _lock = lock_test_env();
+        let _base_url = EnvVarGuard::set("CODESMITH_BASE_URL", "http://127.0.0.1:8000");
+
+        let mut store =
+            ConfigStore::load(Some(temp_store_path("migrate-env-loopback-openai"))).expect("store");
+        store.config.provider = ProviderKind::Openai;
+        store.config.providers.openai.api_key = Some("openai-key".to_string());
+        let inner = std::sync::Arc::new(InMemoryKeyringStore::new());
+        let secrets = Secrets::new(inner.clone());
+
+        run_auth_command_with_secrets(
+            &mut store,
+            AuthCommand::Migrate { dry_run: false },
+            &secrets,
+        )
+        .expect("migrate should succeed");
+
+        assert_eq!(
+            store.config.providers.openai.api_key.as_deref(),
+            Some("openai-key"),
+            "the key stays where the loopback session reads it"
+        );
+        assert_eq!(
+            inner.get("openai").unwrap(),
             None,
             "nothing moved into the store"
         );

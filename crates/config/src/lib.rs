@@ -1916,11 +1916,11 @@ impl ConfigToml {
         let base_url = cli
             .base_url
             .clone()
-            .or_else(|| {
-                (provider == ProviderKind::Deepseek)
-                    .then(|| env.deepseek_base_url.clone())
-                    .flatten()
-            })
+            // The handoff names the active provider, whatever its kind —
+            // the CLI's `apply_env_overrides` applies it the same way. A
+            // Deepseek-only read ignored it for the other providers, so a
+            // gateway key set beside it went to the public default host.
+            .or(env.deepseek_base_url.clone())
             .or_else(|| provider_cfg.base_url.clone())
             .or(root_deepseek_base_url)
             .or_else(|| env.base_url_for(provider))
@@ -2360,14 +2360,6 @@ pub fn should_skip_secret_store_for_provider(
         provider,
         ProviderKind::Sglang | ProviderKind::Vllm | ProviderKind::Ollama
     ) || base_url_uses_local_host(base_url)
-}
-
-/// The environment's base URL for `provider`, read the way the runtime
-/// reads it: `CODESMITH_BASE_URL` for Deepseek, the provider's own
-/// `*_BASE_URL` for the others. Public so the auth commands can apply the
-/// same rule the runtime resolves by.
-pub fn env_base_url_override(provider: ProviderKind) -> Result<Option<String>> {
-    EnvRuntimeOverrides::load().map(|env| env.base_url_for(provider))
 }
 
 fn auth_mode_requires_api_key(auth_mode: Option<&str>) -> bool {
@@ -5328,6 +5320,31 @@ unix_socket_path = "/tmp/cw-hooks.sock"
         // `CODESMITH_BASE_URL` is the launcher's `--base-url` handoff: CLI
         // level, ahead of the file.
         assert_eq!(resolved.base_url, "https://handoff.example/beta");
+    }
+
+    #[test]
+    fn codesmith_base_url_handoff_applies_to_every_provider() {
+        let _lock = env_lock();
+        let _env = EnvGuard::without_runtime_overrides();
+        // Safety: test-only environment mutation guarded by a module mutex.
+        unsafe {
+            env::set_var("CODESMITH_BASE_URL", "https://handoff.example/v1");
+        }
+        let mut config = ConfigToml {
+            provider: ProviderKind::Openai,
+            ..ConfigToml::default()
+        };
+        config.providers.openai.base_url = Some("https://file.example/v1".to_string());
+
+        let resolved = config
+            .resolve_runtime_options(&CliRuntimeOverrides::default())
+            .expect("runtime options");
+
+        // The handoff names the active provider, whatever its kind — the
+        // CLI's `apply_env_overrides` applies it the same way. The
+        // resolver used to read it for Deepseek only, so an OpenAI session
+        // launched with a gateway handoff sent its key to api.openai.com.
+        assert_eq!(resolved.base_url, "https://handoff.example/v1");
     }
 
     #[test]
