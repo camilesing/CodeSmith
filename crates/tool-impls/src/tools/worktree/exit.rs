@@ -101,7 +101,7 @@ impl ToolSpec for ExitWorktreeTool {
             codesmith_agent_runtime::tools::spec::optional_bool(&input, "discard_changes", false)?;
 
         // 1. Check if worktree session is active
-        let (worktree_path, worktree_branch, original_cwd, original_head_commit) = {
+        let (worktree_path, worktree_branch, original_head_commit) = {
             let state = self
                 .worktree_state
                 .lock()
@@ -121,13 +121,13 @@ impl ToolSpec for ExitWorktreeTool {
                     "Active worktree session is missing its worktree path; refusing to exit.",
                 ));
             };
+            // `state.original_cwd` is deliberately not read: the engine
+            // folds the session cwd back to the workspace root after the
+            // turn, so the pre-enter directory is not where the session
+            // lands and must not be promised to the user.
             (
                 worktree_path,
                 state.worktree_branch.clone(),
-                state
-                    .original_cwd
-                    .clone()
-                    .unwrap_or_else(|| context.workspace.clone()),
                 state.original_head_commit.clone(),
             )
         };
