@@ -345,10 +345,35 @@ fn visual_width(text: &str) -> usize {
 }
 
 /// Rows `text` occupies when written from column 0 at `columns` wide:
-/// explicit newlines start a row, and each line wraps by display width.
+/// explicit newlines start a row, and each line wraps the way a terminal
+/// wraps it — per grapheme. Dividing the display width by `columns`
+/// undercounted: a two-cell glyph that would straddle the last column
+/// moves whole to the next row and leaves a one-cell gap, so a line can
+/// need one more row than the division says (80 columns: 77 ASCII + CJK +
+/// 79 ASCII is 160 cells → 2 rows by division, 3 as drawn). The live
+/// layout then stored too few rows and the erase pass left the top status
+/// row on screen.
 pub(crate) fn wrapped_rows(text: &str, columns: usize) -> usize {
+    if columns == 0 {
+        return text.split('\n').count();
+    }
     text.split('\n')
-        .map(|line| visual_width(line).div_ceil(columns).max(1))
+        .map(|line| {
+            let mut rows = 1;
+            let mut column = 0;
+            for grapheme in unicode_segmentation::UnicodeSegmentation::graphemes(line, true) {
+                let cells = visual_width(grapheme);
+                if cells == 0 {
+                    continue;
+                }
+                if column + cells > columns {
+                    rows += 1;
+                    column = 0;
+                }
+                column += cells;
+            }
+            rows
+        })
         .sum()
 }
 
@@ -4067,6 +4092,26 @@ mod tests {
             Some((2, 6)),
             "the caret parks at the end of the last line"
         );
+    }
+
+    /// Found in the review: rows were `ceil(width / columns)`, but a
+    /// terminal moves a two-cell glyph that would straddle the last column
+    /// whole to the next row (leaving a one-cell gap), so the line drew one
+    /// row more than the layout stored — and the erase pass skipped the top
+    /// status row.
+    #[test]
+    fn a_wide_glyph_at_the_last_column_takes_one_more_row() {
+        // 160 cells over 80 columns: division says 2 rows; as drawn the CJK
+        // glyph lands on row 2's last cell and wraps, and the tail needs a
+        // third row.
+        let line = format!("ab{}中{}", "x".repeat(77), "y".repeat(79));
+        assert_eq!(visual_width(&line), 160);
+        assert_eq!(wrapped_rows(&line, 80), 3);
+        // Placed where it fits, the same 160 cells take two rows.
+        let fits = format!("{}中{}", "x".repeat(78), "y".repeat(79));
+        assert_eq!(wrapped_rows(&fits, 80), 2);
+        assert_eq!(wrapped_rows("", 80), 1);
+        assert_eq!(wrapped_rows("a\nb", 80), 2);
     }
 
     #[test]
