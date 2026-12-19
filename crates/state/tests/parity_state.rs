@@ -3,18 +3,18 @@ use std::path::PathBuf;
 use codesmith_state::{SessionSource, StateStore, ThreadListFilters, ThreadMetadata, ThreadStatus};
 use rusqlite::Connection;
 
-fn temp_state_path(label: &str) -> PathBuf {
-    std::env::temp_dir().join(format!(
-        "deepseek_state_test_{}_{}_{}.db",
-        label,
-        std::process::id(),
-        chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
-    ))
+/// A state database under a temp directory that goes away with the test:
+/// the old hand-built path under `std::env::temp_dir()` was never removed,
+/// so every run left a database and its WAL sidecars behind.
+fn temp_state_path(_label: &str) -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().expect("state tempdir");
+    let path = dir.path().join("state.db");
+    (dir, path)
 }
 
 #[test]
 fn upsert_and_resume_thread_metadata() {
-    let path = temp_state_path("upsert_resume");
+    let (_dir, path) = temp_state_path("upsert_resume");
     let store = StateStore::open(Some(path.clone())).expect("open state store");
     let now = chrono::Utc::now().timestamp();
     let thread = ThreadMetadata {
@@ -80,7 +80,7 @@ fn upsert_and_resume_thread_metadata() {
 
 #[test]
 fn init_schema_migration() {
-    let path = temp_state_path("init_schema_migration");
+    let (_dir, path) = temp_state_path("init_schema_migration");
     let conn = Connection::open(&path).expect("open state db");
     conn.execute_batch(
         r#"
@@ -164,7 +164,7 @@ fn init_schema_migration() {
 
 #[test]
 fn test_fork() {
-    let path = temp_state_path("test_fork");
+    let (_dir, path) = temp_state_path("test_fork");
     let store = StateStore::open(Some(path.clone())).expect("open state store");
     let now = chrono::Utc::now().timestamp();
     let thread = ThreadMetadata {
@@ -314,7 +314,7 @@ fn thread_metadata(id: &str) -> ThreadMetadata {
 
 #[test]
 fn list_messages_does_not_traverse_into_other_threads() {
-    let path = temp_state_path("cross_thread_parent");
+    let (_dir, path) = temp_state_path("cross_thread_parent");
     let store = StateStore::open(Some(path.clone())).expect("open state store");
     store
         .upsert_thread(&thread_metadata("thread-a"))
@@ -352,7 +352,7 @@ fn list_messages_does_not_traverse_into_other_threads() {
 
 #[test]
 fn list_messages_limit_always_includes_leaf() {
-    let path = temp_state_path("limit_clamp");
+    let (_dir, path) = temp_state_path("limit_clamp");
     let store = StateStore::open(Some(path.clone())).expect("open state store");
     store
         .upsert_thread(&thread_metadata("thread-clamp"))
