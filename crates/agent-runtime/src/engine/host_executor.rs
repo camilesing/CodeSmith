@@ -21880,8 +21880,9 @@ mod tests {
     /// P1 review fix: the sub-agent blocking hold must not park forever when
     /// a child dies without emitting its completion sentinel. The sender is
     /// dropped (no sentinel ever), `running_count` is 1 at the hold decision
-    /// and 0 on every re-check. Paused time auto-advances the re-check sleep,
-    /// so a hang (the bug) makes the outer timeout fire and fail the test.
+    /// and 0 on every re-check. Real time (no paused clock: the crate does
+    /// not enable tokio's `test-util`), so the run waits the 5 s re-check
+    /// interval once and a hang (the bug) exhausts the outer timeout.
     #[tokio::test]
     async fn subagent_hold_exits_when_children_vanish_without_sentinel() {
         let tmp = tempdir().expect("tempdir");
