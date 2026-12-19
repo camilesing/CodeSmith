@@ -1752,6 +1752,11 @@ pub fn is_read_only_command(command: &str) -> bool {
     let members = pipeline_members(&facts);
     !members.is_empty()
         && members.iter().all(|segment| {
+            // argv drops prefix assignments, so the bare-spelling check
+            // below cannot see them: refuse them here, as the doc promises.
+            if !segment.assignments.is_empty() {
+                return false;
+            }
             let argv = &segment.argv;
             primary_token_index(argv) == Some(0)
                 && READ_ONLY_COMMANDS
@@ -2746,6 +2751,17 @@ mod tests {
             );
             assert!(is_read_only_command(command), "{command}");
         }
+    }
+
+    #[test]
+    fn read_only_verdict_refuses_any_leading_assignment() {
+        // The doc promises "spelled bare — no leading assignment": argv
+        // drops prefix assignments, so only the executor-selecting list
+        // stood in the way and `FOO=bar ls` read as bare `ls`.
+        assert!(!is_read_only_command("FOO=bar ls"));
+        assert!(!is_read_only_command("FOO=bar ls | grep x"));
+        assert!(is_read_only_command("ls"));
+        assert!(is_read_only_command("ls | grep x"));
     }
 
     // ---- output-redirection handling (P0 review fix) ----
