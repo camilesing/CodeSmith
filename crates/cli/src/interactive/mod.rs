@@ -706,19 +706,22 @@ pub async fn run_repl(
                 source: codesmith_session::store::ContextReferenceSource::AtMention,
             })
             .collect();
+        idle_pump.hold().await;
+        // Messages left over from the last turn go out ahead of this one, in
+        // the order they were typed — the auto-send the loop used to do at
+        // every turn end, deferred to the moment the user submits again.
+        // The pending attachments join only after it: an `Ended` flush used
+        // to drop them (and the line) without a word — they may be clipboard
+        // pastes that exist nowhere else.
+        if send_leftovers_first(&mut state, &idle_pump).await == LeftoverFlush::Ended {
+            break;
+        }
         images.extend(state.pending_attachments.drain(..).map(|path| {
             crate::media::PendingAttachment {
                 path,
                 source: codesmith_session::store::ContextReferenceSource::Attachment,
             }
         }));
-        idle_pump.hold().await;
-        // Messages left over from the last turn go out ahead of this one, in
-        // the order they were typed — the auto-send the loop used to do at
-        // every turn end, deferred to the moment the user submits again.
-        if send_leftovers_first(&mut state, &idle_pump).await == LeftoverFlush::Ended {
-            break;
-        }
         let dispatched = match submit_with_images(&mut state, content, images).await {
             Ok(dispatched) => dispatched,
             Err(err) => {
