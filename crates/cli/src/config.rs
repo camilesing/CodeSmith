@@ -4171,6 +4171,7 @@ fn apply_env_overrides(config: &mut Config) -> Result<()> {
         && let Ok(value) = std::env::var("NVIDIA_NIM_BASE_URL")
             .or_else(|_| std::env::var("NIM_BASE_URL"))
             .or_else(|_| std::env::var("NVIDIA_BASE_URL"))
+        && !value.trim().is_empty()
     {
         config
             .providers
@@ -4421,6 +4422,7 @@ fn apply_env_overrides(config: &mut Config) -> Result<()> {
     if matches!(config.api_provider(), ApiProvider::XiaomiMimo)
         && let Ok(value) =
             std::env::var("XIAOMI_MIMO_MODEL").or_else(|_| std::env::var("MIMO_MODEL"))
+        && !value.trim().is_empty()
     {
         config
             .providers
@@ -4442,6 +4444,7 @@ fn apply_env_overrides(config: &mut Config) -> Result<()> {
         && let Ok(value) = std::env::var("WANJIE_ARK_MODEL")
             .or_else(|_| std::env::var("WANJIE_MODEL"))
             .or_else(|_| std::env::var("WANJIE_MAAS_MODEL"))
+        && !value.trim().is_empty()
     {
         config
             .providers
@@ -4453,6 +4456,7 @@ fn apply_env_overrides(config: &mut Config) -> Result<()> {
         && let Ok(value) = std::env::var("MOONSHOT_MODEL")
             .or_else(|_| std::env::var("KIMI_MODEL_NAME"))
             .or_else(|_| std::env::var("KIMI_MODEL"))
+        && !value.trim().is_empty()
     {
         config
             .providers
@@ -7961,6 +7965,35 @@ modle = "x"
                 .is_none(),
             "a blank VLLM_MODEL writes nothing"
         );
+
+        // Found in the review: the Moonshot, Wanjie and Xiaomi arms lacked
+        // the blank guard their siblings had, so an unfilled `.env` entry
+        // sent every request with an empty model id.
+        // Safety: test-only environment mutation guarded by a global mutex.
+        unsafe {
+            env::set_var("MOONSHOT_MODEL", "");
+            env::set_var("WANJIE_ARK_MODEL", "");
+            env::set_var("XIAOMI_MIMO_MODEL", "");
+            env::set_var("NVIDIA_NIM_BASE_URL", "");
+        }
+        let blank_model_writes_nothing = |provider: &str, slot: fn(&ProvidersConfig) -> Option<&String>| {
+            let mut config = Config::default();
+            config.provider = Some(provider.to_string());
+            apply_env_overrides(&mut config).expect("env overrides apply");
+            assert!(
+                config.providers.as_ref().and_then(slot).is_none(),
+                "a blank {provider} model env writes nothing"
+            );
+        };
+        blank_model_writes_nothing("moonshot", |providers| {
+            providers.moonshot.model.as_ref()
+        });
+        blank_model_writes_nothing("wanjie-ark", |providers| {
+            providers.wanjie_ark.model.as_ref()
+        });
+        blank_model_writes_nothing("xiaomi-mimo", |providers| {
+            providers.xiaomi_mimo.model.as_ref()
+        });
         Ok(())
     }
 
