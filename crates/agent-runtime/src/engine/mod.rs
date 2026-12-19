@@ -1056,15 +1056,12 @@ impl Engine {
                     // from the session, then re-send with the new content.
                     // Pop messages from the tail until we've removed the
                     // most recent user message and everything after it.
-                    // First, find the last user message index.
-                    let mut cut = None;
-                    for (idx, msg) in self.session.messages.iter().enumerate().rev() {
-                        if msg.role == "user" {
-                            cut = Some(idx);
-                            break;
-                        }
-                    }
-                    if let Some(idx) = cut {
+                    // The cut is the user's own last message: engine runtime
+                    // notes (sub-agent / shell-job completions) are user-role
+                    // frames appended after the assistant turn, and cutting at
+                    // one kept the old exchange with the edited text appended
+                    // after it.
+                    if let Some(idx) = edit_cut_index(&self.session.messages) {
                         let kept = self.session.messages.as_slice()[..idx].to_vec();
                         self.rebuild_transcript(RebuildReason::EditRollback, kept);
                     }
@@ -4629,5 +4626,101 @@ mod slop_gate_tests {
         let (reloaded_mtime, reloaded) = slop_ledger_gate(Some((None, Some("stale".to_string()))));
         assert_eq!(reloaded_mtime, Some(modified));
         assert!(reloaded.unwrap().contains("stale pair"));
+    }
+}
+
+/// Index of the message `/edit` cuts at: the most recent user message that
+/// is the user's own — not an engine runtime note (a user-role frame the
+/// executor appends after the assistant turn) and not a bare tool-result
+/// carrier.
+fn edit_cut_index(messages: &[Message]) -> Option<usize> {
+    messages
+        .iter()
+        .rposition(|msg| msg.role == "user" && !is_engine_user_frame(msg))
+}
+
+/// Whether a user-role message is the engine's: every Text block is a
+/// runtime-event frame, or it carries no text at all (a tool-result
+/// carrier).
+fn is_engine_user_frame(msg: &Message) -> bool {
+    let mut texts = msg.content.iter().filter_map(|block| match block {
+        ContentBlock::Text { text, .. } => Some(text.as_str()),
+        _ => None,
+    });
+    match texts.next() {
+        None => true,
+        Some(first) => {
+            first.trim_start().starts_with(RUNTIME_EVENT_PREFIX)
+                && texts.all(|text| text.trim_start().starts_with(RUNTIME_EVENT_PREFIX))
+        }
+    }
+}
+
+#[cfg(test)]
+mod edit_cut_tests {
+    use super::*;
+
+    fn user(text: &str) -> Message {
+        Message {
+            role: "user".to_string(),
+            content: vec![ContentBlock::Text {
+                text: text.to_string(),
+                cache_control: None,
+            }],
+        }
+    }
+
+    fn assistant() -> Message {
+        Message {
+            role: "assistant".to_string(),
+            content: vec![ContentBlock::Text {
+                text: "answer".to_string(),
+                cache_control: None,
+            }],
+        }
+    }
+
+    fn tool_result() -> Message {
+        Message {
+            role: "user".to_string(),
+            content: vec![ContentBlock::ToolResult {
+                tool_use_id: "t1".to_string(),
+                content: "ok".to_string(),
+                is_error: None,
+                content_blocks: None,
+            }],
+        }
+    }
+
+    /// Found in the review: the cut was the last user-role message, which
+    /// after a sub-agent or shell-job turn is the engine's completion note
+    /// — `/edit` removed only the note and appended the edited text after
+    /// the old exchange.
+    #[test]
+    fn edit_cut_index_skips_runtime_notes_and_tool_result_carriers() {
+        let note = user(&super::runtime_event::runtime_event_frame(
+            super::runtime_event::RuntimeEventKind::SubagentCompletion,
+            " child settled",
+        ));
+        let messages = vec![
+            user("first question"),
+            assistant(),
+            user("second question"),
+            assistant(),
+            tool_result(),
+            assistant(),
+            note,
+        ];
+        assert_eq!(
+            edit_cut_index(&messages),
+            Some(2),
+            "the cut is the user's own message"
+        );
+        assert_eq!(edit_cut_index(&[]), None);
+        assert_eq!(
+            edit_cut_index(&[assistant(), tool_result()]),
+            None,
+            "nothing of the user's to cut at"
+        );
     }
 }
