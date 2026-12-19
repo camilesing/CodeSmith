@@ -523,6 +523,9 @@ fn write_generated_token_file(token: &str) -> Result<PathBuf> {
     std::fs::create_dir_all(&home)
         .map_err(|err| anyhow::anyhow!("cannot create {}: {err}", home.display()))?;
     let path = home.join("app-server.token");
+    // Temp file + rename: an open-with-truncate left an empty token visible
+    // to a reader between the truncate and the write.
+    let staging = home.join(format!(".app-server.token.{}.tmp", std::process::id()));
     #[cfg(unix)]
     {
         use std::io::Write;
@@ -532,18 +535,27 @@ fn write_generated_token_file(token: &str) -> Result<PathBuf> {
             .create(true)
             .truncate(true)
             .mode(0o600)
-            .open(&path)
-            .map_err(|err| anyhow::anyhow!("cannot create {}: {err}", path.display()))?;
+            .open(&staging)
+            .map_err(|err| anyhow::anyhow!("cannot create {}: {err}", staging.display()))?;
         // Newline makes `cat`/`$(<file)` reads convenient; consumers trim.
-        file.write_all(token.as_bytes())
+        let written = file
+            .write_all(token.as_bytes())
             .and_then(|()| file.write_all(b"\n"))
-            .map_err(|err| anyhow::anyhow!("cannot write {}: {err}", path.display()))?;
+            .and_then(|()| file.sync_all());
+        if let Err(err) = written {
+            let _ = std::fs::remove_file(&staging);
+            return Err(anyhow::anyhow!("cannot write {}: {err}", staging.display()));
+        }
     }
     #[cfg(not(unix))]
     {
-        std::fs::write(&path, format!("{token}\n"))
-            .map_err(|err| anyhow::anyhow!("cannot write {}: {err}", path.display()))?;
+        std::fs::write(&staging, format!("{token}\n"))
+            .map_err(|err| anyhow::anyhow!("cannot write {}: {err}", staging.display()))?;
     }
+    std::fs::rename(&staging, &path).map_err(|err| {
+        let _ = std::fs::remove_file(&staging);
+        anyhow::anyhow!("cannot create {}: {err}", path.display())
+    })?;
     Ok(path)
 }
 
