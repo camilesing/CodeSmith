@@ -1082,6 +1082,11 @@ async fn events_result(host: &HostState, args: &Value) -> Result<Value> {
                     if plan_handoff {
                         host.plan_handoffs.lock().await.remove(&pending.session_id);
                     }
+                    // Back on the registry: the entry was taken before the
+                    // POST, so a transient backend error left the card
+                    // unanswerable — a later `$events/result` found nothing
+                    // and the follow tails never re-read the envelope.
+                    host.pending_inputs.lock().await.insert(event_id.clone(), pending);
                     return Err(err);
                 }
             };
@@ -1104,14 +1109,22 @@ async fn events_result(host: &HostState, args: &Value) -> Result<Value> {
                 host.pending_inputs.lock().await.insert(event_id, pending);
                 return Ok(json!({ "delivered": false }));
             };
-            let delivered = host
+            let delivered = match host
                 .backend
                 .post_settle(
                     &format!("/v1/user-input/{}/{}", pending.session_id, pending.input_id),
                     &json!({ "answers": answers }),
                 )
                 .await
-                .context("deliver user-input answers")?;
+            {
+                Ok(delivered) => delivered,
+                // Same invariant as the approval arm: a failed delivery puts
+                // the question back so another answerer can still reach it.
+                Err(err) => {
+                    host.pending_inputs.lock().await.insert(event_id.clone(), pending);
+                    return Err(err).context("deliver user-input answers");
+                }
+            };
             host.cancel_pending(&event_id).await;
             Ok(json!({ "delivered": delivered }))
         }
