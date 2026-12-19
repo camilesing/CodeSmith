@@ -75,9 +75,16 @@ pub async fn write_plan_file(slug: &str, content: &str) -> Result<PathBuf> {
             .await
             .with_context(|| format!("failed to create plans directory at {}", dir.display()))?;
     }
-    tokio::fs::write(&path, content)
-        .await
-        .with_context(|| format!("failed to write plan file at {}", path.display()))?;
+    // Temp file + rename on the blocking pool: `tokio::fs::write`
+    // truncates the plan first, so a crash inside the write lost it.
+    let write_path = path.clone();
+    let content = content.to_string();
+    tokio::task::spawn_blocking(move || {
+        codesmith_session::primitives::write_atomic(&write_path, content.as_bytes())
+    })
+    .await
+    .with_context(|| format!("failed to write plan file at {}", path.display()))?
+    .with_context(|| format!("failed to write plan file at {}", path.display()))?;
     Ok(path)
 }
 
