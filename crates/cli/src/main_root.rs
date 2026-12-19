@@ -4807,11 +4807,33 @@ pub(crate) async fn run_pr(
         );
     }
 
-    let view = run_gh_pr_view(number, repo, None)?;
-    let diff = run_gh_pr_diff(number, repo, None)?;
+    // `gh` makes GitHub API calls with no timeout: on the blocking pool (the
+    // doctor moved the same kind of process probes there), so a slow `gh`
+    // neither stalls the runtime worker nor the signal task behind it.
+    let (view, diff) = {
+        let (repo_view, repo_diff) = (repo.map(str::to_string), repo.map(str::to_string));
+        let view = tokio::task::spawn_blocking(move || {
+            run_gh_pr_view(number, repo_view.as_deref(), None)
+        })
+        .await
+        .map_err(|err| anyhow!("gh pr view task failed: {err}"))??;
+        let diff = tokio::task::spawn_blocking(move || {
+            run_gh_pr_diff(number, repo_diff.as_deref(), None)
+        })
+        .await
+        .map_err(|err| anyhow!("gh pr diff task failed: {err}"))??;
+        (view, diff)
+    };
 
     if checkout {
-        match run_gh_pr_checkout(number, repo, None) {
+        let repo_checkout = repo.map(str::to_string);
+        let checkout_outcome = tokio::task::spawn_blocking(move || {
+            run_gh_pr_checkout(number, repo_checkout.as_deref(), None)
+        })
+        .await
+        .map_err(|err| anyhow!("gh pr checkout task failed: {err}"))
+        .and_then(|result| result);
+        match checkout_outcome {
             Ok(()) => eprintln!("Checked out PR #{number} into the current workspace."),
             Err(err) => eprintln!(
                 "warning: gh pr checkout #{number} failed ({err}). Continuing without checkout."
