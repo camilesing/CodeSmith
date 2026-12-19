@@ -428,6 +428,23 @@ where
     let request_id = uuid::Uuid::new_v4().to_string();
     let (tx, rx) = oneshot::channel();
     lock_waiters(&shared.request_waiters).insert(request_id.clone(), tx);
+    // Removed on every exit, a drop included: a pump aborted mid-ask
+    // (session/close, resume or delete of a live id, eviction) used to leave
+    // the sender in the map until the client happened to answer an id it had
+    // discarded — unbounded on a long-lived server.
+    struct WaiterGuard {
+        waiters: Arc<Mutex<HashMap<String, oneshot::Sender<Value>>>>,
+        id: String,
+    }
+    impl Drop for WaiterGuard {
+        fn drop(&mut self) {
+            lock_waiters(&self.waiters).remove(&self.id);
+        }
+    }
+    let _waiter_guard = WaiterGuard {
+        waiters: Arc::clone(&shared.request_waiters),
+        id: request_id.clone(),
+    };
     let sent = {
         let mut writer = writer.lock().await;
         write_json_line(
@@ -446,11 +463,9 @@ where
         .await
     };
     if sent.is_err() {
-        lock_waiters(&shared.request_waiters).remove(&request_id);
         return Permission::Deny;
     }
     let answer = tokio::time::timeout(timeout, rx).await;
-    lock_waiters(&shared.request_waiters).remove(&request_id);
     match answer {
         Ok(Ok(response)) => permission_from_response(&response),
         // A dropped waiter or the deadline: refused, never waved through.
