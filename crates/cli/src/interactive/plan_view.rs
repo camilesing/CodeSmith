@@ -362,8 +362,13 @@ fn is_table_separator_row(cells: &[String]) -> bool {
 /// The content of a `-`/`*`/`+` bullet or an `N.` ordered item.
 fn bullet_content(line: &str) -> Option<String> {
     let trimmed = line.trim_start();
+    // A list marker is followed by whitespace (CommonMark): a paragraph that
+    // merely starts with `**bold**` is not a bullet with a stray asterisk —
+    // the exit_plan_mode approval showed text that differed from the file.
     for marker in ['-', '*', '+'] {
-        if let Some(rest) = trimmed.strip_prefix(marker) {
+        if let Some(rest) = trimmed.strip_prefix(marker)
+            && rest.starts_with([' ', '\t'])
+        {
             let text = rest.trim_start();
             return (!text.is_empty()).then(|| text.to_string());
         }
