@@ -2098,6 +2098,10 @@ mod tests {
     }
 
     #[cfg(any(unix, windows))]
+    // Windows gates directory symlinks behind a privilege standard
+    // runners lack; an `ignore` with its reason keeps that visible where
+    // an early `return` reported `ok` with nothing asserted.
+    #[cfg_attr(windows, ignore = "creating a directory symlink needs SeCreateSymbolicLinkPrivilege")]
     #[test]
     fn discover_follows_symlinked_skill_directories() {
         let tmpdir = TempDir::new().unwrap();
@@ -2107,17 +2111,8 @@ mod tests {
         std::fs::create_dir_all(&skills_root).unwrap();
         let link_path = skills_root.join("agent-browser");
 
-        if let Err(err) = create_dir_symlink(&source_root.join("agent-browser"), &link_path) {
-            // Only Windows gates directory symlinks behind a privilege
-            // (SeCreateSymbolicLinkPrivilege); elsewhere a failure is real
-            // and must not pass as a skip.
-            #[cfg(not(unix))]
-            eprintln!("skipping symlink discovery assertion (symlink privilege not held): {err}");
-            #[cfg(not(unix))]
-            return;
-            #[cfg(unix)]
-            panic!("symlink creation failed: {err}");
-        }
+        create_dir_symlink(&source_root.join("agent-browser"), &link_path)
+            .expect("symlink creation failed");
 
         let registry = super::SkillRegistry::discover(&skills_root);
         let skill = registry
@@ -2128,6 +2123,7 @@ mod tests {
     }
 
     #[cfg(any(unix, windows))]
+    #[cfg_attr(windows, ignore = "creating a directory symlink needs SeCreateSymbolicLinkPrivilege")]
     #[test]
     fn discover_dedupes_symlink_cycles_by_canonical_directory() {
         let tmpdir = TempDir::new().unwrap();
@@ -2136,16 +2132,7 @@ mod tests {
         let loop_parent = root.join("vendor");
         std::fs::create_dir_all(&loop_parent).unwrap();
 
-        if let Err(err) = create_dir_symlink(&root, &loop_parent.join("loop")) {
-            // A link that cannot be created is a real failure on unix;
-            // only Windows may skip.
-            #[cfg(not(unix))]
-            eprintln!("skipping symlink cycle assertion (symlink privilege not held): {err}");
-            #[cfg(not(unix))]
-            return;
-            #[cfg(unix)]
-            panic!("symlink creation failed: {err}");
-        }
+        create_dir_symlink(&root, &loop_parent.join("loop")).expect("symlink creation failed");
 
         let registry = super::SkillRegistry::discover(&root);
         let matches = registry
