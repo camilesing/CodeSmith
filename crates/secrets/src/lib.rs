@@ -780,6 +780,7 @@ impl Secrets {
 /// | `sglang` | `SGLANG_API_KEY` |
 /// | `vllm` | `VLLM_API_KEY` |
 /// | `ollama` | `OLLAMA_API_KEY` |
+/// | `anthropic` / `claude` | `ANTHROPIC_API_KEY`, `CLAUDE_API_KEY` |
 /// | `openai` | `OPENAI_API_KEY` |
 /// | `atlascloud` / `atlas` | `ATLASCLOUD_API_KEY` |
 /// | `volcengine` / `ark` | `VOLCENGINE_API_KEY`, `VOLCENGINE_ARK_API_KEY`, `ARK_API_KEY` |
