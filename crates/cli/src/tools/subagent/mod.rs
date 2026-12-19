@@ -6106,7 +6106,28 @@ async fn run_subagent(
             SubAgentStatus::Completed
         }
         ChildTurnStatus::Cancelled => SubAgentStatus::Cancelled,
-        ChildTurnStatus::Failed(message) => return Err(anyhow!(message)),
+        ChildTurnStatus::Failed(message) => {
+            // The transcript handle lands before the failure is returned: a
+            // failed child used to drop its transcript, so the parent could
+            // not inspect what it did — edits, commands — before failing.
+            let duration_ms =
+                u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+            insert_subagent_full_transcript_handle(
+                runtime,
+                &agent_id,
+                &agent_type,
+                &assignment,
+                &SubAgentStatus::Failed(message.clone()),
+                outcome.final_text.as_ref(),
+                &outcome.messages,
+                outcome.child_messages_start,
+                outcome.steps,
+                duration_ms,
+                fork_context_enabled,
+            )
+            .await;
+            return Err(anyhow!(message));
+        }
     };
     let duration_ms = u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
     insert_subagent_full_transcript_handle(
