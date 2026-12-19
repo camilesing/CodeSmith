@@ -551,7 +551,12 @@ pub(super) async fn restore_plan_handoff(host: &HostState, session_id: &str) {
                 }
             }
         }
+        // Re-armed for the next turn-end envelope: the pending entry was
+        // consumed above, so a transient read failure (the backend
+        // restarting) used to leave the thread in `plan` for good after the
+        // user had approved `exit_plan_mode`.
         Err(err) => {
+            host.plan_handoffs.lock().await.insert(session_id.to_string());
             dlog!("codesmith desktop: plan handoff read failed for {session_id}: {err:#}")
         }
     }
