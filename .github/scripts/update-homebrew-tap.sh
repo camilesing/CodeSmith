@@ -115,6 +115,16 @@ export GIT_CONFIG_VALUE_0="${AUTH_HEADER}"
 git clone --depth 1 "https://github.com/${TAP_REPO}.git" "${TAP_DIR}"
 
 mkdir -p "${TAP_DIR}/Formula"
+# A re-dispatched or re-pushed OLDER release must not move the tap
+# backwards: the formula on the tap is the newest version brew users hold,
+# and every earlier run rewrote it to whatever tag arrived last.
+CURRENT_VERSION="$(sed -nE 's/^\s*version "([^"]+)".*/\1/p' "${TAP_DIR}/Formula/codesmith.rb" 2>/dev/null | head -n 1 || true)"
+if [ -n "${CURRENT_VERSION}" ] \
+  && [ "$(printf '%s\n%s\n' "${CURRENT_VERSION}" "${VERSION}" | sort -V | tail -n 1)" = "${CURRENT_VERSION}" ] \
+  && [ "${CURRENT_VERSION}" != "${VERSION}" ]; then
+  echo "::warning::tap formula is already at v${CURRENT_VERSION}; refusing to move it back to v${VERSION}"
+  exit 0
+fi
 cp "${FORMULA_FILE}" "${TAP_DIR}/Formula/codesmith.rb"
 # A malformed heredoc (unbalanced blocks, broken interpolation) must fail the
 # workflow here, before anything is committed or pushed to the tap.
