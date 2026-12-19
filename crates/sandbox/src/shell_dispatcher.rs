@@ -37,7 +37,12 @@ fn redact_command_credentials(command: &str) -> String {
     static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let re = RE.get_or_init(|| {
         regex::Regex::new(
-            r#"(?i)\b(?:[a-z0-9_-]*[_-])?(?:api[\s_-]?keys?|access[\s_-]?keys?|tokens?|secrets?|passwords?|passwd|pwd|auth)(?:[_-][a-z0-9_-]*)?["']?\s*(?:[=:]\s*|\s)\S+|\bbearer\s+\S+"#,
+            // The `Authorization` header needs its own arm: the keyword
+            // arm requires `[_-]`, `=`, `:` or a space right after `auth`,
+            // so `Authorization: Basic …` never matched (only the separate
+            // `bearer` arm caught its Bearer spelling). curl's `-u`/`--user
+            // user:pass` is a credential with no keyword at all.
+            r#"(?i)\b(?:[a-z0-9_-]*[_-])?(?:api[\s_-]?keys?|access[\s_-]?keys?|tokens?|secrets?|passwords?|passwd|pwd|auth)(?:[_-][a-z0-9_-]*)?["']?\s*(?:[=:]\s*|\s)\S+|\bbearer\s+\S+|\bauthorization["']?\s*[:=]\s*\S+(?:\s+\S+)?|\s-{1,2}u(?:ser)?["']?\s+["']?[^\s:]+:\S+"#,
         )
         .expect("credential redaction regex compiles")
     });
@@ -498,6 +503,25 @@ mod tests {
         );
         for secret in ["sk-abc123", "ghp_abc123", "abc123"] {
             assert!(!exports.contains(secret), "{secret} survived: {exports}");
+        }
+        // The `Authorization` header in its non-Bearer schemes and curl's
+        // `-u`/`--user` used to survive: the keyword arm needs `[_-]`, `=`,
+        // `:` or a space right after `auth`, and a `user:pass` value has no
+        // keyword at all.
+        for line in [
+            r#"curl -H "Authorization: Basic dXNlcjpwYXNz" https://x"#,
+            "curl -H 'Authorization: Digest abc123' https://x",
+            "curl -u alice:s3cret https://x",
+            "curl --user alice:s3cret https://x",
+        ] {
+            let masked = redact_command_credentials(line);
+            for secret in ["dXNlcjpwYXNz", "abc123", "s3cret"] {
+                assert!(
+                    !masked.contains(secret),
+                    "{secret} survived {line:?}: {masked}"
+                );
+            }
+            assert!(masked.contains("https://x"), "the URL must survive: {masked}");
         }
     }
 
