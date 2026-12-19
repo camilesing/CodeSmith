@@ -1077,7 +1077,7 @@ pub(crate) async fn real_main() -> Result<()> {
     // on the floor before this subscriber existed. It resolves its home from
     // `$CODESMITH_HOME` alone — `--config` selects a file, not a state root —
     // so argv parsing is all it has to wait for.
-    let _file_log = logging::file_log::init(cli.verbose)?;
+    let _file_log = logging::file_log::init(cli.verbose, cli.log_level.as_deref())?;
     logging::set_verbose(cli.verbose || logging::env_requests_verbose_logging());
     // Before anything opens snapshots, tasks or pasted images: the state
     // v0.10–v0.12 left under ~/.codesmith/.codesmith moves up to ~/.codesmith.
@@ -4519,6 +4519,50 @@ pub(crate) fn load_config_from_cli_with_exec_model(
         // The allowlists ran inside `Config::load`, before these flags
         // landed: a host allowing only `never` must still refuse
         // `--approval-policy on-request`.
+        crate::config::apply_requirements(&mut config)?;
+    }
+    // Top-level `--provider` / `--base-url` / `--api-key`: parsed and listed
+    // in `--help` since the flags landed, but read only by the first-run
+    // wizard — `exec`, `models`, `doctor` and `review` ran on the config's
+    // provider, endpoint and key (or failed auth) with no warning. An
+    // explicit flag wins over config.toml. Endpoint and key land in the
+    // provider-scoped slot the resolver reads first (the root slot for
+    // DeepSeek too, where it is the launcher handoff).
+    if cli.provider.is_some() || cli.base_url.is_some() || cli.api_key.is_some() {
+        if let Some(kind) = cli.provider {
+            let kind = codesmith_config::ProviderKind::from(kind);
+            config.provider = Some(kind.as_str().to_string());
+            config.custom_provider = None;
+        }
+        let active = config.api_provider();
+        let deepseek = active == crate::config::ApiProvider::Deepseek;
+        if let Some(url) = cli
+            .base_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|url| !url.is_empty())
+        {
+            if let Some(slot) = config.provider_config_for_mut(active) {
+                slot.base_url = Some(url.to_string());
+            }
+            if deepseek {
+                config.base_url = Some(url.to_string());
+            }
+        }
+        if let Some(key) = cli
+            .api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|key| !key.is_empty())
+        {
+            if let Some(slot) = config.provider_config_for_mut(active) {
+                slot.api_key = Some(key.to_string());
+            }
+            if deepseek {
+                config.api_key = Some(key.to_string());
+            }
+        }
+        config.validate()?;
         crate::config::apply_requirements(&mut config)?;
     }
     config.require_explicit_model_on_custom_gateway(exec_model)?;

@@ -2360,6 +2360,30 @@ impl Config {
         })
     }
 
+    /// The mutable provider-scoped slot for `provider`, creating the
+    /// `[providers]` table on demand (a per-run flag fold writes here).
+    pub(crate) fn provider_config_for_mut(&mut self, provider: ApiProvider) -> Option<&mut ProviderConfig> {
+        let providers = self.providers.get_or_insert_with(ProvidersConfig::default);
+        Some(match provider {
+            ApiProvider::Deepseek => &mut providers.deepseek,
+            ApiProvider::NvidiaNim => &mut providers.nvidia_nim,
+            ApiProvider::Openai => &mut providers.openai,
+            ApiProvider::Atlascloud => &mut providers.atlascloud,
+            ApiProvider::WanjieArk => &mut providers.wanjie_ark,
+            ApiProvider::Openrouter => &mut providers.openrouter,
+            ApiProvider::XiaomiMimo => &mut providers.xiaomi_mimo,
+            ApiProvider::Novita => &mut providers.novita,
+            ApiProvider::Fireworks => &mut providers.fireworks,
+            ApiProvider::Siliconflow => &mut providers.siliconflow,
+            ApiProvider::Moonshot => &mut providers.moonshot,
+            ApiProvider::Sglang => &mut providers.sglang,
+            ApiProvider::Vllm => &mut providers.vllm,
+            ApiProvider::Ollama => &mut providers.ollama,
+            ApiProvider::Volcengine => &mut providers.volcengine,
+            ApiProvider::Anthropic => &mut providers.anthropic,
+        })
+    }
+
     pub(crate) fn provider_config(&self) -> Option<&ProviderConfig> {
         self.provider_config_for(self.api_provider())
     }
