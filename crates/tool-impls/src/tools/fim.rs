@@ -238,7 +238,12 @@ impl ToolSpec for FimEditTool {
         }
         let write_path = resolved.clone();
         let write_content = final_content.to_string();
-        tokio::task::spawn_blocking(move || fs::write(&write_path, write_content))
+        // Temp file + rename: `fs::write` truncates the user's source file
+        // first, so a crash or kill inside the write left it empty or
+        // partial with the original gone.
+        tokio::task::spawn_blocking(move || {
+            codesmith_session::primitives::write_atomic(&write_path, write_content.as_bytes())
+        })
             .await
             .map_err(|e| ToolError::execution_failed(format!("FIM write task failed: {e}")))?
             .map_err(|e| {
