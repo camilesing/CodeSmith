@@ -1942,13 +1942,27 @@ fn is_mcp_auth_error_text(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     lower.contains("status=401")
         || lower.contains("status=403")
-        || lower.contains(" 401")
-        || lower.contains(" 403")
+        // A bare status code ends at a digit boundary: ` 403` as the
+        // start of `"total_tokens": 4032` is a server error body, not an
+        // auth refusal — matching it wrote a 15-minute needs-auth lockout.
+        || has_bare_status_code(&lower, " 401")
+        || has_bare_status_code(&lower, " 403")
         || lower.contains("unauthorized")
         || lower.contains("forbidden")
         || lower.contains("needs-auth")
         || lower.contains("step-up")
         || lower.contains("step up")
+}
+
+/// `code` (a leading space and its digits) followed by a non-digit or
+/// the end of the text, so the digits stand as a whole number.
+fn has_bare_status_code(lower: &str, code: &str) -> bool {
+    lower.match_indices(code).any(|(idx, matched)| {
+        lower[idx + matched.len()..]
+            .chars()
+            .next()
+            .is_none_or(|next| !next.is_ascii_digit())
+    })
 }
 
 fn is_mcp_auth_error(err: &anyhow::Error) -> bool {
@@ -7993,11 +8007,21 @@ mod tests {
             "needs-auth (cached for 900s)",
             "step-up authentication required",
             "step up your auth",
+            // A bare status code at the end of the text.
+            "request failed with status code 403",
         ] {
             assert!(is_mcp_auth_error_text(text), "must match: {text}");
             assert!(is_mcp_auth_error(&anyhow::anyhow!("{text}")), "err: {text}");
         }
-        for text in ["operation timed out", "invalid dns name", "status=500"] {
+        for text in [
+            "operation timed out",
+            "invalid dns name",
+            "status=500",
+            // Digits that only start like a status code: a server error
+            // body carrying a count must not read as an auth refusal.
+            "MCP error in 'tools/call': {\"total_tokens\": 4032}",
+            "retried after 4012 ms",
+        ] {
             assert!(!is_mcp_auth_error_text(text), "must NOT match: {text}");
         }
     }
