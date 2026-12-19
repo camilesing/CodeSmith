@@ -124,12 +124,20 @@ pub(crate) fn latest_user_and_verified(messages: &[Message]) -> (Option<Message>
                     .any(|block| matches!(block, ContentBlock::Text { .. }))
         })
         .cloned();
+    // The mid-loop replay (`replay_and_push_verification_note`) pushes the
+    // note as a `CapacityReplay` runtime-event Text frame; the ToolResult
+    // shape is the retired post-run path's. Match both, or the replan reset
+    // drops the replay outcome this function exists to keep.
     let latest_verified = messages
         .iter()
         .rev()
         .find(|msg| {
             msg.role == "user"
                 && msg.content.iter().any(|block| match block {
+                    ContentBlock::Text { text, .. } => super::runtime_event::is_runtime_event_of(
+                        text,
+                        super::runtime_event::RuntimeEventKind::CapacityReplay,
+                    ),
                     ContentBlock::ToolResult { content, .. } => {
                         content.contains("[verification replay]")
                     }
