@@ -671,7 +671,10 @@ pub async fn try_user_command(state: &mut ReplState, command: &str, args: &str) 
         state.hunt.started_at = None;
         state.hunt.verdict = crate::app_state::HuntVerdict::Hunting;
         state.hunt.token_budget = None;
-        state.active_allowed_tools = None;
+        // The grant lasts this command's turn only: it used to stay in the
+        // session-wide field, and every later ordinary message ran with its
+        // catalog narrowed to the command's `allowed-tools` names.
+        let previous_allowed_tools = state.active_allowed_tools.take();
         for (key, value) in &metadata {
             match key.as_str() {
                 "description" => {
@@ -706,6 +709,7 @@ pub async fn try_user_command(state: &mut ReplState, command: &str, args: &str) 
         if let Err(err) = super::super::submit(state, message).await {
             println!("{} running /{name} failed: {err}", "✗".red());
         }
+        state.active_allowed_tools = previous_allowed_tools;
         return Some(true);
     }
     None
