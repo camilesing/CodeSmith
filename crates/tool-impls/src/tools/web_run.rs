@@ -1141,12 +1141,24 @@ async fn fetch_page(
         )));
     }
 
+    // PDF extraction and the HTML regex passes run over a body of up to
+    // WEB_RUN_MAX_PAGE_BYTES: on the blocking pool, off the runtime thread.
     if is_pdf(&content_type, &current) {
-        return parse_pdf_page(&current, content_type, &outcome.body);
+        let url = current.clone();
+        return tokio::task::spawn_blocking(move || {
+            parse_pdf_page(&url, content_type, &outcome.body)
+        })
+        .await
+        .map_err(|e| ToolError::execution_failed(format!("web.run parse task failed: {e}")))?;
     }
 
     let body = String::from_utf8_lossy(&outcome.body).to_string();
-    let (lines, links, title) = parse_html(&body, &current);
+    let (lines, links, title) = {
+        let url = current.clone();
+        tokio::task::spawn_blocking(move || parse_html(&body, &url))
+            .await
+            .map_err(|e| ToolError::execution_failed(format!("web.run parse task failed: {e}")))?
+    };
 
     Ok(WebPage {
         url: current,
