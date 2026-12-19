@@ -2464,6 +2464,46 @@ impl HostAgentExecutor {
     /// Surface a guardrail status message onto the host's UI `Event` channel,
     /// if one was supplied. Guardrails emit here directly rather than through
     /// the framework `Callback` (see the module docs).
+    /// The epilogue every `Ok` exit of a turn shares: `TurnEnd` with the
+    /// stop's reason and the run's usage, then `AgentEnd`. Cancelled and
+    /// halted exits used to skip it (and the MaxSteps / capacity-fail exits
+    /// emitted `AgentEnd` alone), so mods bracketing AgentStart/AgentEnd or
+    /// reading TurnEnd usage never saw those turns.
+    async fn emit_turn_epilogue(
+        &self,
+        extension: &Option<Arc<codesmith_extensions::ExtensionRunner>>,
+        turn_id: &str,
+        reason: codesmith_agent::extension::TurnEndReason,
+        steps: u32,
+        tool_calls: u32,
+    ) {
+        let Some(runner) = extension else {
+            return;
+        };
+        // Bind before the emit so the usage mutex guard drops at the `;` —
+        // the guard is not `Send` across the await.
+        let usage = self.usage.lock().expect("usage mutex poisoned").clone();
+        let _ = runner
+            .emit_scoped(
+                self.dispatch_scope.clone(),
+                codesmith_agent::extension::ExtensionEvent::TurnEnd {
+                    turn_id: turn_id.to_string(),
+                    reason,
+                    steps,
+                    tool_calls,
+                    usage,
+                },
+            )
+            .await;
+        // §F2b T2 — AgentEnd (observe) brackets the turn.
+        let _ = runner
+            .emit_scoped(
+                self.dispatch_scope.clone(),
+                codesmith_agent::extension::ExtensionEvent::AgentEnd,
+            )
+            .await;
+    }
+
     pub(crate) async fn emit_status(&self, message: String) {
         if let Some(tx) = &self.event_tx {
             let _ = tx.send(Event::status(message)).await;
@@ -3808,30 +3848,14 @@ impl HostAgentExecutor {
             if self.is_cancelled() {
                 self.emit_status("Request cancelled".to_string()).await;
                 callback.on_complete(&StopReason::Interrupted).await;
-                if let Some(runner) = &extension {
-                    // Bind before the emit so the usage mutex guard drops at
-                    // the `;` — the guard is not `Send` across the await.
-                    let usage = self.usage.lock().expect("usage mutex poisoned").clone();
-                    let _ = runner
-                        .emit_scoped(
-                            self.dispatch_scope.clone(),
-                            codesmith_agent::extension::ExtensionEvent::TurnEnd {
-                                turn_id: turn_id.clone(),
-                                reason: codesmith_agent::extension::TurnEndReason::Interrupted,
-                                steps: step,
-                                tool_calls: tool_call_ids_this_run.len() as u32,
-                                usage,
-                            },
-                        )
-                        .await;
-                    // §F2b T2 — AgentEnd (observe) brackets the turn.
-                    let _ = runner
-                        .emit_scoped(
-                            self.dispatch_scope.clone(),
-                            codesmith_agent::extension::ExtensionEvent::AgentEnd,
-                        )
-                        .await;
-                }
+                self.emit_turn_epilogue(
+                    &extension,
+                    &turn_id,
+                    StopReason::Interrupted.turn_end_reason(),
+                    step,
+                    tool_call_ids_this_run.len() as u32,
+                )
+                .await;
                 return Ok(StopReason::Interrupted);
             }
             // (1) per-step pre-request seam — ✅ steer drain (queued user
@@ -3847,14 +3871,14 @@ impl HostAgentExecutor {
             // it lands at the wire-in step, not in this in-loop seam.
             if step >= max_steps {
                 callback.on_complete(&StopReason::MaxSteps).await;
-                if let Some(runner) = &extension {
-                    let _ = runner
-                        .emit_scoped(
-                            self.dispatch_scope.clone(),
-                            codesmith_agent::extension::ExtensionEvent::AgentEnd,
-                        )
-                        .await;
-                }
+                self.emit_turn_epilogue(
+                    &extension,
+                    &turn_id,
+                    StopReason::MaxSteps.turn_end_reason(),
+                    step,
+                    tool_call_ids_this_run.len() as u32,
+                )
+                .await;
                 return Ok(StopReason::MaxSteps);
             }
             // Steer drain sits at the very top of the loop (mirrors
@@ -3904,14 +3928,14 @@ impl HostAgentExecutor {
                 CapacityPreflight::RetryStep => continue,
                 CapacityPreflight::Fail(msg) => {
                     callback.on_complete(&StopReason::Error(msg.clone())).await;
-                    if let Some(runner) = &extension {
-                        let _ = runner
-                            .emit_scoped(
-                                self.dispatch_scope.clone(),
-                                codesmith_agent::extension::ExtensionEvent::AgentEnd,
-                            )
-                            .await;
-                    }
+                    self.emit_turn_epilogue(
+                        &extension,
+                        &turn_id,
+                        codesmith_agent::extension::TurnEndReason::Error,
+                        step,
+                        tool_call_ids_this_run.len() as u32,
+                    )
+                    .await;
                     return Ok(StopReason::Error(msg));
                 }
             }
@@ -4336,6 +4360,14 @@ impl HostAgentExecutor {
                     }
                     self.emit_status("Request cancelled".to_string()).await;
                     callback.on_complete(&StopReason::Interrupted).await;
+                    self.emit_turn_epilogue(
+                        &extension,
+                        &turn_id,
+                        StopReason::Interrupted.turn_end_reason(),
+                        step,
+                        tool_call_ids_this_run.len() as u32,
+                    )
+                    .await;
                     return Ok(StopReason::Interrupted);
                 }
                 Err(e) => return Err(e),
@@ -4516,6 +4548,14 @@ impl HostAgentExecutor {
                                         callback
                                             .on_complete(&StopReason::Interrupted)
                                             .await;
+                                        self.emit_turn_epilogue(
+                                            &extension,
+                                            &turn_id,
+                                            StopReason::Interrupted.turn_end_reason(),
+                                            step,
+                                            tool_call_ids_this_run.len() as u32,
+                                        )
+                                        .await;
                                         return Ok(StopReason::Interrupted);
                                     }
                                     Some(c) = sub_guard.recv() => {
@@ -4734,30 +4774,14 @@ impl HostAgentExecutor {
                     StopReason::NoToolCalls
                 };
                 callback.on_complete(&stop).await;
-                if let Some(runner) = &extension {
-                    // Bind before the emit so the usage mutex guard drops at
-                    // the `;` — the guard is not `Send` across the await.
-                    let usage = self.usage.lock().expect("usage mutex poisoned").clone();
-                    let _ = runner
-                        .emit_scoped(
-                            self.dispatch_scope.clone(),
-                            codesmith_agent::extension::ExtensionEvent::TurnEnd {
-                                turn_id: turn_id.clone(),
-                                reason: stop.turn_end_reason(),
-                                steps: step,
-                                tool_calls: tool_call_ids_this_run.len() as u32,
-                                usage,
-                            },
-                        )
-                        .await;
-                    // §F2b T2 — AgentEnd (observe) brackets the turn.
-                    let _ = runner
-                        .emit_scoped(
-                            self.dispatch_scope.clone(),
-                            codesmith_agent::extension::ExtensionEvent::AgentEnd,
-                        )
-                        .await;
-                }
+                self.emit_turn_epilogue(
+                    &extension,
+                    &turn_id,
+                    stop.turn_end_reason(),
+                    step,
+                    tool_call_ids_this_run.len() as u32,
+                )
+                .await;
                 return Ok(stop);
             }
 
@@ -4897,6 +4921,14 @@ impl HostAgentExecutor {
             if self.is_cancelled() {
                 self.emit_status("Request cancelled".to_string()).await;
                 callback.on_complete(&StopReason::Interrupted).await;
+                self.emit_turn_epilogue(
+                    &extension,
+                    &turn_id,
+                    StopReason::Interrupted.turn_end_reason(),
+                    step,
+                    tool_call_ids_this_run.len() as u32,
+                )
+                .await;
                 return Ok(StopReason::Interrupted);
             }
             if let Some(message) = loop_guard_halt {
@@ -4905,6 +4937,14 @@ impl HostAgentExecutor {
                 callback
                     .on_complete(&StopReason::Error(message.clone()))
                     .await;
+                self.emit_turn_epilogue(
+                    &extension,
+                    &turn_id,
+                    codesmith_agent::extension::TurnEndReason::Error,
+                    step,
+                    tool_call_ids_this_run.len() as u32,
+                )
+                .await;
                 return Ok(StopReason::Error(message));
             }
             // The user approved the plan (see `should_stop_after_plan_tool`):
@@ -4929,6 +4969,14 @@ impl HostAgentExecutor {
                     )
                     .await;
                     callback.on_complete(&StopReason::PlanApproved).await;
+                    self.emit_turn_epilogue(
+                        &extension,
+                        &turn_id,
+                        StopReason::PlanApproved.turn_end_reason(),
+                        step,
+                        tool_call_ids_this_run.len() as u32,
+                    )
+                    .await;
                     return Ok(StopReason::PlanApproved);
                 }
             }
@@ -18403,6 +18451,65 @@ mod tests {
             mock.requests().len(),
             1,
             "second round never consumed — caught at Checkpoint G"
+        );
+    }
+
+    /// Found in the review: cancelled and halted exits returned after only
+    /// the callback, so a bound runner never saw TurnEnd or AgentEnd for
+    /// them — mods bracketing a turn by its lifecycle events missed every
+    /// cancelled turn (Checkpoint G here: a tool cancels during `execute`).
+    #[tokio::test]
+    async fn extension_runner_sees_turn_end_for_a_cancelled_turn() {
+        let runner = Arc::new(ExtensionRunner::new());
+        let seen: Arc<Mutex<Vec<&'static str>>> = Arc::new(Mutex::new(Vec::new()));
+        runner.load(&RecExt { seen: seen.clone() }).await.unwrap();
+        runner.bind_core(Arc::new(HostExtensionContext::new(
+            PathBuf::from("/tmp/codesmith-test"),
+            ExtensionMode::Interactive,
+            Arc::new(Mutex::new(true)),
+            Arc::new(Mutex::new(CancellationToken::new())),
+            runner.generation_arc(),
+        )));
+
+        let tmp = tempdir().expect("tempdir");
+        let token = CancellationToken::new();
+        let mut registry = ToolRegistry::new(ToolContext::new(tmp.path().to_path_buf()));
+        registry.register(Arc::new(CancelOnCallSpec {
+            token: token.clone(),
+        }));
+        let tools = Arc::new(registry.to_framework_tool_set());
+        let mut sess = fresh_session();
+        let mut history = SessionChatHistory::new(&mut sess);
+        let callback: Arc<dyn Callback> = Arc::new(codesmith_agent::callback::NoopCallback);
+        let mut call1 = text_block(0, "cancelling now");
+        call1.extend(tool_use_block(1, "c1", "cancel_on_call", "{}"));
+        call1.extend(finish("tool_use"));
+        let executor = HostAgentExecutor::new(
+            Arc::new(MockLlm::new(vec![call1])),
+            tools,
+            callback,
+            AgentExecutorConfig::default(),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(token),
+            None,
+        )
+        .with_extension_runner(Some(runner));
+
+        let reason = executor
+            .run(&mut history, "go".to_string())
+            .await
+            .expect("run");
+        assert_eq!(reason, StopReason::Interrupted);
+        let seen = seen.lock().unwrap().clone();
+        assert!(
+            seen.contains(&"TurnEnd"),
+            "a cancelled turn must still end for mods: {seen:?}"
         );
     }
 
