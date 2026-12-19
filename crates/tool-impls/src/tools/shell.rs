@@ -2096,9 +2096,17 @@ impl ToolSpec for ShellInteractTool {
         {
             let manager = &context.shell_manager;
             if !interaction_input.is_empty() || close_stdin {
-                manager
-                    .write_stdin(task_id, interaction_input, close_stdin)
-                    .map_err(|err| ToolError::execution_failed(err.to_string()))?;
+                // A blocking pipe write under the manager mutex: on the
+                // blocking pool like every other manager call here, so a
+                // child that reads stdin slowly cannot stall the runtime
+                // thread for its lifetime.
+                let task_id = task_id.to_string();
+                let interaction_input = interaction_input.to_string();
+                offload_manager_call(manager, move |manager| {
+                    manager.write_stdin(&task_id, &interaction_input, close_stdin)
+                })
+                .await
+                .map_err(|err| ToolError::execution_failed(err.to_string()))?;
             }
         }
 
