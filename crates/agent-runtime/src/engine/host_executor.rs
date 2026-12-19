@@ -2792,7 +2792,7 @@ impl HostAgentExecutor {
         // throttles auto-compaction until the recovery timeout elapses. Mirrors
         // the retired turn handler (`session.circuit_breaker.should_attempt()`).
         {
-            let mut breaker = probe.circuit_breaker.lock().expect("poisoned");
+            let breaker = probe.circuit_breaker.lock().expect("poisoned");
             if !breaker.should_attempt() {
                 return;
             }
@@ -2955,6 +2955,15 @@ impl HostAgentExecutor {
         }
         .as_ref()
         .map(crate::compaction::prompt_summary_text);
+        // Only a committed attempt consumes the probe: the gate at the top
+        // of this function is read-only, so every early return between it
+        // and the summary call leaves the breaker as it was.
+        {
+            let mut breaker = probe.circuit_breaker.lock().expect("poisoned");
+            if !breaker.begin_probe() {
+                return;
+            }
+        }
         let enhancements = Some(CompactionEnhancements {
             fact_ledger: probe.fact_ledger.clone(),
             strategy: Some(directives),

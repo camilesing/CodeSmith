@@ -76,18 +76,32 @@ impl CompactionCircuitBreaker {
         }
     }
 
-    /// Check whether an auto-compaction attempt should proceed.
+    /// Check whether an auto-compaction attempt may proceed — a read-only
+    /// gate. Returns `true` when the breaker is closed, or open with its
+    /// `recovery_timeout` elapsed; `false` while open inside the timeout,
+    /// or half-open with a probe pending.
     ///
-    /// Returns `true` when:
-    /// - The breaker is closed (not tripped)
-    /// - The breaker is open and `recovery_timeout` has elapsed — this
-    ///   call transitions it to half-open and admits exactly one probe;
-    ///   repeat calls without a recorded outcome return `false`
-    ///
-    /// Returns `false` when:
-    /// - The breaker is open and `recovery_timeout` has not elapsed
-    /// - The breaker is half-open with a probe already in flight
-    pub fn should_attempt(&mut self) -> bool {
+    /// The gate does not move the state — [`Self::begin_probe`] does — so a
+    /// trigger that passes the gate and then returns before attempting
+    /// (under threshold, strategy not firing, a veto) leaves the breaker as
+    /// it was. The old gate flipped an open breaker to half-open on the
+    /// check itself, and those early returns wedged it there with no
+    /// outcome ever recorded: auto-compaction stayed off for the turn.
+    pub fn should_attempt(&self) -> bool {
+        match self.state {
+            BreakerState::Closed => true,
+            BreakerState::Open { tripped_at } => {
+                tripped_at.elapsed() >= self.recovery_timeout
+            }
+            BreakerState::HalfOpen => false,
+        }
+    }
+
+    /// Admit the one probe an open breaker allows after its recovery
+    /// timeout: call it immediately before the attempt, so only a committed
+    /// attempt consumes the probe. `true` when the attempt may run; repeat
+    /// calls without a recorded outcome return `false`.
+    pub fn begin_probe(&mut self) -> bool {
         match self.state {
             BreakerState::Closed => true,
             BreakerState::Open { tripped_at } => {
@@ -345,7 +359,7 @@ mod tests {
 
     #[test]
     fn default_breaker_allows_attempts() {
-        let mut breaker = CompactionCircuitBreaker::new();
+        let breaker = CompactionCircuitBreaker::new();
         assert!(breaker.should_attempt());
         assert!(!breaker.is_tripped());
     }
@@ -391,7 +405,26 @@ mod tests {
 
         // Wait for recovery timeout
         std::thread::sleep(Duration::from_millis(200));
-        assert!(breaker.should_attempt()); // half-open
+        assert!(breaker.should_attempt()); // gate open, state still Open
+        assert!(breaker.begin_probe()); // now half-open
+        assert!(breaker.is_tripped());
+    }
+
+    /// Found in the review: the gate used to flip an open breaker to
+    /// half-open on the check itself, so a trigger that passed the gate
+    /// and returned before attempting (under threshold, a veto) wedged the
+    /// breaker with no outcome ever recorded.
+    #[test]
+    fn a_gate_check_after_the_timeout_does_not_consume_the_probe() {
+        let mut breaker = CompactionCircuitBreaker::with_config(1, Duration::from_millis(10));
+        breaker.record_failure();
+        std::thread::sleep(Duration::from_millis(200));
+
+        assert!(breaker.should_attempt(), "first gate");
+        assert!(breaker.should_attempt(), "still admitted after an abandoned trigger");
+        assert!(breaker.begin_probe(), "the committed attempt takes the probe");
+        assert!(!breaker.should_attempt(), "pending probe refuses the gate");
+        assert!(!breaker.begin_probe(), "and a second attempt");
     }
 
     #[test]
@@ -400,7 +433,8 @@ mod tests {
         breaker.record_failure();
         std::thread::sleep(Duration::from_millis(200));
 
-        assert!(breaker.should_attempt()); // half-open, allow probe
+        assert!(breaker.should_attempt()); // gate open
+        assert!(breaker.begin_probe()); // admit the probe
         breaker.record_failure(); // probe fails → re-trip
         assert!(breaker.is_tripped());
         assert!(!breaker.should_attempt());
@@ -412,7 +446,8 @@ mod tests {
         breaker.record_failure();
         std::thread::sleep(Duration::from_millis(200));
 
-        assert!(breaker.should_attempt()); // half-open
+        assert!(breaker.should_attempt()); // gate open
+        assert!(breaker.begin_probe()); // admit the probe
         breaker.record_success(); // probe succeeds → close
         assert!(!breaker.is_tripped());
         assert!(breaker.should_attempt());
@@ -428,10 +463,10 @@ mod tests {
         breaker.record_failure();
         std::thread::sleep(Duration::from_millis(200));
 
-        assert!(breaker.should_attempt(), "first call admits the probe");
-        assert!(!breaker.should_attempt(), "second call is refused");
+        assert!(breaker.begin_probe(), "first call admits the probe");
+        assert!(!breaker.begin_probe(), "second call is refused");
         assert!(
-            !breaker.should_attempt(),
+            !breaker.begin_probe(),
             "still refused without an outcome"
         );
 
