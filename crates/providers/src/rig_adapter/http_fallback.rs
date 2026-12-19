@@ -245,6 +245,32 @@ impl H2FallbackClient {
         }
     }
 
+    /// Test-only: the fallback over loopback clients. `.no_proxy()` is
+    /// required — workspace feature unification enables reqwest's
+    /// `system-proxy` feature, which routes test traffic through the
+    /// machine proxy without honoring the loopback bypass, so the raw-socket
+    /// fixtures never receive the request under an exported HTTP(S)_PROXY.
+    #[cfg(test)]
+    fn loopback() -> Self {
+        let plain = || {
+            reqwest::Client::builder()
+                .no_proxy()
+                .build()
+                .expect("loopback reqwest client")
+        };
+        let http1 = reqwest::Client::builder()
+            .no_proxy()
+            .http1_only()
+            .build()
+            .expect("loopback http1 reqwest client");
+        Self {
+            primary: plain(),
+            http1,
+            h2_degraded: Arc::new(AtomicBool::new(false)),
+            deepseek_usage_compat: false,
+        }
+    }
+
     /// Enable the DeepSeek usage-field normalization (deepseek factory only).
     pub(crate) fn deepseek_usage_compat(mut self, enabled: bool) -> Self {
         self.deepseek_usage_compat = enabled;
@@ -1358,7 +1384,7 @@ mod tests {
             }
         });
 
-        let client = H2FallbackClient::default();
+        let client = H2FallbackClient::loopback();
 
         let request = Request::builder()
             .method("POST")
@@ -1421,7 +1447,7 @@ mod tests {
             }
         });
 
-        let client = H2FallbackClient::new();
+        let client = H2FallbackClient::loopback();
         let form = MultipartForm::new().text("field", "value");
         let request = Request::builder()
             .method("POST")
@@ -1477,7 +1503,7 @@ mod tests {
             socket.write_all(&sse_stream[120..]).await.unwrap();
         });
 
-        let plain_client = H2FallbackClient::new();
+        let plain_client = H2FallbackClient::loopback();
         let request = Request::builder()
             .method("POST")
             .uri(format!("http://{addr}/chat"))
@@ -1513,7 +1539,7 @@ mod tests {
             socket.write_all(&sse_stream[120..]).await.unwrap();
         });
 
-        let compat_client = H2FallbackClient::new().deepseek_usage_compat(true);
+        let compat_client = H2FallbackClient::loopback().deepseek_usage_compat(true);
         let request = Request::builder()
             .method("POST")
             .uri(format!("http://{addr}/chat"))
