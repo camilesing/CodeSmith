@@ -197,20 +197,23 @@ impl ToolSpec for ExitWorktreeTool {
                 .map(|b| format!(" on branch {b}"))
                 .unwrap_or_default();
 
+            // The engine folds the session cwd back to the workspace root
+            // after a turn with no worktree active, not to the directory
+            // the model had `cd`'d into before entering.
             return Ok(ToolResult::success(format!(
                 "Exited worktree. Your work is preserved at {}{}. \
                      Session is now back in {}.",
                 worktree_path.display(),
                 branch_info,
-                original_cwd.display()
+                context.workspace.display()
             )));
         }
 
         // action == "remove"
         // `git worktree remove` deletes the whole checkout — seconds on a
         // built tree — and the root lookup is a git call too: both on the
-        // blocking pool.
-        {
+        // blocking pool. What git could not remove comes back with it.
+        let leftovers = {
             let (worktree_path, worktree_branch, workspace) = (
                 worktree_path.clone(),
                 worktree_branch.clone(),
@@ -224,16 +227,28 @@ impl ToolSpec for ExitWorktreeTool {
             .await
             .map_err(|e| {
                 ToolError::execution_failed(format!("worktree cleanup task failed: {e}"))
-            })??;
-        }
+            })?
+        }?;
 
         // Clear state — conditionally (same compare-and-clear rationale).
         self.clear_session_if_same(&worktree_path);
 
-        Ok(ToolResult::success(format!(
-            "Exited and removed worktree at {}. Session is now back in {}.",
-            worktree_path.display(),
-            original_cwd.display()
-        )))
+        if leftovers.is_empty() {
+            Ok(ToolResult::success(format!(
+                "Exited and removed worktree at {}. Session is now back in {}.",
+                worktree_path.display(),
+                context.workspace.display()
+            )))
+        } else {
+            // The session left the worktree, but git left part of it on
+            // disk: say what remains instead of reporting a clean removal.
+            Ok(ToolResult::error(format!(
+                "Exited worktree at {}, but git left things behind — remove them \
+                 manually: {}. Session is now back in {}.",
+                worktree_path.display(),
+                leftovers.join("; "),
+                context.workspace.display()
+            )))
+        }
     }
 }

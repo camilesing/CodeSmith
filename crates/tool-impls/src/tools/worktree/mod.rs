@@ -283,12 +283,16 @@ pub fn count_worktree_changes(
 }
 
 /// Remove the git worktree directory and delete the branch.
-/// Runs `git worktree remove --force` then `git branch -D`.
+/// Runs `git worktree remove --force` then `git branch -D`. Returns
+/// what git could not do, so the caller reports it instead of success: a
+/// locked or unregistered worktree, or a lost git lock, leaves the
+/// directory or the branch on disk.
 pub fn cleanup_worktree(
     worktree_path: &Path,
     worktree_branch: &Option<String>,
     git_root: &Path,
-) -> Result<(), ToolError> {
+) -> Result<Vec<String>, ToolError> {
+    let mut leftovers = Vec::new();
     // git worktree remove --force <path>
     let output = run_git(
         git_root,
@@ -301,8 +305,11 @@ pub fn cleanup_worktree(
     )?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        // Log but don't fail — the worktree dir might already be gone
-        tracing::warn!("Failed to remove worktree: {}", stderr.trim());
+        leftovers.push(format!(
+            "worktree directory {} was not removed: {}",
+            worktree_path.display(),
+            stderr.trim()
+        ));
     }
 
     // Delete the temporary branch (git-based only)
@@ -312,11 +319,14 @@ pub fn cleanup_worktree(
         let branch_output = run_git(git_root, &["branch", "-D", branch])?;
         if !branch_output.status.success() {
             let stderr = String::from_utf8_lossy(&branch_output.stderr);
-            tracing::warn!("Could not delete worktree branch: {}", stderr.trim());
+            leftovers.push(format!(
+                "branch {branch} was not deleted: {}",
+                stderr.trim()
+            ));
         }
     }
 
-    Ok(())
+    Ok(leftovers)
 }
 
 #[cfg(test)]
@@ -334,6 +344,28 @@ mod tests {
             "git {args:?} failed: {}",
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+
+    /// Found in the review: a failed `git worktree remove` or `git branch
+    /// -D` was logged and swallowed, so `exit_worktree remove` reported
+    /// "removed" with the directory or the branch still on disk.
+    #[test]
+    fn cleanup_reports_what_git_could_not_remove() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("repo");
+        std::fs::create_dir_all(&root).unwrap();
+        init_git_repo(&root);
+
+        let leftovers = cleanup_worktree(
+            &root.join("not-a-worktree"),
+            &Some("worktree-no-such".to_string()),
+            &root,
+        )
+        .unwrap();
+
+        assert_eq!(leftovers.len(), 2, "{leftovers:?}");
+        assert!(leftovers[0].contains("not-a-worktree"), "{leftovers:?}");
+        assert!(leftovers[1].contains("worktree-no-such"), "{leftovers:?}");
     }
 
     /// A repository on `main` (pinned: the default name is global config).
