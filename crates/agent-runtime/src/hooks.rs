@@ -273,23 +273,21 @@ impl HookContext {
         if let Some(ref name) = self.tool_name {
             env.insert("CODESMITH_TOOL_NAME".to_string(), name.clone());
         }
+        // Both payloads are capped at 10 KB: `tool_args` was copied verbatim,
+        // so a write_file/apply_patch call carrying a large file produced an
+        // env string above Linux MAX_ARG_STRLEN — execve failed with E2BIG and
+        // the user's hook silently never ran.
         if let Some(ref args) = self.tool_args {
-            env.insert("CODESMITH_TOOL_ARGS".to_string(), args.clone());
+            env.insert(
+                "CODESMITH_TOOL_ARGS".to_string(),
+                truncate_env_value(args, 10_000),
+            );
         }
         if let Some(ref result) = self.tool_result {
-            // Truncate result to 10KB to avoid environment variable size limits.
-            let truncated = if result.len() > 10000 {
-                let safe_end = result
-                    .char_indices()
-                    .take_while(|(i, _)| *i < 10000)
-                    .last()
-                    .map(|(i, c)| i + c.len_utf8())
-                    .unwrap_or(0);
-                format!("{}...[truncated]", &result[..safe_end])
-            } else {
-                result.clone()
-            };
-            env.insert("CODESMITH_TOOL_RESULT".to_string(), truncated);
+            env.insert(
+                "CODESMITH_TOOL_RESULT".to_string(),
+                truncate_env_value(result, 10_000),
+            );
         }
         if let Some(code) = self.tool_exit_code {
             env.insert("CODESMITH_TOOL_EXIT_CODE".to_string(), code.to_string());
@@ -442,6 +440,22 @@ pub trait HookHost: Send + Sync {
     fn collect_shell_env(&self, context: &HookContext) -> HashMap<String, String>;
 }
 
+/// Cap an environment value at `max_bytes`, cutting at a char boundary and
+/// marking the cut: a single env string has a hard size limit (Linux
+/// MAX_ARG_STRLEN is 128 KiB), and exceeding it fails the hook spawn.
+fn truncate_env_value(value: &str, max_bytes: usize) -> String {
+    if value.len() <= max_bytes {
+        return value.to_string();
+    }
+    let safe_end = value
+        .char_indices()
+        .take_while(|(i, _)| *i < max_bytes)
+        .last()
+        .map(|(i, c)| i + c.len_utf8())
+        .unwrap_or(0);
+    format!("{}...[truncated]", &value[..safe_end])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -462,6 +476,19 @@ mod tests {
             env.get("CODESMITH_THREAD_ID"),
             Some(&"thread-abc".to_string())
         );
+    }
+
+    /// Found in the review: `tool_result` and `message` were capped,
+    /// `tool_args` was not — a large file payload made the hook spawn fail
+    /// with E2BIG and the hook never ran.
+    #[test]
+    fn tool_args_env_var_is_capped_at_a_char_boundary() {
+        let args = "文".repeat(20_000);
+        let ctx = HookContext::new().with_tool_args(&serde_json::json!(args));
+        let env = ctx.to_env_vars();
+        let value = env.get("CODESMITH_TOOL_ARGS").expect("args present");
+        assert!(value.len() < 10_100, "{}", value.len());
+        assert!(value.ends_with("...[truncated]"));
     }
 
     #[test]
