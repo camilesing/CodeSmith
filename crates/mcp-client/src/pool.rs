@@ -448,6 +448,15 @@ fn mask_url_secrets(url: &str) -> String {
     url.to_string()
 }
 
+/// Drop the request URL a `reqwest::Error` appends to its `Display`
+/// (` for url (…)` — userinfo and a `?token=` query included). The
+/// configured endpoint's credentials must not reach a model-visible tool
+/// error or the log; callers that name the endpoint print
+/// [`mask_url_secrets`] themselves.
+fn reqwest_error_without_url(err: reqwest::Error) -> anyhow::Error {
+    anyhow::Error::new(err.without_url())
+}
+
 /// Redact the userinfo segment (`username[:password]@…` portion) from
 /// a proxy URL so it can be safely included in `tracing::warn!` output
 /// without leaking the
@@ -1301,6 +1310,7 @@ impl SseTransport {
         )
         .send()
         .await
+        .map_err(reqwest_error_without_url)
         .with_context(|| {
             format!(
                 "MCP SSE connect failed (transport=http url={})",
@@ -1493,7 +1503,13 @@ impl HttpTransport {
         let response = tokio::time::timeout(Duration::from_secs(5), request.send())
             .await
             .map_err(|_| anyhow::anyhow!("GET timeout"))?
-            .map_err(|e| anyhow::anyhow!("GET error: {e}"))?;
+            .map_err(|e| {
+                anyhow::anyhow!(
+                    "GET error (url={}): {}",
+                    mask_url_secrets(&transport.url),
+                    e.without_url()
+                )
+            })?;
 
         // Capture session ID from the GET response so subsequent POSTs
         // (including `initialize`) can include it. This is the same
@@ -1664,7 +1680,7 @@ impl StreamableHttpTransport {
             .body(msg)
             .send()
             .await
-            .map_err(|err| StreamableSendError::Other(err.into()))
+            .map_err(|err| StreamableSendError::Other(reqwest_error_without_url(err)))
     }
 
     async fn handle_response(
@@ -1739,7 +1755,7 @@ impl StreamableHttpTransport {
         let body = response
             .text()
             .await
-            .map_err(|err| StreamableSendError::Other(err.into()))?;
+            .map_err(|err| StreamableSendError::Other(reqwest_error_without_url(err)))?;
         self.store_response_body(&body)
             .map_err(StreamableSendError::Other)
     }
@@ -1871,7 +1887,8 @@ async fn read_sse_response_stream(
             }
             Some(Err(err)) => {
                 let _ = tx.send(Err(anyhow::anyhow!(
-                    "MCP Streamable HTTP response stream read error (url={display_url}): {err}"
+                    "MCP Streamable HTTP response stream read error (url={display_url}): {}",
+                    err.without_url()
                 )));
                 return;
             }
@@ -2069,7 +2086,8 @@ impl McpTransport for SseTransport {
         )
         .body(msg.clone())
         .send()
-        .await?;
+        .await
+        .map_err(reqwest_error_without_url)?;
         let mut status = response.status();
         if !status.is_success() {
             let refreshed = if let Ok(true) =
@@ -2095,7 +2113,8 @@ impl McpTransport for SseTransport {
                 )
                 .body(msg)
                 .send()
-                .await?;
+                .await
+                .map_err(reqwest_error_without_url)?;
                 status = response.status();
             }
         }
@@ -6606,6 +6625,28 @@ mod tests {
         assert_eq!(
             mask_url_secrets("https://api.example.com/mcp"),
             "https://api.example.com/mcp"
+        );
+    }
+
+    /// `reqwest::Error` renders ` for url (…)` with the full request URL —
+    /// userinfo and a `?token=` query included — and the transport error
+    /// paths hand that Display to model-visible tool errors, so the URL
+    /// must be stripped before the error leaves the transport.
+    #[tokio::test]
+    async fn reqwest_error_without_url_drops_the_request_url() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        drop(listener); // port now closed: the connect error carries the URL
+        let err = loopback_client()
+            .get(format!("http://{addr}/mcp?token=s3cret"))
+            .send()
+            .await
+            .expect_err("a closed port must fail");
+        assert!(err.to_string().contains("token=s3cret"), "{err}");
+        let stripped = reqwest_error_without_url(err);
+        assert!(
+            !format!("{stripped:#}").contains("s3cret"),
+            "the URL credential leaked: {stripped:#}"
         );
     }
 
