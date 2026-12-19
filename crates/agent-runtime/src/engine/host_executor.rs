@@ -2299,6 +2299,17 @@ impl HostAgentExecutor {
             .pending_post_compact_cleanup
             .lock()
             .expect("pending_post_compact_cleanup mutex poisoned") = true;
+        // The fresh start the host's `post_compact_cleanup` promises for
+        // the breaker lands here: its `session.circuit_breaker` copy is not
+        // the live one (this probe's is), so the reset is applied to the
+        // instance that actually gates the next attempt.
+        if let Some(compaction) = &self.compaction {
+            compaction
+                .circuit_breaker
+                .lock()
+                .expect("circuit breaker mutex poisoned")
+                .reset();
+        }
     }
 
     /// Drop the usage anchor (P2-5): the transcript was just rewritten in

@@ -27,7 +27,11 @@ pub fn post_compact_cleanup(session: &mut Session) {
     //    cleared to force re-assembly.
     session.last_system_prompt_hash = None;
 
-    // 3. Reset circuit breaker — new context means new opportunity.
+    // 3. Reset circuit breaker — new context means new opportunity. Note:
+    //    the breaker that gates auto-compaction is the executor's
+    //    `CompactionProbe::circuit_breaker`; the executor resets that live
+    //    instance when it signals this cleanup (`signal_post_compact_cleanup`).
+    //    This session copy is kept for embedders that read the field.
     session.circuit_breaker.reset();
 
     // 4. Rebuild working set — removed messages may have contributed
