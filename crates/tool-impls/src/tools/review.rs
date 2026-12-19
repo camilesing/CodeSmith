@@ -383,6 +383,10 @@ fn resolve_review_source(
     resolve_file_target(target, context)
 }
 
+/// The most `resolve_file_target` reads: MAX_MAX_CHARS scalars at their
+/// widest, so the prompt builder's cap still has the whole text it may show.
+const REVIEW_READ_BYTE_CAP: u64 = 4 * 1024 * 1024;
+
 fn resolve_file_target(target: &str, context: &ToolContext) -> Result<ReviewSource, ToolError> {
     let path = context.resolve_path(target)?;
     if !path.is_file() {
@@ -391,9 +395,31 @@ fn resolve_file_target(target: &str, context: &ToolContext) -> Result<ReviewSour
             path.display()
         )));
     }
-    let content = fs::read_to_string(&path).map_err(|e| {
+    // Cap the read at what `max_chars` can ever show (four bytes is the
+    // widest UTF-8 scalar): a multi-gigabyte workspace file used to be read
+    // whole — and copied again by the prompt builder — before truncation.
+    let mut file = fs::File::open(&path).map_err(|e| {
         ToolError::execution_failed(format!("Failed to read file {}: {e}", path.display()))
     })?;
+    let mut raw = Vec::new();
+    let mut limited = std::io::Read::take(&mut file, REVIEW_READ_BYTE_CAP + 1);
+    std::io::Read::read_to_end(&mut limited, &mut raw).map_err(|e| {
+        ToolError::execution_failed(format!("Failed to read file {}: {e}", path.display()))
+    })?;
+    let content = if raw.len() as u64 > REVIEW_READ_BYTE_CAP {
+        raw.truncate(REVIEW_READ_BYTE_CAP as usize);
+        let mut text = String::from_utf8_lossy(&raw).into_owned();
+        text.push_str("\n[… truncated: the file exceeds the review read cap …]\n");
+        text
+    } else {
+        // Same UTF-8 strictness as `fs::read_to_string`.
+        String::from_utf8(raw).map_err(|_| {
+            ToolError::execution_failed(format!(
+                "Failed to read file {}: stream did not contain valid UTF-8",
+                path.display()
+            ))
+        })?
+    };
     let display = path
         .strip_prefix(&context.workspace)
         .unwrap_or(&path)
@@ -627,6 +653,27 @@ fn parse_pr_url(url: &str) -> Option<PullRequestRef> {
 
 #[cfg(test)]
 mod tests {
+    /// Found in the review: the whole target was read into memory before
+    /// `max_chars` truncated it, so a multi-gigabyte workspace file could
+    /// OOM the process.
+    #[test]
+    fn a_file_target_is_read_up_to_the_cap() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("big.txt"),
+            "x".repeat(REVIEW_READ_BYTE_CAP as usize + 4096),
+        )
+        .unwrap();
+        let context = ToolContext::new(tmp.path().to_path_buf());
+
+        let source = resolve_file_target("big.txt", &context).unwrap();
+
+        let ReviewSource::File { content, .. } = source else {
+            panic!("file source")
+        };
+        assert!(content.contains("review read cap"));
+        assert!(content.len() < REVIEW_READ_BYTE_CAP as usize + 512);
+    }
     use super::*;
 
     #[test]
