@@ -314,17 +314,28 @@ pub async fn load(state: &mut ReplState, path: Option<&str>) {
     } else {
         state.workspace.join(p)
     };
-    let content = match std::fs::read_to_string(&load_path) {
-        Ok(c) => c,
-        Err(e) => {
-            println!("{} failed to read session file: {e}", "✗".red());
+    // The read and the parse run on the blocking pool, like /resume and
+    // /sessions: a user-named session file can be arbitrarily large, and on
+    // the runtime it held the event loop for the whole read.
+    let parsed = {
+        let load_path = load_path.clone();
+        tokio::task::spawn_blocking(
+            move || -> std::io::Result<codesmith_session::store::SavedSession> {
+                let content = std::fs::read_to_string(&load_path)?;
+                serde_json::from_str(&content)
+                    .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))
+            },
+        )
+        .await
+    };
+    let session = match parsed {
+        Ok(Ok(session)) => session,
+        Ok(Err(e)) => {
+            println!("{} failed to read or parse session file: {e}", "✗".red());
             return;
         }
-    };
-    let session: codesmith_session::store::SavedSession = match serde_json::from_str(&content) {
-        Ok(s) => s,
         Err(e) => {
-            println!("{} failed to parse session file: {e}", "✗".red());
+            println!("{} failed to load session file: {e}", "✗".red());
             return;
         }
     };
