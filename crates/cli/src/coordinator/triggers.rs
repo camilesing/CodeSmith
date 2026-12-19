@@ -263,26 +263,23 @@ impl SeenNotifications {
     /// is fine: a rolled-off id at worst re-admits one stale notification).
     pub fn persist(&self) {
         let Some(path) = &self.path else { return };
-        if self.seen.len() > SEEN_RETAIN {
-            let retained: Vec<String> = self.seen.iter().take(SEEN_RETAIN).cloned().collect();
-            let state = PersistedSeen {
-                schema_version: 1,
-                seen: retained,
-            };
-            if let Some(parent) = path.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            let _ = std::fs::write(path, serde_json::to_string(&state).unwrap_or_default());
-            return;
-        }
+        let seen: Vec<String> = if self.seen.len() > SEEN_RETAIN {
+            self.seen.iter().take(SEEN_RETAIN).cloned().collect()
+        } else {
+            self.seen.iter().cloned().collect()
+        };
         let state = PersistedSeen {
             schema_version: 1,
-            seen: self.seen.iter().cloned().collect(),
+            seen,
         };
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+        // Same atomic tmp+rename and the same loud failure as the ticket
+        // board (tickets.rs): an in-place truncate that crashed mid-write
+        // left an empty file — `load` parsed nothing and every recent
+        // notification was re-admitted — and a read-only state dir did the
+        // same on every restart without a log line.
+        if let Err(err) = crate::tools::subagent::write_json_atomic(path, &state) {
+            tracing::warn!("failed to persist trigger seen-set: {err:#}");
         }
-        let _ = std::fs::write(path, serde_json::to_string(&state).unwrap_or_default());
     }
 }
 
