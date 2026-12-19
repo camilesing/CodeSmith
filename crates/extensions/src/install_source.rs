@@ -654,25 +654,40 @@ impl ExtensionPlacer for Placer {
         std::fs::create_dir_all(&dir)
             .map_err(|e| ExtensionError::Install(format!("mkdir {}: {e}", dir.display())))?;
         let dest = dir.join(crate::discovery::default_dylib_filename(&self.id));
-        // Unlink the previous copy first. Rewriting the same inode replaces
-        // the backing file of a live executable mapping — the old dylib may
-        // be loaded in this or another session until `/extension reload`.
-        // After an unlink the running process keeps its old mapping and the
-        // next load maps the new file. On Windows a mapped DLL cannot be
-        // removed: the install errors there instead of corrupting.
+        // Copy to a sibling first: a failed copy (ENOSPC, EIO) used to find
+        // the previous dylib already removed while extension.toml and the
+        // checksum sidecar stayed, so the next `/extension reload` failed
+        // with "open dylib" instead of keeping the working install.
+        let staging = dest.with_extension(format!("staging-{}", std::process::id()));
+        std::fs::copy(artifact, &staging).map_err(|e| {
+            let _ = std::fs::remove_file(&staging);
+            ExtensionError::Install(format!("copy dylib to {}: {e}", dest.display()))
+        })?;
+        // Unlink the previous copy before the rename. Rewriting the same
+        // inode replaces the backing file of a live executable mapping —
+        // the old dylib may be loaded in this or another session until
+        // `/extension reload`. After an unlink the running process keeps
+        // its old mapping and the next load maps the new file. On Windows a
+        // mapped DLL cannot be removed: the install errors there instead of
+        // corrupting.
         match std::fs::remove_file(&dest) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => {
+                let _ = std::fs::remove_file(&staging);
                 return Err(ExtensionError::Install(format!(
                     "replace {}: {e}",
                     dest.display()
                 )));
             }
         }
-        std::fs::copy(artifact, &dest).map_err(|e| {
-            ExtensionError::Install(format!("copy dylib to {}: {e}", dest.display()))
-        })?;
+        if let Err(e) = std::fs::rename(&staging, &dest) {
+            let _ = std::fs::remove_file(&staging);
+            return Err(ExtensionError::Install(format!(
+                "replace {}: {e}",
+                dest.display()
+            )));
+        }
         Ok(dest)
     }
 }
@@ -1234,6 +1249,36 @@ mod placer_tests {
         assert_eq!(dest, expected, "placed at default filename");
         assert!(dest.is_file(), "placed file exists");
         assert_eq!(std::fs::read(&dest).unwrap(), b"binary", "content copied");
+    }
+
+    /// Found in the review: the previous dylib was removed before the
+    /// replacement copy ran, so a failed copy (a missing artifact here;
+    /// ENOSPC or EIO in the wild) left no dylib behind extension.toml and
+    /// the next reload failed with "open dylib".
+    #[test]
+    fn placer_keeps_the_previous_dylib_when_the_copy_fails() {
+        let root = tempfile::tempdir().unwrap();
+        let src = tempfile::tempdir().unwrap();
+        let artifact = src.path().join("libwhatever.bin");
+        std::fs::write(&artifact, b"version one").unwrap();
+        let placer = Placer::new("keep-old", root.path().to_path_buf());
+        let dest = placer.place(&artifact).unwrap();
+
+        let err = placer
+            .place(&src.path().join("missing.bin"))
+            .expect_err("copy must fail");
+
+        assert!(format!("{err}").contains("copy dylib"), "{err}");
+        assert_eq!(
+            std::fs::read(&dest).unwrap(),
+            b"version one",
+            "the previous dylib survives a failed copy"
+        );
+        let entries: Vec<_> = std::fs::read_dir(dest.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(entries, vec![dest.file_name().unwrap()], "no staging file left behind");
     }
 
     /// A reinstall must not rewrite the installed file in place: the
