@@ -74,18 +74,85 @@ impl ToolSpec for ImageOcrTool {
                 image_path.display()
             )));
         }
+        // A model-chosen image has no bound on its size; the cap keeps a
+        // pathological file from pinning a blocking thread and memory.
+        let bytes = std::fs::metadata(&image_path)
+            .map_err(|e| ToolError::execution_failed(format!("image_ocr: {}: {e}", image_path.display())))?
+            .len();
+        if bytes > MAX_OCR_IMAGE_BYTES {
+            return Err(ToolError::invalid_input(format!(
+                "image_ocr: {} is {bytes} bytes; the limit is {MAX_OCR_IMAGE_BYTES}",
+                image_path.display()
+            )));
+        }
 
-        // Native Vision and the tesseract subprocess are both synchronous
-        // and slow (seconds): off the async worker, like `read_file`'s call.
-        let text = tokio::task::spawn_blocking(move || ocr_image_path(&image_path))
-            .await
-            .map_err(|e| ToolError::execution_failed(format!("ocr task failed: {e}")))??;
-        Ok(ToolResult::success(text))
+        if native_ocr_available() {
+            // Native Vision is an in-process framework call: synchronous and
+            // slow (seconds), so off the async worker like `read_file`'s call.
+            let text = tokio::task::spawn_blocking(move || ocr_image_path(&image_path))
+                .await
+                .map_err(|e| ToolError::execution_failed(format!("ocr task failed: {e}")))??;
+            return Ok(ToolResult::success(text));
+        }
+
+        // tesseract is an external process on a model-chosen input: run it
+        // as a tokio child under a deadline, so a hang or a pathological
+        // image ends in a Timeout instead of pinning a blocking thread (and
+        // the tool call) indefinitely.
+        match codesmith_agent_runtime::dependencies::resolve_tesseract() {
+            Some(tesseract) => {
+                let text = tokio::time::timeout(
+                    TESSERACT_TIMEOUT,
+                    run_tesseract(&tesseract, &image_path),
+                )
+                .await
+                .map_err(|_| ToolError::Timeout {
+                    seconds: TESSERACT_TIMEOUT.as_secs(),
+                })??;
+                Ok(ToolResult::success(text))
+            }
+            None => Err(ToolError::execution_failed(
+                "image_ocr: no local OCR backend is available. On macOS, update to a version with the Vision framework; on Linux/Windows install tesseract and restart codesmith.",
+            )),
+        }
     }
 }
 
 pub fn ocr_available() -> bool {
     codesmith_agent_runtime::dependencies::resolve_tesseract().is_some() || native_ocr_available()
+}
+
+/// Upper bound on the image the tool reads; larger files are refused
+/// before any backend decodes them.
+const MAX_OCR_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
+/// Deadline for the tesseract subprocess (a large page takes seconds).
+const TESSERACT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// Run tesseract as a tokio child: `kill_on_drop` ends the process when
+/// the caller's timeout drops this future.
+async fn run_tesseract(tesseract: &str, image_path: &Path) -> Result<String, ToolError> {
+    let mut cmd = tokio::process::Command::new(tesseract);
+    cmd.arg(image_path)
+        .arg("-")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let output = cmd
+        .output()
+        .await
+        .map_err(|e| ToolError::execution_failed(format!("failed to launch tesseract: {e}")))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(ToolError::execution_failed(format!(
+            "tesseract failed (exit {:?}): {stderr}",
+            output.status.code()
+        )));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout)
+        .trim_end()
+        .to_string())
 }
 
 pub fn ocr_image_path(image_path: &Path) -> Result<String, ToolError> {
