@@ -251,8 +251,9 @@ impl ContainerEngine {
             .take()
             .map(|pipe| super::gondolin::spawn_reader(Box::new(pipe)));
         let _ = child.wait();
-        let collect =
-            |reader: Option<super::gondolin::ReaderJoin>| reader.and_then(|r| r.join().ok()).unwrap_or_default();
+        let collect = |reader: Option<super::gondolin::ReaderJoin>| {
+            reader.and_then(|r| r.join().ok()).unwrap_or_default()
+        };
         Ok((collect(stdout), collect(stderr)))
     }
 

@@ -30,9 +30,7 @@ pub fn run_update(beta: bool, check_only: bool, proxy_arg: Option<String>) -> Re
         // other tasks (the signal cleanup task among them, so Ctrl+C still
         // lands) to another worker while the update runs here; the thread
         // join parked the worker for the whole download.
-        Ok(handle)
-            if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread =>
-        {
+        Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
             tokio::task::block_in_place(|| run_update_impl(beta, check_only, proxy_arg))
         }
         Ok(_) => std::thread::spawn(move || run_update_impl(beta, check_only, proxy_arg))

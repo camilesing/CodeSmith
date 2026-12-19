@@ -2362,7 +2362,10 @@ impl Config {
 
     /// The mutable provider-scoped slot for `provider`, creating the
     /// `[providers]` table on demand (a per-run flag fold writes here).
-    pub(crate) fn provider_config_for_mut(&mut self, provider: ApiProvider) -> Option<&mut ProviderConfig> {
+    pub(crate) fn provider_config_for_mut(
+        &mut self,
+        provider: ApiProvider,
+    ) -> Option<&mut ProviderConfig> {
         let providers = self.providers.get_or_insert_with(ProvidersConfig::default);
         Some(match provider {
             ApiProvider::Deepseek => &mut providers.deepseek,
@@ -4363,9 +4366,7 @@ fn apply_env_overrides(config: &mut Config) -> Result<()> {
         // The value is never echoed: the variable carries request headers
         // such as `Authorization=Bearer <token>`, and one malformed pair
         // printed every secret in it to stderr and the file log.
-        return Err(err.context(
-            "CODESMITH_HTTP_HEADERS is not in `Name=Value` form",
-        ));
+        return Err(err.context("CODESMITH_HTTP_HEADERS is not in `Name=Value` form"));
     }
     if let Ok(value) = app_env("HTTP_HEADERS")
         && let Ok(headers) = parse_http_headers(&value)
@@ -8113,18 +8114,17 @@ modle = "x"
             env::set_var("XIAOMI_MIMO_MODEL", "");
             env::set_var("NVIDIA_NIM_BASE_URL", "");
         }
-        let blank_model_writes_nothing = |provider: &str, slot: fn(&ProvidersConfig) -> Option<&String>| {
-            let mut config = Config::default();
-            config.provider = Some(provider.to_string());
-            apply_env_overrides(&mut config).expect("env overrides apply");
-            assert!(
-                config.providers.as_ref().and_then(slot).is_none(),
-                "a blank {provider} model env writes nothing"
-            );
-        };
-        blank_model_writes_nothing("moonshot", |providers| {
-            providers.moonshot.model.as_ref()
-        });
+        let blank_model_writes_nothing =
+            |provider: &str, slot: fn(&ProvidersConfig) -> Option<&String>| {
+                let mut config = Config::default();
+                config.provider = Some(provider.to_string());
+                apply_env_overrides(&mut config).expect("env overrides apply");
+                assert!(
+                    config.providers.as_ref().and_then(slot).is_none(),
+                    "a blank {provider} model env writes nothing"
+                );
+            };
+        blank_model_writes_nothing("moonshot", |providers| providers.moonshot.model.as_ref());
         blank_model_writes_nothing("wanjie-ark", |providers| {
             providers.wanjie_ark.model.as_ref()
         });

@@ -4812,16 +4812,14 @@ pub(crate) async fn run_pr(
     // neither stalls the runtime worker nor the signal task behind it.
     let (view, diff) = {
         let (repo_view, repo_diff) = (repo.map(str::to_string), repo.map(str::to_string));
-        let view = tokio::task::spawn_blocking(move || {
-            run_gh_pr_view(number, repo_view.as_deref(), None)
-        })
-        .await
-        .map_err(|err| anyhow!("gh pr view task failed: {err}"))??;
-        let diff = tokio::task::spawn_blocking(move || {
-            run_gh_pr_diff(number, repo_diff.as_deref(), None)
-        })
-        .await
-        .map_err(|err| anyhow!("gh pr diff task failed: {err}"))??;
+        let view =
+            tokio::task::spawn_blocking(move || run_gh_pr_view(number, repo_view.as_deref(), None))
+                .await
+                .map_err(|err| anyhow!("gh pr view task failed: {err}"))??;
+        let diff =
+            tokio::task::spawn_blocking(move || run_gh_pr_diff(number, repo_diff.as_deref(), None))
+                .await
+                .map_err(|err| anyhow!("gh pr diff task failed: {err}"))??;
         (view, diff)
     };
 
@@ -10809,10 +10807,7 @@ mod provider_flag_tests {
         use codesmith_agent_runtime::test_support::{EnvVarGuard, lock_test_env};
         let _lock = lock_test_env();
         let tmp = tempfile::tempdir()?;
-        let _home = EnvVarGuard::set(
-            "CODESMITH_HOME",
-            tmp.path().to_string_lossy().into_owned(),
-        );
+        let _home = EnvVarGuard::set("CODESMITH_HOME", tmp.path().to_string_lossy().into_owned());
 
         let cli = Cli::try_parse_from([
             "codesmith",

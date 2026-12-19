@@ -584,15 +584,18 @@ fn write_provider_api_key_to_keyring(
 /// The base URL and auth mode come from the runtime's own resolver, so the
 /// migration decision cannot drift from what a later session consults.
 fn config_reads_secret_store(store: &ConfigStore, provider: ProviderKind) -> bool {
-    let resolved = match store.config.resolve_runtime_options(&codesmith_config::CliRuntimeOverrides {
-        provider: Some(provider),
-        ..codesmith_config::CliRuntimeOverrides::default()
-    }) {
-        Ok(resolved) => resolved,
-        // An environment the runtime would refuse is not one to move a key
-        // through: the key stays where it is.
-        Err(_) => return false,
-    };
+    let resolved =
+        match store
+            .config
+            .resolve_runtime_options(&codesmith_config::CliRuntimeOverrides {
+                provider: Some(provider),
+                ..codesmith_config::CliRuntimeOverrides::default()
+            }) {
+            Ok(resolved) => resolved,
+            // An environment the runtime would refuse is not one to move a key
+            // through: the key stays where it is.
+            Err(_) => return false,
+        };
     !codesmith_config::should_skip_secret_store_for_provider(
         provider,
         &resolved.base_url,

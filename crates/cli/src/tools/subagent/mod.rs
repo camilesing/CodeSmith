@@ -3304,9 +3304,7 @@ async fn spawn_team_teammate_in_process(
     // second `child_runtime()` here made the teammate depth + 2, so every
     // teammate prompt failed the depth check under `max_spawn_depth = 2`
     // and no teammate could ever spawn a sub-agent.
-    let mut teammate_runtime = runtime
-        .clone()
-        .with_cancel_token(cancel_token.clone());
+    let mut teammate_runtime = runtime.clone().with_cancel_token(cancel_token.clone());
     teammate_runtime.context = teammate_context.clone();
     if let Some(model) = effective_model.as_ref() {
         teammate_runtime.model = model.clone();
@@ -6110,8 +6108,7 @@ async fn run_subagent(
             // The transcript handle lands before the failure is returned: a
             // failed child used to drop its transcript, so the parent could
             // not inspect what it did — edits, commands — before failing.
-            let duration_ms =
-                u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+            let duration_ms = u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
             insert_subagent_full_transcript_handle(
                 runtime,
                 &agent_id,
