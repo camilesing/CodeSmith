@@ -95,6 +95,7 @@ jobs:
 
           declare -A processed_prs=()
 
+          close_failures=""
           for sha in "${commits[@]}"; do
             # %b is the body only (no subject line), matching the header
             # comment's contract; the line anchor keeps quoted/revert text
@@ -176,8 +177,16 @@ jobs:
                   --repo "${GITHUB_REPOSITORY}" \
                   --comment "${body_text}"; then
                 echo "::warning::Failed to close PR #${pr}; continuing"
+                close_failures="${close_failures} ${pr}"
               fi
             done
           done
 
+          if [ -n "${close_failures}" ]; then
+            # A 5xx on close left the harvested PR open with a green run and
+            # no retry path — the same silent skip the `gh pr view` guard
+            # above exists to prevent.
+            echo "::error::failed to close harvested PR(s):${close_failures}"
+            exit 1
+          fi
           echo "Auto-close pass complete."
