@@ -111,12 +111,17 @@ pub fn is_bundled_skill_name(name: &str) -> bool {
 /// Whether an existing skill directory looks like one we previously
 /// installed: its SKILL.md still carries this skill's frontmatter `name`.
 /// A user-authored skill whose directory name collides with a bundled
-/// skill keeps its own `name:` and is never treated as ours. Known
-/// limitation: a user-authored SKILL.md that also redeclares the bundled
-/// name is indistinguishable from our install without per-skill
-/// provenance markers.
-fn looks_like_our_install(target_file: &Path, name: &str) -> bool {
-    fs::read_to_string(target_file).is_ok_and(|body| body.contains(&format!("name: {name}")))
+/// skill keeps its own `name:` and is never treated as ours; so is a
+/// `/skill install` install, which redeclares the bundled name but carries
+/// the `.installed-from` provenance marker we never write. Known
+/// limitation: a hand-written SKILL.md that also redeclares the bundled
+/// name is indistinguishable from our install.
+fn looks_like_our_install(target_dir: &Path, name: &str) -> bool {
+    if target_dir.join(super::install::INSTALLED_FROM_MARKER).exists() {
+        return false;
+    }
+    fs::read_to_string(target_dir.join("SKILL.md"))
+        .is_ok_and(|body| body.contains(&format!("name: {name}")))
 }
 
 /// Returns `true` if installation occurred (fresh install or version bump).
@@ -151,7 +156,7 @@ fn install_one(
         // keeps its own `name:` and must not be overwritten by a refresh.
         (Some(version), _, true)
             if version != BUNDLED_SKILL_VERSION
-                && looks_like_our_install(&target_file, skill.name) =>
+                && looks_like_our_install(&target_dir, skill.name) =>
         {
             true
         }
@@ -511,6 +516,38 @@ mod tests {
         assert_eq!(
             body, "---\nname: my-own\ndescription: user-authored\n---\nbody\n",
             "a pre-existing user-owned skill dir must not be overwritten"
+        );
+    }
+
+    #[test]
+    fn version_bump_does_not_overwrite_a_community_install_of_the_same_name() {
+        let tmp = TempDir::new().unwrap();
+
+        // A `/skill install` install that landed in a bundled skill's
+        // directory name carries exactly that frontmatter name plus the
+        // `.installed-from` provenance marker; the refresh read the
+        // frontmatter alone and replaced its SKILL.md with the bundled body.
+        let victim = BUNDLED_SKILLS
+            .iter()
+            .find(|skill| skill.introduced_in <= 2)
+            .expect("a skill bundled since v2");
+        let dir = skill_dir(&tmp, victim.name);
+        fs::create_dir_all(&dir).unwrap();
+        let installed = format!("---\nname: {}\ndescription: community build\n---\ninstalled body\n", victim.name);
+        fs::write(skill_file(&tmp, victim.name), &installed).unwrap();
+        fs::write(
+            dir.join(super::super::install::INSTALLED_FROM_MARKER),
+            "community",
+        )
+        .unwrap();
+        fs::write(marker_file(&tmp), "2").unwrap();
+
+        install_system_skills(tmp.path()).unwrap();
+
+        let body = fs::read_to_string(skill_file(&tmp, victim.name)).unwrap();
+        assert_eq!(
+            body, installed,
+            "an installed skill with provenance is not ours to refresh"
         );
     }
 
