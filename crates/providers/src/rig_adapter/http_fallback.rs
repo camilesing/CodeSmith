@@ -11,11 +11,15 @@
 //! Policy: delegate to a normal pooled client (HTTP/2 negotiable, exactly
 //! reqwest's default behaviour). The first time a request fails with an error
 //! that looks like an HTTP/2 protocol failure, flip a sticky `h2_degraded`
-//! flag and replay that request once over an HTTP/1.1-only client; every
-//! later request goes straight to HTTP/1.1. Only connection-establishment /
-//! execute errors are considered — mid-stream degradation is a different
-//! failure with its own recovery (the P0-3 termination proof + transparent
-//! retry in the engine).
+//! flag so every later request goes straight to an HTTP/1.1-only client, and
+//! replay the failed request once over HTTP/1.1 only when the error is a
+//! connection-establishment failure — the request then provably never left
+//! the client. A failure after transmission (the GOAWAY family, typically)
+//! is surfaced instead of replayed: the server may already have processed a
+//! non-idempotent, billable chat POST, and the engine's own retry policy
+//! decides. Only connection-establishment / execute errors are considered —
+//! mid-stream degradation is a different failure with its own recovery (the
+//! P0-3 termination proof + transparent retry in the engine).
 //!
 //! Detection is string matching over the rendered error chain: the `h2`
 //! crate's error type is not a direct dependency, so it cannot be matched
