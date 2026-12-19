@@ -1831,8 +1831,13 @@ pub(crate) fn upsert_swebench_jsonl(
     }
 
     lines.push(replacement);
-    std::fs::write(predictions_path, format!("{}\n", lines.join("\n")))
-        .with_context(|| format!("failed to write {}", predictions_path.display()))?;
+    // Temp file + rename: a failed rewrite of the aggregate used to discard
+    // every other instance's prediction, each the product of a full run.
+    codesmith_agent_runtime::utils::write_atomic(
+        predictions_path,
+        format!("{}\n", lines.join("\n")).as_bytes(),
+    )
+    .with_context(|| format!("failed to write {}", predictions_path.display()))?;
     Ok(())
 }
 
