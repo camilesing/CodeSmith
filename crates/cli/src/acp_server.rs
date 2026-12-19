@@ -1817,50 +1817,61 @@ async fn pump_events<W>(
                 intent_summary,
                 ..
             } => {
-                let granted = {
-                    let sessions = lock_sessions(&shared.sessions);
-                    sessions.get(&session_id).is_some_and(|session| {
-                        session.approved_keys.contains(&approval_grouping_key)
-                    })
-                };
-                let decision = if granted {
-                    Permission::Allow
-                } else {
-                    let title = intent_summary
-                        .filter(|intent| !intent.trim().is_empty())
-                        .map(|intent| format!("{tool_name}: {intent}"))
-                        .unwrap_or_else(|| tool_title(&tool_name, &input));
-                    ask_permission(
-                        &shared,
-                        &writer,
-                        &session_id,
-                        json!({
-                            "toolCallId": id.clone(),
-                            "title": title,
-                            "kind": tool_kind(&tool_name),
-                            "status": "pending",
-                            "rawInput": input,
-                        }),
-                    )
-                    .await
-                };
-                match decision {
-                    Permission::AllowAlways => {
-                        {
-                            let mut sessions = lock_sessions(&shared.sessions);
-                            if let Some(session) = sessions.get_mut(&session_id) {
-                                session.approved_keys.insert(approval_grouping_key);
+                // Asked off the pump (the UserInputRequired shape): the pump
+                // is the engine's only event reader, and an ask awaited inline
+                // — up to PERMISSION_TIMEOUT — parked the cancel that arrived
+                // behind it: the turn's TurnComplete{Interrupted} sat in the
+                // queue while the prompt stayed unanswered.
+                let shared = shared.clone();
+                let writer = writer.clone();
+                let engine = engine.clone();
+                let session_id = session_id.clone();
+                tokio::spawn(async move {
+                    let granted = {
+                        let sessions = lock_sessions(&shared.sessions);
+                        sessions.get(&session_id).is_some_and(|session| {
+                            session.approved_keys.contains(&approval_grouping_key)
+                        })
+                    };
+                    let decision = if granted {
+                        Permission::Allow
+                    } else {
+                        let title = intent_summary
+                            .filter(|intent| !intent.trim().is_empty())
+                            .map(|intent| format!("{tool_name}: {intent}"))
+                            .unwrap_or_else(|| tool_title(&tool_name, &input));
+                        ask_permission(
+                            &shared,
+                            &writer,
+                            &session_id,
+                            json!({
+                                "toolCallId": id.clone(),
+                                "title": title,
+                                "kind": tool_kind(&tool_name),
+                                "status": "pending",
+                                "rawInput": input,
+                            }),
+                        )
+                        .await
+                    };
+                    match decision {
+                        Permission::AllowAlways => {
+                            {
+                                let mut sessions = lock_sessions(&shared.sessions);
+                                if let Some(session) = sessions.get_mut(&session_id) {
+                                    session.approved_keys.insert(approval_grouping_key);
+                                }
                             }
+                            let _ = engine.approve_tool_call(id).await;
                         }
-                        let _ = engine.approve_tool_call(id).await;
+                        Permission::Allow => {
+                            let _ = engine.approve_tool_call(id).await;
+                        }
+                        Permission::Deny => {
+                            let _ = engine.deny_tool_call(id).await;
+                        }
                     }
-                    Permission::Allow => {
-                        let _ = engine.approve_tool_call(id).await;
-                    }
-                    Permission::Deny => {
-                        let _ = engine.deny_tool_call(id).await;
-                    }
-                }
+                });
             }
             // Path access and sandbox elevation are approval questions with a
             // concrete tool call: ask the client instead of refusing outright.
@@ -1869,63 +1880,71 @@ async fn pump_events<W>(
                 tool_name,
                 path,
             } => {
-                let session_state = {
-                    let sessions = lock_sessions(&shared.sessions);
-                    sessions
-                        .get(&session_id)
-                        .map(|session| (session.workspace.clone(), session.mode))
-                };
-                let Some((workspace, _mode)) = session_state else {
-                    let _ = engine.deny_tool_call(id).await;
-                    continue;
-                };
-                let path_text = path.display().to_string();
-                let tool_call = json!({
-                    "toolCallId": id.clone(),
-                    "title": format!("{tool_name}: access {path_text}"),
-                    "kind": tool_kind(&tool_name),
-                    "status": "pending",
-                    "locations": [{ "path": path_text.clone() }],
-                    "rawInput": { "path": path_text },
-                });
-                let decision = ask_permission(&shared, &writer, &session_id, tool_call).await;
-                match decision {
-                    Permission::AllowAlways => {
-                        // Persist first: a failed write must not look like
-                        // "remembered" (the REPL's rule) — the client is
-                        // told, and the grant holds for this run only.
-                        let trust_workspace = workspace;
-                        let trust_path = path;
-                        let stored = tokio::task::spawn_blocking(move || {
-                            crate::workspace_trust::add(&trust_workspace, &trust_path)
-                        })
-                        .await
-                        .unwrap_or_else(|err| Err(anyhow::anyhow!("save task failed: {err}")));
-                        if let Err(err) = stored
-                            && !pump_emit(
-                                &writer,
-                                &shared,
-                                &session_id,
-                                chunk_update(
-                                    "agent_message_chunk",
-                                    format!(
-                                        "could not save the grant ({err}) — allowing it for this run only"
-                                    ),
-                                ),
-                            )
-                            .await
-                        {
-                            return;
-                        }
-                        let _ = engine.approve_tool_call(id).await;
-                    }
-                    Permission::Allow => {
-                        let _ = engine.approve_tool_call(id).await;
-                    }
-                    Permission::Deny => {
+                // Asked off the pump, like ApprovalRequired: an inline ask
+                // parked the only event reader for up to PERMISSION_TIMEOUT.
+                let shared = shared.clone();
+                let writer = writer.clone();
+                let engine = engine.clone();
+                let session_id = session_id.clone();
+                tokio::spawn(async move {
+                    let session_state = {
+                        let sessions = lock_sessions(&shared.sessions);
+                        sessions
+                            .get(&session_id)
+                            .map(|session| (session.workspace.clone(), session.mode))
+                    };
+                    let Some((workspace, _mode)) = session_state else {
                         let _ = engine.deny_tool_call(id).await;
+                        return;
+                    };
+                    let path_text = path.display().to_string();
+                    let tool_call = json!({
+                        "toolCallId": id.clone(),
+                        "title": format!("{tool_name}: access {path_text}"),
+                        "kind": tool_kind(&tool_name),
+                        "status": "pending",
+                        "locations": [{ "path": path_text.clone() }],
+                        "rawInput": { "path": path_text },
+                    });
+                    let decision = ask_permission(&shared, &writer, &session_id, tool_call).await;
+                    match decision {
+                        Permission::AllowAlways => {
+                            // Persist first: a failed write must not look like
+                            // "remembered" (the REPL's rule) — the client is
+                            // told, and the grant holds for this run only.
+                            let trust_workspace = workspace;
+                            let trust_path = path;
+                            let stored = tokio::task::spawn_blocking(move || {
+                                crate::workspace_trust::add(&trust_workspace, &trust_path)
+                            })
+                            .await
+                            .unwrap_or_else(|err| Err(anyhow::anyhow!("save task failed: {err}")));
+                            if let Err(err) = stored
+                                && !pump_emit(
+                                    &writer,
+                                    &shared,
+                                    &session_id,
+                                    chunk_update(
+                                        "agent_message_chunk",
+                                        format!(
+                                            "could not save the grant ({err}) — allowing it for this run only"
+                                        ),
+                                    ),
+                                )
+                                .await
+                            {
+                                return;
+                            }
+                            let _ = engine.approve_tool_call(id).await;
+                        }
+                        Permission::Allow => {
+                            let _ = engine.approve_tool_call(id).await;
+                        }
+                        Permission::Deny => {
+                            let _ = engine.deny_tool_call(id).await;
+                        }
                     }
-                }
+                });
             }
             Event::ElevationRequired {
                 tool_id,
@@ -1934,39 +1953,48 @@ async fn pump_events<W>(
                 denial_reason,
                 ..
             } => {
-                let session_state = {
-                    let sessions = lock_sessions(&shared.sessions);
-                    sessions
-                        .get(&session_id)
-                        .map(|session| (session.workspace.clone(), session.mode))
-                };
-                let Some((workspace, mode)) = session_state else {
-                    let _ = engine.deny_tool_call(tool_id).await;
-                    continue;
-                };
-                let tool_call = json!({
-                    "toolCallId": tool_id.clone(),
-                    "title": format!("{tool_name}: {denial_reason}"),
-                    "kind": "execute",
-                    "status": "pending",
-                    "rawInput": { "command": command },
+                // Asked off the pump, like ApprovalRequired: an inline ask
+                // parked the only event reader for up to PERMISSION_TIMEOUT.
+                let shared = shared.clone();
+                let writer = writer.clone();
+                let engine = engine.clone();
+                let session_id = session_id.clone();
+                tokio::spawn(async move {
+                    let session_state = {
+                        let sessions = lock_sessions(&shared.sessions);
+                        sessions
+                            .get(&session_id)
+                            .map(|session| (session.workspace.clone(), session.mode))
+                    };
+                    let Some((workspace, mode)) = session_state else {
+                        let _ = engine.deny_tool_call(tool_id).await;
+                        return;
+                    };
+                    let tool_call = json!({
+                        "toolCallId": tool_id.clone(),
+                        "title": format!("{tool_name}: {denial_reason}"),
+                        "kind": "execute",
+                        "status": "pending",
+                        "rawInput": { "command": command },
+                    });
+                    let decision = ask_permission_within(
+                        &shared,
+                        &writer,
+                        &session_id,
+                        tool_call,
+                        permission_options_once(),
+                        PERMISSION_TIMEOUT,
+                    )
+                    .await;
+                    if decision == Permission::Deny {
+                        let _ = engine.deny_tool_call(tool_id).await;
+                    } else {
+                        let policy = crate::core::engine::tool_setup::sandbox_policy_for_mode(
+                            mode, &workspace,
+                        );
+                        let _ = engine.retry_tool_with_policy(tool_id, policy).await;
+                    }
                 });
-                let decision = ask_permission_within(
-                    &shared,
-                    &writer,
-                    &session_id,
-                    tool_call,
-                    permission_options_once(),
-                    PERMISSION_TIMEOUT,
-                )
-                .await;
-                if decision == Permission::Deny {
-                    let _ = engine.deny_tool_call(tool_id).await;
-                } else {
-                    let policy =
-                        crate::core::engine::tool_setup::sandbox_policy_for_mode(mode, &workspace);
-                    let _ = engine.retry_tool_with_policy(tool_id, policy).await;
-                }
             }
             Event::UserInputRequired { id, request } => {
                 if !shared.elicitation_form.load(Ordering::SeqCst) {
