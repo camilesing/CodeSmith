@@ -5606,22 +5606,57 @@ pub(crate) fn run_sandbox_command(command: SandboxCommand) -> Result<()> {
         .ok_or_else(|| anyhow::anyhow!("stderr unavailable"))?;
 
     let timeout = exec_env.timeout;
-    let stdout_thread = std::thread::spawn(move || {
-        let mut reader = stdout_handle;
-        let mut buf = Vec::new();
-        let _ = reader.read_to_end(&mut buf);
-        buf
-    });
-    let stderr_thread = std::thread::spawn(move || {
-        let mut reader = stderr_handle;
-        let mut buf = Vec::new();
-        let _ = reader.read_to_end(&mut buf);
-        buf
-    });
+    // The readers append into shared buffers and report when they finish. A
+    // bare `join` after the child exited hung `sandbox run` past its
+    // `--timeout-ms` whenever the command left a background process holding
+    // the inherited stdout/stderr (a daemon, `sh -c 'server &'`): the pipes
+    // never reached EOF and no output was reported at all.
+    fn spawn_reader<R: std::io::Read + Send + 'static>(
+        reader: R,
+    ) -> (
+        std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) {
+        let buffer = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (shared, finished) = (Arc::clone(&buffer), Arc::clone(&done));
+        std::thread::spawn(move || {
+            let mut reader = reader;
+            let mut chunk = [0u8; 8192];
+            loop {
+                match reader.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => shared
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .extend_from_slice(&chunk[..n]),
+                }
+            }
+            finished.store(true, std::sync::atomic::Ordering::Release);
+        });
+        (buffer, done)
+    }
+    let (stdout_buffer, stdout_done) = spawn_reader(stdout_handle);
+    let (stderr_buffer, stderr_done) = spawn_reader(stderr_handle);
+    let collected = |done: &std::sync::atomic::AtomicBool,
+                     buffer: &std::sync::Arc<std::sync::Mutex<Vec<u8>>>| {
+        // The pipes close promptly after a normal exit; a holder that keeps
+        // them open gets this much grace before the output so far is used.
+        let deadline = std::time::Instant::now() + Duration::from_millis(500);
+        while !done.load(std::sync::atomic::Ordering::Acquire)
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        buffer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    };
 
     if let Some(status) = child.wait_timeout(timeout)? {
-        let stdout = stdout_thread.join().unwrap_or_default();
-        let stderr = stderr_thread.join().unwrap_or_default();
+        let stdout = collected(&stdout_done, &stdout_buffer);
+        let stderr = collected(&stderr_done, &stderr_buffer);
         let stderr_str = String::from_utf8_lossy(&stderr);
         let exit_code = status.code().unwrap_or(-1);
         let sandbox_type = exec_env.sandbox_type;
