@@ -296,7 +296,7 @@ impl ToolSpec for FetchUrlTool {
         if let Some(prompt) = prompt {
             let page = response.content.as_deref().unwrap_or_default();
             match answer_against_page(context, &response.url, page, &prompt).await {
-                Some(Extraction { answer, truncated }) => {
+                Ok(Some(Extraction { answer, truncated })) => {
                     response.answer = Some(answer);
                     response.content = None;
                     // Tell the model when the answer was produced from a
@@ -313,12 +313,17 @@ impl ToolSpec for FetchUrlTool {
                         });
                     }
                 }
-                None => {
+                Ok(None) => {
                     response.message = Some(
-                        "no assist model answered `prompt`; returning the page text instead. \
+                        "no assist model is configured; returning the page text instead. \
                          Set `[utility_model]` in config.toml to use a dedicated extraction model."
                             .to_string(),
                     );
+                }
+                Err(reason) => {
+                    response.message = Some(format!(
+                        "{reason}; returning the page text instead."
+                    ));
                 }
             }
         }
@@ -335,20 +340,26 @@ struct Extraction {
     truncated: bool,
 }
 
-/// One grounded extraction call. Returns `None` when no assist handle is
-/// attached or the model call did not produce an answer, so the caller can
-/// fall back to the page text.
+/// One grounded extraction call. `Ok(None)` when no assist handle is
+/// attached; `Err` says that a configured model produced no answer — the
+/// handle reports only the absence, which covers a timeout, a transport
+/// error, an empty or a truncated reply — so the caller can tell the two
+/// apart instead of sending the user to fix a setting that is correct.
 async fn answer_against_page(
     context: &ToolContext,
     url: &str,
     page: &str,
     prompt: &str,
-) -> Option<Extraction> {
-    let assist = context.assist_llm.as_ref()?;
+) -> Result<Option<Extraction>, &'static str> {
+    let Some(assist) = context.assist_llm.as_ref() else {
+        return Ok(None);
+    };
     let (body, truncated) = truncate_chars(page, MAX_EXTRACT_CHARS);
     let instruction = extraction_prompt(url, body, prompt);
-    let answer = assist.complete(instruction, 2_048).await?;
-    Some(Extraction { answer, truncated })
+    let answer = assist.complete(instruction, 2_048).await.ok_or(
+        "no answer from the assist model: it timed out, failed, or returned an empty or truncated reply",
+    )?;
+    Ok(Some(Extraction { answer, truncated }))
 }
 
 fn truncate_chars(text: &str, max_chars: usize) -> (&str, bool) {
