@@ -183,7 +183,7 @@ async fn write_context_body(path: &Path, body: &str) -> std::io::Result<()> {
 
 /// Prefix of every RLM staging directory under the system temp dir.
 #[cfg(unix)]
-const RLM_CTX_DIR_PREFIX: &str = "deepseek_rlm_ctx_";
+pub(crate) const RLM_CTX_DIR_PREFIX: &str = "deepseek_rlm_ctx_";
 
 /// Run [`sweep_stale_rlm_context_dirs`] at most once per process: the
 /// winner of the `set` race sweeps, everyone else proceeds (a double sweep

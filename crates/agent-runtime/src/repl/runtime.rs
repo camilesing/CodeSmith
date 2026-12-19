@@ -756,7 +756,14 @@ impl PythonRuntime {
         let _ = self.stdin.shutdown().await;
         let _ = self.child.kill().await;
         if let Some(path) = self.context_path.take() {
-            let _ = tokio::fs::remove_file(path).await;
+            let _ = tokio::fs::remove_file(&path).await;
+            // The staging directory that held it goes with it: the turn
+            // removes it only when it completes, so a cancelled or timed-out
+            // turn (which drops this runtime instead) leaked one 0700 dir in
+            // the temp dir for the life of the process.
+            if let Some(dir) = rlm_staging_dir(&path) {
+                let _ = tokio::fs::remove_dir_all(dir).await;
+            }
         }
     }
 }
@@ -766,9 +773,21 @@ impl Drop for PythonRuntime {
         // tokio sets `kill_on_drop(true)` on the child; the context file
         // (if any) is removed on `shutdown()` — drop is best-effort.
         if let Some(path) = self.context_path.take() {
-            let _ = std::fs::remove_file(path);
+            let _ = std::fs::remove_file(&path);
+            if let Some(dir) = rlm_staging_dir(&path) {
+                let _ = std::fs::remove_dir_all(dir);
+            }
         }
     }
+}
+
+/// The RLM staging directory around a context file, when the file sits in
+/// one (named by `rlm::session`); any other parent is left alone.
+fn rlm_staging_dir(context_path: &Path) -> Option<PathBuf> {
+    let dir = context_path.parent()?;
+    dir.file_name()
+        .is_some_and(|name| name.to_string_lossy().starts_with(crate::rlm::session::RLM_CTX_DIR_PREFIX))
+        .then(|| dir.to_path_buf())
 }
 
 // ---------------------------------------------------------------------------
