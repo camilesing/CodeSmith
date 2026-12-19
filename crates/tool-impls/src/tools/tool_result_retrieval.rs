@@ -112,35 +112,64 @@ impl ToolSpec for RetrieveToolResultTool {
             1,
             HARD_MAX_BYTES,
         );
-        // A spilled file can be tens of megabytes: resolve and read it on
-        // the blocking pool, off the runtime thread.
+        // A spilled file can be tens of megabytes: resolve, read and scan
+        // it on the blocking pool, off the runtime thread — the line split
+        // and the mode handlers walk the whole body too.
         let owned_reference = reference.to_string();
         let namespace = context.state_namespace.clone();
-        let (path, content) = tokio::task::spawn_blocking(move || {
+        let owned_input = input.clone();
+        let payload = tokio::task::spawn_blocking(move || {
             let path = resolve_spillover_reference(&owned_reference, &namespace)?;
             let content = fs::read_to_string(&path).map_err(|err| {
                 ToolError::execution_failed(format!("failed to read {}: {err}", path.display()))
             })?;
-            Ok::<_, ToolError>((path, content))
+            let lines: Vec<&str> = content.lines().collect();
+            match mode.as_str() {
+                "summary" => build_summary_payload(
+                    &owned_reference,
+                    &path,
+                    &content,
+                    &lines,
+                    &owned_input,
+                    max_bytes,
+                ),
+                "head" => build_head_tail_payload(
+                    &owned_reference,
+                    &path,
+                    "head",
+                    &lines,
+                    &owned_input,
+                    max_bytes,
+                ),
+                "tail" => build_head_tail_payload(
+                    &owned_reference,
+                    &path,
+                    "tail",
+                    &lines,
+                    &owned_input,
+                    max_bytes,
+                ),
+                "lines" => build_lines_payload(
+                    &owned_reference,
+                    &path,
+                    &lines,
+                    &owned_input,
+                    max_bytes,
+                ),
+                "query" => build_query_payload(
+                    &owned_reference,
+                    &path,
+                    &lines,
+                    &owned_input,
+                    max_bytes,
+                ),
+                other => Err(ToolError::invalid_input(format!(
+                    "unsupported mode `{other}` (expected summary, head, tail, lines, or query)"
+                ))),
+            }
         })
         .await
         .map_err(|err| ToolError::execution_failed(format!("retrieval task failed: {err}")))??;
-
-        let lines: Vec<&str> = content.lines().collect();
-        let payload = match mode.as_str() {
-            "summary" => {
-                build_summary_payload(reference, &path, &content, &lines, &input, max_bytes)?
-            }
-            "head" => build_head_tail_payload(reference, &path, "head", &lines, &input, max_bytes)?,
-            "tail" => build_head_tail_payload(reference, &path, "tail", &lines, &input, max_bytes)?,
-            "lines" => build_lines_payload(reference, &path, &lines, &input, max_bytes)?,
-            "query" => build_query_payload(reference, &path, &lines, &input, max_bytes)?,
-            other => {
-                return Err(ToolError::invalid_input(format!(
-                    "unsupported mode `{other}` (expected summary, head, tail, lines, or query)"
-                )));
-            }
-        };
 
         ToolResult::json(&payload).map_err(|err| {
             ToolError::execution_failed(format!("failed to serialize result: {err}"))
