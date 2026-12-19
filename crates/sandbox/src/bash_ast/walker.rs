@@ -431,13 +431,17 @@ impl<'a> Walker<'a> {
         let destination = node.child_by_field_name("destination")?;
         let target = self.token_text(destination);
         // Dup redirections point at another *descriptor*, not a path: the
-        // destination is a bare number (`2>&1`, `>&2`), `&…`, or `>&-`.
-        // A descriptor-less `>&word` with a non-numeric word is bash's
-        // alternate form of `>word 2>&1` — a stdout+stderr file write
-        // that must stay visible to write-target analysis.
+        // destination is a bare number in the `>&` form (`2>&1`, `>&2`),
+        // `&…`, or `>&-`. A descriptor-less `>&word` with a non-numeric
+        // word is bash's alternate form of `>word 2>&1` — a stdout+stderr
+        // file write that must stay visible to write-target analysis.
+        // A bare number without `&` (`ls >1`, `cmd 2>1`) is a file named
+        // with digits: bash reserves descriptor targets for the `>&` form.
         if target.starts_with('&')
             || target == "-"
-            || (!target.is_empty() && target.bytes().all(|b| b.is_ascii_digit()))
+            || (operator.contains('&')
+                && !target.is_empty()
+                && target.bytes().all(|b| b.is_ascii_digit()))
         {
             return None;
         }

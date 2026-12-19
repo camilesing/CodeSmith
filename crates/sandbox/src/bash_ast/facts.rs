@@ -663,6 +663,37 @@ mod tests {
     }
 
     #[test]
+    fn digit_redirect_target_without_ampersand_is_a_file() {
+        // `ls >1` and `cat secret 2>1` write a file named `1`; only the
+        // `>&` form duplicates a descriptor. The all-digit destination used
+        // to be dropped as a dup, hiding the write from the redirect screen.
+        let f = ok("ls >1");
+        assert_eq!(
+            f.segments[0].redirects,
+            vec![Redirect {
+                operator: ">".into(),
+                target: "1".into()
+            }]
+        );
+        let f = ok("cat secret 2>1");
+        assert_eq!(
+            f.segments[0].redirects,
+            vec![Redirect {
+                operator: "2>".into(),
+                target: "1".into()
+            }]
+        );
+        // The dup forms stay unlisted: they write no path.
+        for command in ["ls 2>&1", "ls >&2", "ls 2>&-"] {
+            let f = ok(command);
+            assert!(
+                f.segments.iter().all(|s| s.redirects.is_empty()),
+                "{command}"
+            );
+        }
+    }
+
+    #[test]
     fn descriptor_redirect_operator_includes_fd() {
         let f = ok("cargo build 2>/dev/null");
         assert_eq!(
