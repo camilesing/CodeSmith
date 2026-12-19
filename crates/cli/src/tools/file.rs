@@ -586,29 +586,33 @@ impl ToolSpec for WriteFileTool {
         // maps to "no prior content": swallowing permission/IO/UTF-8 errors
         // here would render a misleading whole-file-added diff and hide the
         // real failure behind the subsequent overwrite.
-        let existed_before = file_path.exists();
-        let prior_contents = if existed_before {
-            fs::read_to_string(&file_path).map_err(|e| {
+        // Off the async worker like the read tools: a large or slow-FS prior
+        // file (and the mkdir) stalled a runtime thread here.
+        let snapshot_path = file_path.clone();
+        let (existed_before, prior_contents) =
+            tokio::task::spawn_blocking(move || -> std::io::Result<(bool, String)> {
+                let existed = snapshot_path.exists();
+                let prior = if existed {
+                    std::fs::read_to_string(&snapshot_path)?
+                } else {
+                    String::new()
+                };
+                if let Some(parent) = snapshot_path.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                Ok((existed, prior))
+            })
+            .await
+            .map_err(|e| {
+                ToolError::execution_failed(format!("write_file snapshot task failed: {e}"))
+            })?
+            .map_err(|e| {
                 ToolError::execution_failed(format!(
-                    "Failed to read {}: {}",
+                    "Failed to read or prepare {}: {}",
                     file_path.display(),
                     e
                 ))
-            })?
-        } else {
-            String::new()
-        };
-
-        // Create parent directories if needed
-        if let Some(parent) = file_path.parent() {
-            fs::create_dir_all(parent).map_err(|e| {
-                ToolError::execution_failed(format!(
-                    "Failed to create directory {}: {}",
-                    parent.display(),
-                    e
-                ))
             })?;
-        }
 
         // P0-1 parse gate: reject writes that would break a previously
         // parsing .rs/.toml/.json file before anything touches disk, and
