@@ -377,7 +377,10 @@ pub struct ExtensionRunner {
     /// generation's extensions (`disable_command`; the "suppress a
     /// builtin" contribution). The framework stores names opaquely — the
     /// host resolves them against its builtin table and warns on unknowns.
-    disabled_builtin_commands: Mutex<HashMap<String, RegistrationOrigin>>,
+    /// Every contributing origin is kept per name: unloading one mod (or
+    /// one dylib) drops only its own contribution — a name-keyed last-wins
+    /// entry re-enabled a builtin that another extension still disables.
+    disabled_builtin_commands: Mutex<HashMap<String, Vec<RegistrationOrigin>>>,
     /// Bound at `bind_core` — the flushed handlers, each carrying its variant
     /// filter (`None` = subscribe-to-all via `on`; `Some(kind)` = per-variant
     /// via `on_variant`). T8's `emit` filters on this before dispatch.
@@ -1193,7 +1196,10 @@ impl ExtensionRunner {
         self.disabled_builtin_commands
             .lock()
             .expect("disabled commands lock poisoned")
-            .retain(|_, origin| !origin.is_script());
+            .retain(|_, origins| {
+                origins.retain(|origin| !origin.is_script());
+                !origins.is_empty()
+            });
         // Move the script guards out under the lock and drop them outside
         // it: a guard's drop takes the shared registry's write lock.
         let dropped = {
@@ -1623,7 +1629,10 @@ impl ExtensionRunner {
                 .lock()
                 .expect("disabled commands lock poisoned");
             for (name, origin) in drained.disabled_commands {
-                disabled.insert(name, origin);
+                let origins = disabled.entry(name).or_default();
+                if !origins.contains(&origin) {
+                    origins.push(origin);
+                }
             }
         }
         {
@@ -2984,6 +2993,39 @@ mod tests {
             !runner.is_builtin_command_disabled("model"),
             "cleared with the generation's registrations"
         );
+    }
+
+    /// Found in the review: the disabled set was name-keyed with last-wins
+    /// origin, so unloading the script mod that also disabled a builtin
+    /// re-enabled it although a compiled-in extension still disabled it.
+    #[test]
+    fn disable_command_keeps_the_other_origins_contribution() {
+        let runner = crate::ExtensionRunner::new();
+        let compiled = crate::api::StubExtensionApi::new(
+            runner.generation_arc(),
+            runner.pending.clone(),
+            codesmith_agent::provider::SharedProviderRegistry::new(),
+            RegistrationOrigin::CompiledIn,
+        );
+        compiled.disable_command("model".into()).expect("queue compiled-in");
+        let script = crate::api::StubExtensionApi::new(
+            runner.generation_arc(),
+            runner.pending.clone(),
+            codesmith_agent::provider::SharedProviderRegistry::new(),
+            RegistrationOrigin::Script,
+        );
+        script.disable_command("model".into()).expect("queue script");
+        runner.bind_core(Arc::new(Ctx { generation: 1 }));
+        assert!(runner.is_builtin_command_disabled("model"));
+
+        runner.clear_script_registrations();
+
+        assert!(
+            runner.is_builtin_command_disabled("model"),
+            "the compiled-in contribution survives a script unload"
+        );
+        runner.clear_disabled_commands();
+        assert!(!runner.is_builtin_command_disabled("model"));
     }
 
     // === §F5d follow-up — clear_commands present→cleared =================
