@@ -154,6 +154,15 @@ fn prune_dangling_required(schema: &mut Value) {
     let Some(obj) = schema.as_object_mut() else {
         return;
     };
+    // Only a same-object `properties` map can vouch for its `required`
+    // entries. A schema whose properties arrive through `$ref`/`allOf`/
+    // `anyOf`/`oneOf`/`patternProperties` keeps it (the empty `properties`
+    // injected just above says nothing about them): pruning there dropped the
+    // constraint and the model omitted a field the server still demanded.
+    const COMPOSITION: [&str; 5] = ["$ref", "allOf", "anyOf", "oneOf", "patternProperties"];
+    if COMPOSITION.iter().any(|key| obj.contains_key(*key)) {
+        return;
+    }
     // Collect known property names first (immutable borrow), then prune.
     let known_keys: Vec<String> = obj
         .get("properties")
@@ -329,6 +338,28 @@ mod tests {
         let required = schema["required"].as_array().unwrap();
         assert_eq!(required.len(), 1);
         assert_eq!(required[0], "name");
+    }
+
+    /// Found in the review: `required` was pruned against the empty
+    /// `properties` the sanitizer injects, so a schema whose properties come
+    /// from a composition keyword lost the constraint and the server still
+    /// demanded the field.
+    #[test]
+    fn keeps_required_for_composition_based_schemas() {
+        for schema in [
+            json!({"type": "object", "$ref": "#/$defs/Req", "required": ["a"]}),
+            json!({"type": "object", "allOf": [{"$ref": "#/$defs/Req"}], "required": ["a"]}),
+            json!({"type": "object", "anyOf": [{"$ref": "#/$defs/Req"}], "required": ["a"]}),
+            json!({"type": "object", "patternProperties": {".": {}}, "required": ["a"]}),
+        ] {
+            let mut schema = schema;
+            sanitize(&mut schema);
+            assert_eq!(
+                schema["required"],
+                json!(["a"]),
+                "a schema without a same-object properties map keeps required"
+            );
+        }
     }
 
     #[test]
