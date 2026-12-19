@@ -6502,8 +6502,22 @@ fn exec_stream_event_json(event: &ExecStreamEvent) -> Result<String> {
 }
 
 pub(crate) fn emit_exec_stream_event(event: &ExecStreamEvent) -> Result<()> {
-    println!("{}", exec_stream_event_json(event)?);
-    Ok(())
+    use std::io::Write;
+    let mut stdout = std::io::stdout().lock();
+    // Not `println!`: it panics on EPIPE, so a consumer that exits early
+    // (`| head`) turned the next event into a crash dump and skipped the
+    // live close and session persistence. A closed pipe is a clean exit:
+    // the run finishes and persists; nothing more reaches stdout.
+    let mut line = exec_stream_event_json(event)?;
+    line.push('\n');
+    match stdout
+        .write_all(line.as_bytes())
+        .and_then(|()| stdout.flush())
+    {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+        Err(err) => Err(err.into()),
+    }
 }
 
 /// The transcript as an `exec` run last saw it: what [`exec_snapshot`] reads.
