@@ -1457,6 +1457,13 @@ pub struct RuntimeThreadManager {
     /// record the runtime writes back at every turn end and reads for engine
     /// seeding. `None` in tests and hosts with no session store.
     sessions: Option<Arc<FileSessionStore>>,
+    /// Serializes this process's session-file writers. The metadata mirror
+    /// and the turn-end transcript write-back each do load → modify → save
+    /// of the whole file; run concurrently (an archive PATCH right behind
+    /// `interrupt_turn`), the mirror's save put back the pre-turn messages
+    /// and the completed turn vanished from the conversation record. The
+    /// lock is held across the blocking work, so the two writers compose.
+    session_write_lock: Arc<tokio::sync::Mutex<()>>,
     cancel_token: CancellationToken,
     task_manager: Arc<StdMutex<Option<crate::task_manager::SharedTaskManager>>>,
     automations: Arc<StdMutex<Option<crate::automation_manager::SharedAutomationManager>>>,
@@ -1506,6 +1513,7 @@ impl RuntimeThreadManager {
             event_tx,
             manager_cfg,
             sessions: None,
+            session_write_lock: Arc::new(tokio::sync::Mutex::new(())),
             cancel_token: CancellationToken::new(),
             task_manager: Arc::new(StdMutex::new(None)),
             automations: Arc::new(StdMutex::new(None)),
@@ -2300,7 +2308,11 @@ impl RuntimeThreadManager {
             return Ok(());
         }
         let thread = thread.clone();
+        // Held across the load → save: the turn-end write-back composes
+        // with this mirror instead of one save undoing the other.
+        let write_lock = self.session_write_lock.clone().lock_owned().await;
         tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+            let _write_lock = write_lock;
             let mut saved = match store.load_session(&thread.id) {
                 Ok(saved) => saved,
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -2914,7 +2926,11 @@ impl RuntimeThreadManager {
             u64::from(usage.input_tokens) + u64::from(usage.output_tokens)
         });
         let reported_model = reported_model.map(str::to_string);
+        // Held across the load → save, against the metadata mirror: its
+        // concurrent save used to put back the pre-turn transcript.
+        let write_lock = self.session_write_lock.clone().lock_owned().await;
         tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+            let _write_lock = write_lock;
             let mut saved = match store.load_session(&thread.id) {
                 Ok(existing) => {
                     let total = existing.metadata.total_tokens.saturating_add(turn_tokens);
