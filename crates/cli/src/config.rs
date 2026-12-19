@@ -4311,9 +4311,12 @@ fn apply_env_overrides(config: &mut Config) -> Result<()> {
     if let Ok(value) = app_env("HTTP_HEADERS")
         && let Err(err) = parse_http_headers(&value)
     {
-        return Err(err.context(format!(
-            "CODESMITH_HTTP_HEADERS is not in `Name=Value` form: {value:?}"
-        )));
+        // The value is never echoed: the variable carries request headers
+        // such as `Authorization=Bearer <token>`, and one malformed pair
+        // printed every secret in it to stderr and the file log.
+        return Err(err.context(
+            "CODESMITH_HTTP_HEADERS is not in `Name=Value` form",
+        ));
     }
     if let Ok(value) = app_env("HTTP_HEADERS")
         && let Ok(headers) = parse_http_headers(&value)
@@ -4949,13 +4952,15 @@ fn normalize_base_url(base: &str) -> String {
 
 fn parse_http_headers(raw: &str) -> Result<HashMap<String, String>> {
     let mut headers = HashMap::new();
-    for pair in raw.trim().split(',') {
+    for (index, pair) in raw.trim().split(',').enumerate() {
         let pair = pair.trim();
         if pair.is_empty() {
             continue;
         }
+        // An offending pair is named by position, never echoed: header
+        // values carry credentials.
         let Some((name, value)) = pair.split_once('=') else {
-            anyhow::bail!("invalid header pair '{pair}', expected name=value");
+            anyhow::bail!("invalid header pair #{} (expected name=value)", index + 1);
         };
         let name = name.trim();
         let value = value.trim();
@@ -8490,7 +8495,14 @@ http_headers = { "X-Model-Provider-Id" = "from-file" }
         }
         let err = Config::load(None, None).expect_err("a malformed header list fails loud");
         let err = format!("{err:#}");
-        assert!(err.contains("Authorization: Bearer abc"), "{err}");
+        assert!(err.contains("Name=Value"), "{err}");
+        // Found in the review: that error quoted the whole raw variable, so
+        // one malformed pair printed every credential in it to stderr and
+        // the file log. It names the pair, never the value.
+        assert!(
+            !err.contains("Bearer abc"),
+            "a header value must never reach the error: {err}"
+        );
         unsafe {
             env::remove_var("CODESMITH_HTTP_HEADERS");
         }
