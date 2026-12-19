@@ -4581,9 +4581,16 @@ impl HostAgentExecutor {
                                         // arrive during the hold are surfaced
                                         // immediately rather than waiting for
                                         // the next step's pre-request drain.
+                                        // Resume only when a message was actually
+                                        // pushed: a whitespace-only steer, or one
+                                        // the extension Input seam rewrote to
+                                        // whitespace, pushes nothing — resuming
+                                        // on it abandoned the wait for running
+                                        // children and bought a model round with
+                                        // no new input.
                                         let mut steer = steer;
                                         steer.text = steer.text.trim().to_string();
-                                        if !steer.text.is_empty()
+                                        let pushed = if !steer.text.is_empty()
                                             || !steer.image_paths.is_empty()
                                         {
                                             let status = format!(
@@ -4599,12 +4606,19 @@ impl HostAgentExecutor {
                                             // against the working set and wrapped in
                                             // `<turn_meta>` when the probe is present
                                             // (production); plain text otherwise.
-                                            if self.push_steer_message(steer, history).await {
+                                            let pushed =
+                                                self.push_steer_message(steer, history).await;
+                                            if pushed {
                                                 self.emit_status(status).await;
                                             }
+                                            pushed
+                                        } else {
+                                            false
+                                        };
+                                        if pushed {
+                                            step += 1;
+                                            continue 'step;
                                         }
-                                        step += 1;
-                                        continue 'step;
                                     }
                                     _ = tokio::time::sleep(SUBAGENT_HOLD_RECHECK_INTERVAL) => {
                                         let still_running = match &self.subagent_api {
