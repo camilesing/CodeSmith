@@ -1638,14 +1638,11 @@ async fn flush_queue_into_turn(
             state.queued_messages.push(text.clone());
         }
     }
-    if sent.len() > state.queued_messages.len() {
+    let delivered = sent.len() - state.queued_messages.len();
+    if delivered > 0 {
         println!(
             "{}",
-            format!(
-                "→ sent {} queued message(s) to the running turn",
-                sent.len()
-            )
-            .dimmed()
+            format!("→ sent {delivered} queued message(s) to the running turn").dimmed()
         );
     }
 }
