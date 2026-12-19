@@ -8698,16 +8698,26 @@ fn reload_times_out_drain_and_continues() {
 
 struct ScopedHome {
     previous: Option<std::ffi::OsString>,
+    previous_codesmith_home: Option<std::ffi::OsString>,
 }
 
 impl ScopedHome {
+    /// Redirect `HOME` and clear `CODESMITH_HOME` for the guard's lifetime:
+    /// `codesmith_home()` answers `$CODESMITH_HOME` first, so with it
+    /// exported in the shell the mods tests persisted their state into the
+    /// real `~/.codesmith` despite the redirected `HOME`.
     fn set(path: &std::path::Path) -> Self {
         let previous = std::env::var_os("HOME");
+        let previous_codesmith_home = std::env::var_os("CODESMITH_HOME");
         // Safety: serialized with lock_test_env(); restored in Drop.
         unsafe {
             std::env::set_var("HOME", path);
+            std::env::remove_var("CODESMITH_HOME");
         }
-        Self { previous }
+        Self {
+            previous,
+            previous_codesmith_home,
+        }
     }
 }
 
@@ -8719,6 +8729,9 @@ impl Drop for ScopedHome {
                 std::env::set_var("HOME", previous);
             } else {
                 std::env::remove_var("HOME");
+            }
+            if let Some(previous) = self.previous_codesmith_home.take() {
+                std::env::set_var("CODESMITH_HOME", previous);
             }
         }
     }
