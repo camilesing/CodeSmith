@@ -569,6 +569,7 @@ impl RhaiTurnExecutor {
                                 &mut next_handle,
                                 &mut loop_guard,
                                 &mut deferred_steers,
+                                deadline,
                             )
                             .await;
                         if let Some(stop) = answered {
@@ -622,6 +623,7 @@ impl RhaiTurnExecutor {
         next_handle: &mut u64,
         loop_guard: &mut LoopGuard,
         deferred_steers: &mut Vec<SteerInput>,
+        deadline: tokio::time::Instant,
     ) -> Option<StopReason> {
         match call {
             LoopCall::Llm { prompt } => {
@@ -748,7 +750,7 @@ impl RhaiTurnExecutor {
                 }
             },
             LoopCall::Eval { handle, timeout_ms } => {
-                match self.eval_child(handle, timeout_ms, children).await {
+                match self.eval_child(handle, timeout_ms, children, deadline).await {
                     Ok(eval) => {
                         let _ = reply.send(LoopReply::Eval(eval));
                         None
@@ -928,11 +930,22 @@ impl RhaiTurnExecutor {
         handle: u64,
         timeout_ms: u64,
         children: &mut HashMap<u64, tokio::task::JoinHandle<ChildTurnOutcome>>,
+        deadline: tokio::time::Instant,
     ) -> anyhow::Result<ChildEval> {
         let Some(mut task) = children.remove(&handle) else {
             anyhow::bail!("eval_child rejected: unknown handle {handle}");
         };
         let timeout = Duration::from_millis(timeout_ms.max(1));
+        // The script-supplied wait is capped at what is left of the serve's
+        // wall-clock budget: the loop's deadline arm is not polled while this
+        // call is served, so `eval_child(h, 86_400_000)` otherwise outlived
+        // the budget the module promises is absolute.
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let (timeout, budget_bound) = if remaining < timeout {
+            (remaining, true)
+        } else {
+            (timeout, false)
+        };
         match tokio::time::timeout(timeout, &mut task).await {
             Ok(Ok(outcome)) => Ok(ChildEval {
                 status: match outcome.status {
@@ -947,6 +960,11 @@ impl RhaiTurnExecutor {
             Ok(Err(join_err)) => anyhow::bail!("eval_child: child task failed: {join_err}"),
             Err(_) => {
                 task.abort();
+                if budget_bound {
+                    anyhow::bail!(
+                        "eval_child: the serve wall-clock budget ran out; child aborted"
+                    );
+                }
                 anyhow::bail!("eval_child: timed out after {timeout_ms}ms; child aborted");
             }
         }
