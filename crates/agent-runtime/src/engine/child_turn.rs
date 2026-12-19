@@ -415,7 +415,6 @@ pub async fn run_child_turn(spec: ChildTurnSpec) -> ChildTurnOutcome {
     let final_text = (status == ChildTurnStatus::Completed)
         .then(|| last_assistant_text(&messages[opening.min(messages.len())..]))
         .flatten();
-    unfinished.disarm();
     // The child's terminal record lands before the lease is released: a
     // reload/eviction drain that waits for the lease to drop can then rely
     // on the journal already naming a terminal status. Input delivered
@@ -439,6 +438,11 @@ pub async fn run_child_turn(spec: ChildTurnSpec) -> ChildTurnOutcome {
             })
             .await;
     }
+    // Disarmed only now: a drop at any of the awaits above (an `eval_child`
+    // timeout aborting the task) still finds the guard armed and writes the
+    // `Finished { Cancelled }` record — disarmed before them, the child
+    // journal was left without a terminal record.
+    unfinished.disarm();
     drop(built);
     drop(lease);
 
