@@ -1752,7 +1752,14 @@ fn append_shell_delta_output(
 /// consumed by a previous call. Degrades to `None` when the task is gone or
 /// the disk write fails; callers then simply omit the retrieval footer.
 async fn spill_task_full_output(context: &ToolContext, task_id: &str) -> Option<ShellSpillInfo> {
-    let detail = context.shell_manager.inspect_job(task_id).ok()?;
+    // `inspect_job` is a child process for a task-plane backend (`docker
+    // inspect`): on the blocking pool, like the foreground poll path.
+    let task_id_owned = task_id.to_string();
+    let detail = offload_manager_call(&context.shell_manager, move |manager| {
+        manager.inspect_job(&task_id_owned)
+    })
+    .await
+    .ok()?;
     if detail.snapshot.stale {
         // A stale (evicted / restart-orphanned) detail carries only the
         // stored tail — writing it under the task id would overwrite a
@@ -1878,8 +1885,11 @@ impl ToolSpec for ShellCancelTool {
         let manager = &context.shell_manager;
 
         if cancel_all {
-            let results = manager
-                .kill_running()
+            // `kill_running` / `kill` are child processes for a task-plane
+            // backend (`docker kill`): on the blocking pool, like the
+            // foreground paths.
+            let results = offload_manager_call(manager, |manager| manager.kill_running())
+                .await
                 .map_err(|err| ToolError::execution_failed(err.to_string()))?;
             if results.is_empty() {
                 return Ok(ToolResult {
@@ -1916,9 +1926,12 @@ impl ToolSpec for ShellCancelTool {
         }
 
         let task_id = required_task_id(&input)?;
-        let result = manager
-            .kill(task_id)
-            .map_err(|err| ToolError::execution_failed(err.to_string()))?;
+        let task_id_owned = task_id.to_string();
+        let result = offload_manager_call(manager, move |manager| {
+            manager.kill(&task_id_owned)
+        })
+        .await
+        .map_err(|err| ToolError::execution_failed(err.to_string()))?;
         let task_id = result
             .task_id
             .clone()
