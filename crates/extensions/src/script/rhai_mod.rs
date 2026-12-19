@@ -1047,8 +1047,21 @@ fn register_natives(
                 .ok_or_else(|| {
                     script_error("register_tool(): spec must include a string `description`")
                 })?;
+            // Object-rooted, like replace_tool's: the registry swaps a tool
+            // with a non-object schema for a FailClosedTool at assembly, so a
+            // mod that loads with one only learns of it when every call
+            // fails — the policy is to reject at capture instead.
             let schema = match spec.get("schema") {
-                Some(d) => dynamic_to_json(d).map_err(script_error)?,
+                Some(d) => {
+                    let json = dynamic_to_json(d).map_err(script_error)?;
+                    if json.get("type").and_then(|v| v.as_str()) != Some("object") {
+                        return Err(script_error(
+                            "register_tool(): `schema` must be object-rooted \
+                             ({\"type\": \"object\", ...})",
+                        ));
+                    }
+                    json
+                }
                 None => serde_json::json!({"type": "object"}),
             };
             {
