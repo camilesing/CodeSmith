@@ -152,6 +152,10 @@ impl ToolSpec for TicketReportTool {
                 self.agent_id
             )));
         }
+        // "Relayed" is claimed only when the parent was actually woken: the
+        // wake needs both a card and a wired parent channel, and the suffix
+        // used to follow the question alone.
+        let mut woke_parent = false;
         if let Some(card) = card
             && let Some(tx) = &self.parent_tx
         {
@@ -163,13 +167,14 @@ impl ToolSpec for TicketReportTool {
                 ),
                 context_patch: None,
             });
+            woke_parent = true;
         }
         let acknowledged = !matches!(state, ReportState::Progress);
         Ok(ToolResult::success(if acknowledged {
             format!(
                 "recorded {}; the coordinator sees it on the next board update{}",
                 state.as_str(),
-                if has_question {
+                if has_question && woke_parent {
                     " — your question was relayed"
                 } else {
                     ""
