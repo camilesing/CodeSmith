@@ -93,6 +93,33 @@ async function main() {
       `Refusing to delete outputDir ${outputDir}: it equals or contains buildDir ${buildDir}`,
     );
   }
+  // outputDir comes from argv and is removed recursively: it must be a leaf
+  // directory. `~ /tmp/staged`, `/ x` or swapped arguments passed the
+  // buildDir check above and deleted the home directory / repo root.
+  const cwd = process.cwd();
+  const home = process.env.HOME || "";
+  const inside = (parent, child) => {
+    const r = path.relative(parent, child);
+    return r === "" || (!r.startsWith("..") && !path.isAbsolute(r));
+  };
+  const shallow = outputDir.split(path.sep).filter(Boolean).length < 2;
+  const existing = await fs.stat(outputDir).catch(() => null);
+  const nonEmpty =
+    existing !== null &&
+    existing.isDirectory() &&
+    (await fs.readdir(outputDir)).length > 0 &&
+    path.basename(outputDir) !== "npm-release-assets";
+  if (
+    shallow ||
+    outputDir === cwd ||
+    inside(outputDir, cwd) ||
+    (home !== "" && (outputDir === home || inside(outputDir, home))) ||
+    nonEmpty
+  ) {
+    throw new Error(
+      `Refusing to delete outputDir ${outputDir}: it is the cwd, an ancestor of the cwd or HOME, a filesystem root, or a non-empty directory not named npm-release-assets`,
+    );
+  }
   // Clear stale assets from previous runs: mkdir alone leaves behind files
   // with no manifest entry, which a later upload could publish with
   // mismatched checksums.
