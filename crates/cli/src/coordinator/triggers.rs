@@ -34,6 +34,8 @@ use serde::{Deserialize, Serialize};
 /// off (GitHub itself only serves the last 50 per page anyway).
 const SEEN_RETAIN: usize = 500;
 const CARD_TEXT_LIMIT: usize = 200;
+/// Bound on one `gh api notifications` poll (tools/github.rs uses the same).
+const GH_POLL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// Resolved `[coordinator.trigger]` runtime settings.
 #[derive(Debug, Clone)]
@@ -297,13 +299,26 @@ pub async fn poll_github_notifications(
         codesmith_agent_runtime::dependencies::Gh::resolve().unwrap_or_else(|| "gh".to_string())
     });
     let workspace = workspace.to_path_buf();
-    let out = tokio::task::spawn_blocking(move || {
-        std::process::Command::new(&bin)
-            .args(["api", "notifications", "--paginate"])
-            .current_dir(&workspace)
-            .output()
-    })
+    // Bounded like every other `gh` call (tools/github.rs): a black-holed
+    // network or an auth-prompting `gh` never returned, so the poller took
+    // no further tick, logged nothing, and shutdown of it blocked — with a
+    // blocking-pool thread pinned.
+    let out = tokio::time::timeout(
+        GH_POLL_TIMEOUT,
+        tokio::task::spawn_blocking(move || {
+            std::process::Command::new(&bin)
+                .args(["api", "notifications", "--paginate"])
+                .current_dir(&workspace)
+                .output()
+        }),
+    )
     .await
+    .map_err(|_| {
+        anyhow::anyhow!(
+            "gh api notifications timed out after {}s",
+            GH_POLL_TIMEOUT.as_secs()
+        )
+    })?
     .map_err(|err| anyhow::anyhow!("gh poll worker failed: {err}"))?
     .map_err(|err| anyhow::anyhow!("failed to run gh: {err}"))?;
     if !out.status.success() {
