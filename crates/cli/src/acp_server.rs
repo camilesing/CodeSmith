@@ -212,7 +212,16 @@ pub async fn run_acp_server(config: Config, model: String) -> Result<()> {
             }
         }
     }
-
+    // Shutdown or EOF used to drop the server without `release`: every live
+    // session kept the merged MCP config — the user's servers' env vars and
+    // auth headers — in the temp dir indefinitely.
+    let live: Vec<AcpSession> = {
+        let mut sessions = lock_sessions(&server.shared.sessions);
+        sessions.drain().map(|(_, session)| session).collect()
+    };
+    for session in live {
+        release(session);
+    }
     Ok(())
 }
 
