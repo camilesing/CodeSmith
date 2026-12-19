@@ -661,16 +661,47 @@ fn value_end_at(lower: &str, value_start: usize, escaped_open: bool) -> usize {
         .unwrap_or(lower.len())
 }
 
-/// Read up to `max_bytes` of a reqwest Response body and produce a single-line
-/// excerpt suitable for an error message. Best-effort — if the body can't be
-/// read, returns the literal string `<no body>`.
+/// Read just enough of a reqwest Response body to produce a single-line
+/// excerpt of up to `max_bytes` characters for an error message, then stop:
+/// an error response has no bound on its size (a misbehaving server can
+/// stream forever), so the body is never buffered whole. Best-effort — if
+/// nothing can be read, returns the literal string `<no body>`.
 async fn bounded_body_excerpt(response: reqwest::Response, max_bytes: usize) -> String {
-    let body_text = response.text().await.unwrap_or_default();
-    if body_text.is_empty() {
+    // Four bytes is the widest UTF-8 scalar, so this many bytes always
+    // cover `max_bytes` characters.
+    let byte_cap = max_bytes.saturating_mul(4);
+    let mut response = response;
+    let mut buf: Vec<u8> = Vec::new();
+    let mut truncated = false;
+    while buf.len() < byte_cap {
+        match response.chunk().await {
+            Ok(Some(chunk)) => {
+                let room = byte_cap - buf.len();
+                if chunk.len() > room {
+                    buf.extend_from_slice(&chunk[..room]);
+                    truncated = true;
+                    break;
+                }
+                buf.extend_from_slice(&chunk);
+            }
+            Ok(None) => break,
+            Err(_) => break,
+        }
+    }
+    if buf.is_empty() {
         return "<no body>".to_string();
     }
-    let trimmed: String = body_text.chars().take(max_bytes).collect();
-    let suffix = if body_text.len() > trimmed.len() {
+    // The cap filled exactly on a chunk boundary: one more read decides
+    // whether anything follows.
+    if !truncated
+        && buf.len() >= byte_cap
+        && matches!(response.chunk().await, Ok(Some(_)))
+    {
+        truncated = true;
+    }
+    let text = String::from_utf8_lossy(&buf);
+    let trimmed: String = text.chars().take(max_bytes).collect();
+    let suffix = if truncated || text.chars().nth(max_bytes).is_some() {
         "…"
     } else {
         ""
