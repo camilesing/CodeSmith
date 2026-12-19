@@ -1786,7 +1786,10 @@ pub(crate) fn collect_git_diff(workspace: &Path, exclude_path: Option<&str>) -> 
             String::from_utf8_lossy(&output.stderr).trim()
         );
     }
-    String::from_utf8(output.stdout).context("git diff output was not valid UTF-8")
+    // Lossy: git emits raw bytes for text files without NULs, so one
+    // Latin-1 source file in the repo made the whole export fail after the
+    // agent run had completed, losing the prediction.
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 pub(crate) fn upsert_swebench_jsonl(
