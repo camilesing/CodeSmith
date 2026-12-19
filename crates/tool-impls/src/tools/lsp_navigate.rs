@@ -347,12 +347,33 @@ fn path_from_uri(uri: &str) -> Option<PathBuf> {
     // a remote authority is not a local path, and accepting it silently
     // decodes to a wrong (relative) path.
     let path = match rest.split_once('/') {
-        Some(("", path)) | Some(("localhost", path)) => format!("/{path}"),
+        Some(("", path)) | Some(("localhost", path)) => {
+            // The transport encoder writes a Windows drive as the first
+            // path segment (`file:///C%3A/Users/x`): heading the path with
+            // that decoded drive gives `C:/Users/x`, not `/C:/Users/x`.
+            let (head, tail) = path.split_once('/').unwrap_or((path, ""));
+            let decoded_head = percent_decode_path(head);
+            if is_windows_drive(&decoded_head) {
+                if tail.is_empty() {
+                    decoded_head
+                } else {
+                    format!("{decoded_head}/{tail}")
+                }
+            } else {
+                format!("/{path}")
+            }
+        }
         _ => return None,
     };
     // Drop any query/fragment before percent-decoding.
     let path = path.split(['#', '?']).next().unwrap_or("");
     Some(PathBuf::from(percent_decode_path(path)))
+}
+
+/// A Windows drive designator: one ASCII letter and a colon (`C:`).
+fn is_windows_drive(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
 }
 
 /// Best-effort `%XX` decoding; invalid escapes stay literal.
@@ -688,5 +709,21 @@ mod tests {
             Some(Path::new("/tmp/my file.rs"))
         );
         assert!(path_from_uri("https://example.com/x").is_none());
+    }
+
+    /// Found in the review: the transport encoder writes a Windows drive
+    /// as the first path segment (`file:///C%3A/Users/x`), which decoded to
+    /// the root-relative `/C:/Users/x` — so every navigation on Windows
+    /// opened a path that does not exist.
+    #[test]
+    fn uri_decoding_rebuilds_a_windows_drive_path() {
+        assert_eq!(
+            path_from_uri("file:///C%3A/Users/x/proj/src/lib.rs").as_deref(),
+            Some(Path::new("C:/Users/x/proj/src/lib.rs"))
+        );
+        assert_eq!(
+            path_from_uri("file://localhost/D%3A/work%20dir").as_deref(),
+            Some(Path::new("D:/work dir"))
+        );
     }
 }
