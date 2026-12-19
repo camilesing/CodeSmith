@@ -2400,7 +2400,11 @@ async fn handle_approval(
                         "{}",
                         format!("✗ could not deliver the feedback: {err}").red()
                     );
-                    state.queued_messages.push(feedback);
+                    state.queued_messages.push(feedback.clone());
+                    // Durable like every other enqueue (the Queue and SendNow
+                    // paths journal at enqueue): a crash before the next turn
+                    // boundary lost the text the prompt said was kept.
+                    let _ = super::inbox_journal::journal_enqueue(state, &feedback).await;
                 }
             }
         }
