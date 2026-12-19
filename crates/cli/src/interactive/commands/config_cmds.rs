@@ -211,9 +211,29 @@ pub fn set_config_value(state: &mut ReplState, key: &str, value: &str, persist: 
                 );
             }
         }
+        "api_key" => {
+            // Never taken from the prompt line: `/config api_key sk-… --save`
+            // wrote the plaintext key to config.toml, echoed it, and kept the
+            // typed line in the REPL history on disk. `codesmith auth set`
+            // reads the key from stdin.
+            println!(
+                "{} use `codesmith auth set` — it reads the key from stdin; /config does not take api_key",
+                "✗".red()
+            );
+        }
         "base_url" => {
             if value.trim().is_empty() {
                 println!("{} base_url cannot be empty", "✗".red());
+                return;
+            }
+            // Like every other non-live key, base_url is written only with
+            // `--save`: a value typed to try it used to rewrite config.toml
+            // (and drop its comments) for good.
+            if !persist {
+                println!(
+                    "{} base_url is not live-settable in the REPL; append --save to persist it to config.toml",
+                    "✗".red()
+                );
                 return;
             }
             match crate::interactive::commands::auto_route::persist_root_string_key(
