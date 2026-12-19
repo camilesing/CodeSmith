@@ -2382,7 +2382,12 @@ async fn run_automation(
     State(state): State<RuntimeApiState>,
     Path(id): Path<String>,
 ) -> Result<Json<AutomationRunRecord>, ApiError> {
-    let manager = state.automations.lock().await;
+    // Off the worker: the run record is an fsync write made while the task
+    // is enqueued, under the manager lock — the same path `automation_call`
+    // and the scheduler take, so neither a runtime worker nor a scheduler
+    // tick waits on the disk write (the inline call held the tokio lock
+    // across the await and blocked the scheduler's `blocking_lock`).
+    let manager = crate::automation_manager::wrap_automation_manager(state.automations.clone());
     let task_manager = wrap_task_manager(state.task_manager.clone());
     let run = manager
         .run_now(&id, &task_manager)
