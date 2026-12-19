@@ -3296,8 +3296,12 @@ async fn spawn_team_teammate_in_process(
     let mut teammate_context = runtime.context.clone();
     teammate_context.cwd = cwd.clone();
     teammate_context.runtime.team_sender = Some(agent_name.clone());
+    // `runtime` is already the leader's background child (depth + 1): a
+    // second `child_runtime()` here made the teammate depth + 2, so every
+    // teammate prompt failed the depth check under `max_spawn_depth = 2`
+    // and no teammate could ever spawn a sub-agent.
     let mut teammate_runtime = runtime
-        .child_runtime()
+        .clone()
         .with_cancel_token(cancel_token.clone());
     teammate_runtime.context = teammate_context.clone();
     if let Some(model) = effective_model.as_ref() {
