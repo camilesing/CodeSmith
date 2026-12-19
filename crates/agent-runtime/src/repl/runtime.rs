@@ -786,7 +786,10 @@ impl Drop for PythonRuntime {
 fn rlm_staging_dir(context_path: &Path) -> Option<PathBuf> {
     let dir = context_path.parent()?;
     dir.file_name()
-        .is_some_and(|name| name.to_string_lossy().starts_with(crate::rlm::session::RLM_CTX_DIR_PREFIX))
+        .is_some_and(|name| {
+            name.to_string_lossy()
+                .starts_with(crate::rlm::session::RLM_CTX_DIR_PREFIX)
+        })
         .then(|| dir.to_path_buf())
 }
 

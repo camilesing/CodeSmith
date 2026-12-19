@@ -693,10 +693,7 @@ async fn bounded_body_excerpt(response: reqwest::Response, max_bytes: usize) -> 
     }
     // The cap filled exactly on a chunk boundary: one more read decides
     // whether anything follows.
-    if !truncated
-        && buf.len() >= byte_cap
-        && matches!(response.chunk().await, Ok(Some(_)))
-    {
+    if !truncated && buf.len() >= byte_cap && matches!(response.chunk().await, Ok(Some(_))) {
         truncated = true;
     }
     let text = String::from_utf8_lossy(&buf);

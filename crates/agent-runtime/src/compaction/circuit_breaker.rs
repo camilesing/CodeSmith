@@ -90,9 +90,7 @@ impl CompactionCircuitBreaker {
     pub fn should_attempt(&self) -> bool {
         match self.state {
             BreakerState::Closed => true,
-            BreakerState::Open { tripped_at } => {
-                tripped_at.elapsed() >= self.recovery_timeout
-            }
+            BreakerState::Open { tripped_at } => tripped_at.elapsed() >= self.recovery_timeout,
             BreakerState::HalfOpen => false,
         }
     }
@@ -421,8 +419,14 @@ mod tests {
         std::thread::sleep(Duration::from_millis(200));
 
         assert!(breaker.should_attempt(), "first gate");
-        assert!(breaker.should_attempt(), "still admitted after an abandoned trigger");
-        assert!(breaker.begin_probe(), "the committed attempt takes the probe");
+        assert!(
+            breaker.should_attempt(),
+            "still admitted after an abandoned trigger"
+        );
+        assert!(
+            breaker.begin_probe(),
+            "the committed attempt takes the probe"
+        );
         assert!(!breaker.should_attempt(), "pending probe refuses the gate");
         assert!(!breaker.begin_probe(), "and a second attempt");
     }
@@ -465,10 +469,7 @@ mod tests {
 
         assert!(breaker.begin_probe(), "first call admits the probe");
         assert!(!breaker.begin_probe(), "second call is refused");
-        assert!(
-            !breaker.begin_probe(),
-            "still refused without an outcome"
-        );
+        assert!(!breaker.begin_probe(), "still refused without an outcome");
 
         // The probe's outcome resolves the state either way.
         breaker.record_success();

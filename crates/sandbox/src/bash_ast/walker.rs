@@ -261,8 +261,7 @@ impl<'a> Walker<'a> {
                     // node that emits no segment. A substitution in its
                     // text (`<<< "$(cmd)"`) still runs, so it flattens.
                     subst_in_redirect |= self.subtree_has_kind(child, "command_substitution");
-                    proc_subst_in_redirect |=
-                        self.subtree_has_kind(child, "process_substitution");
+                    proc_subst_in_redirect |= self.subtree_has_kind(child, "process_substitution");
                     self.walk_nested(child, None);
                 }
                 _ => body = Some(child),

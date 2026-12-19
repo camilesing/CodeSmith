@@ -1278,7 +1278,11 @@ mod placer_tests {
             .unwrap()
             .map(|entry| entry.unwrap().file_name())
             .collect();
-        assert_eq!(entries, vec![dest.file_name().unwrap()], "no staging file left behind");
+        assert_eq!(
+            entries,
+            vec![dest.file_name().unwrap()],
+            "no staging file left behind"
+        );
     }
 
     /// A reinstall must not rewrite the installed file in place: the

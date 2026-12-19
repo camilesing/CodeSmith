@@ -77,7 +77,9 @@ impl ToolSpec for ImageOcrTool {
         // A model-chosen image has no bound on its size; the cap keeps a
         // pathological file from pinning a blocking thread and memory.
         let bytes = std::fs::metadata(&image_path)
-            .map_err(|e| ToolError::execution_failed(format!("image_ocr: {}: {e}", image_path.display())))?
+            .map_err(|e| {
+                ToolError::execution_failed(format!("image_ocr: {}: {e}", image_path.display()))
+            })?
             .len();
         if bytes > MAX_OCR_IMAGE_BYTES {
             return Err(ToolError::invalid_input(format!(
@@ -101,14 +103,12 @@ impl ToolSpec for ImageOcrTool {
         // the tool call) indefinitely.
         match codesmith_agent_runtime::dependencies::resolve_tesseract() {
             Some(tesseract) => {
-                let text = tokio::time::timeout(
-                    TESSERACT_TIMEOUT,
-                    run_tesseract(&tesseract, &image_path),
-                )
-                .await
-                .map_err(|_| ToolError::Timeout {
-                    seconds: TESSERACT_TIMEOUT.as_secs(),
-                })??;
+                let text =
+                    tokio::time::timeout(TESSERACT_TIMEOUT, run_tesseract(&tesseract, &image_path))
+                        .await
+                        .map_err(|_| ToolError::Timeout {
+                            seconds: TESSERACT_TIMEOUT.as_secs(),
+                        })??;
                 Ok(ToolResult::success(text))
             }
             None => Err(ToolError::execution_failed(

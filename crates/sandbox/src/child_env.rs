@@ -251,7 +251,11 @@ fn is_allowed_mcp_env_key(key: &OsStr) -> bool {
         // before uv 0.4.23); both spellings stay excluded.
         if matches!(
             normalized.as_str(),
-            "UV_INDEX" | "UV_INDEX_URL" | "UV_EXTRA_INDEX_URL" | "UV_DEFAULT_INDEX" | "UV_FIND_LINKS"
+            "UV_INDEX"
+                | "UV_INDEX_URL"
+                | "UV_EXTRA_INDEX_URL"
+                | "UV_DEFAULT_INDEX"
+                | "UV_FIND_LINKS"
         ) {
             return false;
         }

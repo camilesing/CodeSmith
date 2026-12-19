@@ -1927,11 +1927,9 @@ impl ToolSpec for ShellCancelTool {
 
         let task_id = required_task_id(&input)?;
         let task_id_owned = task_id.to_string();
-        let result = offload_manager_call(manager, move |manager| {
-            manager.kill(&task_id_owned)
-        })
-        .await
-        .map_err(|err| ToolError::execution_failed(err.to_string()))?;
+        let result = offload_manager_call(manager, move |manager| manager.kill(&task_id_owned))
+            .await
+            .map_err(|err| ToolError::execution_failed(err.to_string()))?;
         let task_id = result
             .task_id
             .clone()

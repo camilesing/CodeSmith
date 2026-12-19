@@ -750,7 +750,10 @@ impl RhaiTurnExecutor {
                 }
             },
             LoopCall::Eval { handle, timeout_ms } => {
-                match self.eval_child(handle, timeout_ms, children, deadline).await {
+                match self
+                    .eval_child(handle, timeout_ms, children, deadline)
+                    .await
+                {
                     Ok(eval) => {
                         let _ = reply.send(LoopReply::Eval(eval));
                         None
@@ -961,9 +964,7 @@ impl RhaiTurnExecutor {
             Err(_) => {
                 task.abort();
                 if budget_bound {
-                    anyhow::bail!(
-                        "eval_child: the serve wall-clock budget ran out; child aborted"
-                    );
+                    anyhow::bail!("eval_child: the serve wall-clock budget ran out; child aborted");
                 }
                 anyhow::bail!("eval_child: timed out after {timeout_ms}ms; child aborted");
             }

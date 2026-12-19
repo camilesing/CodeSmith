@@ -104,8 +104,10 @@ This is an internal runtime event, not user input.{middle}\n\
 /// prefix followed by the kind attribute. Lets transcript readers key on a
 /// kind without parsing the envelope.
 pub(crate) fn is_runtime_event_of(text: &str, kind: RuntimeEventKind) -> bool {
-    text.strip_prefix(RUNTIME_EVENT_PREFIX)
-        .is_some_and(|rest| rest.trim_start().starts_with(&format!("kind=\"{}\"", kind.as_str())))
+    text.strip_prefix(RUNTIME_EVENT_PREFIX).is_some_and(|rest| {
+        rest.trim_start()
+            .starts_with(&format!("kind=\"{}\"", kind.as_str()))
+    })
 }
 
 #[cfg(test)]

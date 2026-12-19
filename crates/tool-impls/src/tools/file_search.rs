@@ -583,7 +583,11 @@ mod tests {
         // Found in the review: the `dir/**` defaults matched only at the
         // search base, so a nested build directory was searched and its
         // files rode a default search into the transcript.
-        let nested_node = root.join("packages").join("x").join("node_modules").join("pkg");
+        let nested_node = root
+            .join("packages")
+            .join("x")
+            .join("node_modules")
+            .join("pkg");
         std::fs::create_dir_all(&nested_node).expect("mkdir nested node_modules");
         std::fs::write(nested_node.join("needle.txt"), "no\n").expect("write");
         let nested_target = root.join("crates").join("x").join("target");

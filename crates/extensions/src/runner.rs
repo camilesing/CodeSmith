@@ -3017,14 +3017,18 @@ mod tests {
             codesmith_agent::provider::SharedProviderRegistry::new(),
             RegistrationOrigin::CompiledIn,
         );
-        compiled.disable_command("model".into()).expect("queue compiled-in");
+        compiled
+            .disable_command("model".into())
+            .expect("queue compiled-in");
         let script = crate::api::StubExtensionApi::new(
             runner.generation_arc(),
             runner.pending.clone(),
             codesmith_agent::provider::SharedProviderRegistry::new(),
             RegistrationOrigin::Script,
         );
-        script.disable_command("model".into()).expect("queue script");
+        script
+            .disable_command("model".into())
+            .expect("queue script");
         runner.bind_core(Arc::new(Ctx { generation: 1 }));
         assert!(runner.is_builtin_command_disabled("model"));
 

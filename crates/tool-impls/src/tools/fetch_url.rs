@@ -321,9 +321,7 @@ impl ToolSpec for FetchUrlTool {
                     );
                 }
                 Err(reason) => {
-                    response.message = Some(format!(
-                        "{reason}; returning the page text instead."
-                    ));
+                    response.message = Some(format!("{reason}; returning the page text instead."));
                 }
             }
         }

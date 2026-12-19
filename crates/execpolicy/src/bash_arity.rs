@@ -382,7 +382,10 @@ impl BashArityDict {
         // to their target (`>file`, `a>b`), and a quoted `>` inside an
         // argument cannot be told apart here — so any `<`/`>` refuses the
         // match and the command falls to the approval path.
-        if command_tokens.iter().any(|token| token.contains(['<', '>'])) {
+        if command_tokens
+            .iter()
+            .any(|token| token.contains(['<', '>']))
+        {
             return false;
         }
 

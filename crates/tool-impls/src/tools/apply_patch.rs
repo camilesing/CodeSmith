@@ -1185,38 +1185,40 @@ fn apply_pending_writes_blocking(pending: &[PendingWrite]) -> Result<(), ToolErr
             }
             Ok(())
         });
-        let result = unchanged.and_then(|()| if let Some(content) = entry.content.as_ref() {
-            // A failed directory creation is a write failure like any other:
-            // it used to return before `result` existed, so the rollback
-            // below never ran and the entries before it stayed applied.
-            let prepared = entry.path.parent().map_or(Ok(()), |parent| {
-                fs::create_dir_all(parent).map_err(|e| {
-                    ToolError::execution_failed(format!(
-                        "Failed to create directory {}: {}",
-                        parent.display(),
-                        e
-                    ))
+        let result = unchanged.and_then(|()| {
+            if let Some(content) = entry.content.as_ref() {
+                // A failed directory creation is a write failure like any other:
+                // it used to return before `result` existed, so the rollback
+                // below never ran and the entries before it stayed applied.
+                let prepared = entry.path.parent().map_or(Ok(()), |parent| {
+                    fs::create_dir_all(parent).map_err(|e| {
+                        ToolError::execution_failed(format!(
+                            "Failed to create directory {}: {}",
+                            parent.display(),
+                            e
+                        ))
+                    })
+                });
+                prepared.and_then(|()| {
+                    fs::write(&entry.path, content).map_err(|e| {
+                        ToolError::execution_failed(format!(
+                            "Failed to write {}: {}",
+                            entry.path.display(),
+                            e
+                        ))
+                    })
                 })
-            });
-            prepared.and_then(|()| {
-                fs::write(&entry.path, content).map_err(|e| {
+            } else if entry.path.exists() {
+                fs::remove_file(&entry.path).map_err(|e| {
                     ToolError::execution_failed(format!(
-                        "Failed to write {}: {}",
+                        "Failed to delete {}: {}",
                         entry.path.display(),
                         e
                     ))
                 })
-            })
-        } else if entry.path.exists() {
-            fs::remove_file(&entry.path).map_err(|e| {
-                ToolError::execution_failed(format!(
-                    "Failed to delete {}: {}",
-                    entry.path.display(),
-                    e
-                ))
-            })
-        } else {
-            Ok(())
+            } else {
+                Ok(())
+            }
         });
 
         if let Err(err) = result {
@@ -1619,7 +1621,8 @@ mod tests {
             original: Some("before\n".into()),
         }];
 
-        let err = apply_pending_writes_blocking(&pending).expect_err("changed since the patch was computed");
+        let err = apply_pending_writes_blocking(&pending)
+            .expect_err("changed since the patch was computed");
 
         assert!(
             format!("{err}").contains("changed since the patch was computed"),

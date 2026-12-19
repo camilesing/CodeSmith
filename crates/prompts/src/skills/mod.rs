@@ -2101,7 +2101,10 @@ mod tests {
     // Windows gates directory symlinks behind a privilege standard
     // runners lack; an `ignore` with its reason keeps that visible where
     // an early `return` reported `ok` with nothing asserted.
-    #[cfg_attr(windows, ignore = "creating a directory symlink needs SeCreateSymbolicLinkPrivilege")]
+    #[cfg_attr(
+        windows,
+        ignore = "creating a directory symlink needs SeCreateSymbolicLinkPrivilege"
+    )]
     #[test]
     fn discover_follows_symlinked_skill_directories() {
         let tmpdir = TempDir::new().unwrap();
@@ -2123,7 +2126,10 @@ mod tests {
     }
 
     #[cfg(any(unix, windows))]
-    #[cfg_attr(windows, ignore = "creating a directory symlink needs SeCreateSymbolicLinkPrivilege")]
+    #[cfg_attr(
+        windows,
+        ignore = "creating a directory symlink needs SeCreateSymbolicLinkPrivilege"
+    )]
     #[test]
     fn discover_dedupes_symlink_cycles_by_canonical_directory() {
         let tmpdir = TempDir::new().unwrap();

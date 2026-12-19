@@ -117,7 +117,10 @@ pub fn is_bundled_skill_name(name: &str) -> bool {
 /// limitation: a hand-written SKILL.md that also redeclares the bundled
 /// name is indistinguishable from our install.
 fn looks_like_our_install(target_dir: &Path, name: &str) -> bool {
-    if target_dir.join(super::install::INSTALLED_FROM_MARKER).exists() {
+    if target_dir
+        .join(super::install::INSTALLED_FROM_MARKER)
+        .exists()
+    {
         return false;
     }
     fs::read_to_string(target_dir.join("SKILL.md"))
@@ -533,7 +536,10 @@ mod tests {
             .expect("a skill bundled since v2");
         let dir = skill_dir(&tmp, victim.name);
         fs::create_dir_all(&dir).unwrap();
-        let installed = format!("---\nname: {}\ndescription: community build\n---\ninstalled body\n", victim.name);
+        let installed = format!(
+            "---\nname: {}\ndescription: community build\n---\ninstalled body\n",
+            victim.name
+        );
         fs::write(skill_file(&tmp, victim.name), &installed).unwrap();
         fs::write(
             dir.join(super::super::install::INSTALLED_FROM_MARKER),

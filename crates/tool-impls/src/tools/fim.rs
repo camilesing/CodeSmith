@@ -244,15 +244,11 @@ impl ToolSpec for FimEditTool {
         tokio::task::spawn_blocking(move || {
             codesmith_session::primitives::write_atomic(&write_path, write_content.as_bytes())
         })
-            .await
-            .map_err(|e| ToolError::execution_failed(format!("FIM write task failed: {e}")))?
-            .map_err(|e| {
-                ToolError::execution_failed(format!(
-                    "Failed to write {}: {}",
-                    resolved.display(),
-                    e
-                ))
-            })?;
+        .await
+        .map_err(|e| ToolError::execution_failed(format!("FIM write task failed: {e}")))?
+        .map_err(|e| {
+            ToolError::execution_failed(format!("Failed to write {}: {}", resolved.display(), e))
+        })?;
 
         let mut message = format!(
             "FIM edit applied to `{path}`. Generated {generated_len} chars between prefix_anchor end (byte {prefix_end}) and suffix_anchor start (byte {suffix_start}).",

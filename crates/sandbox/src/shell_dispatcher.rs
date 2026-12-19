@@ -521,7 +521,10 @@ mod tests {
                     "{secret} survived {line:?}: {masked}"
                 );
             }
-            assert!(masked.contains("https://x"), "the URL must survive: {masked}");
+            assert!(
+                masked.contains("https://x"),
+                "the URL must survive: {masked}"
+            );
         }
     }
 

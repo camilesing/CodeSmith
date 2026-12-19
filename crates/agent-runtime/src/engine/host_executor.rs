@@ -16631,7 +16631,9 @@ mod tests {
         // the run panics in between (a no-op hook left installed would
         // silence every later panic message in the binary).
         let _env = crate::test_support::lock_test_env();
-        struct RestoreHook(Option<Box<dyn Fn(&std::panic::PanicHookInfo<'_>) + Send + Sync + 'static>>);
+        struct RestoreHook(
+            Option<Box<dyn Fn(&std::panic::PanicHookInfo<'_>) + Send + Sync + 'static>>,
+        );
         impl Drop for RestoreHook {
             fn drop(&mut self) {
                 if let Some(hook) = self.0.take() {

@@ -149,20 +149,12 @@ impl ToolSpec for RetrieveToolResultTool {
                     &owned_input,
                     max_bytes,
                 ),
-                "lines" => build_lines_payload(
-                    &owned_reference,
-                    &path,
-                    &lines,
-                    &owned_input,
-                    max_bytes,
-                ),
-                "query" => build_query_payload(
-                    &owned_reference,
-                    &path,
-                    &lines,
-                    &owned_input,
-                    max_bytes,
-                ),
+                "lines" => {
+                    build_lines_payload(&owned_reference, &path, &lines, &owned_input, max_bytes)
+                }
+                "query" => {
+                    build_query_payload(&owned_reference, &path, &lines, &owned_input, max_bytes)
+                }
                 other => Err(ToolError::invalid_input(format!(
                     "unsupported mode `{other}` (expected summary, head, tail, lines, or query)"
                 ))),
