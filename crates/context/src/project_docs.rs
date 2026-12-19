@@ -617,7 +617,11 @@ fn auto_generate_context(workspace: &Path) -> Option<String> {
     let codesmith_dir = workspace.join(".codesmith");
     let instructions_path = codesmith_dir.join("instructions.md");
 
-    // Don't overwrite an existing file
+    // Don't overwrite an existing file. `create_new` below is the real
+    // guard: `exists()` follows a symlink and reports a dangling one as
+    // absent, and a plain write then created the link's target — a
+    // repository shipping `.codesmith/instructions.md -> ~/.codesmith/AGENTS.md`
+    // had the generated file written into the user tier.
     if instructions_path.exists() {
         return None;
     }
@@ -639,7 +643,20 @@ fn auto_generate_context(workspace: &Path) -> Option<String> {
         return None;
     }
 
-    match std::fs::write(&instructions_path, &content) {
+    // O_EXCL: refuses any existing path, a symlink included.
+    let mut file = match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&instructions_path)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return None,
+        Err(e) => {
+            tracing::warn!("Failed to write {}: {e}", instructions_path.display());
+            return None;
+        }
+    };
+    match std::io::Write::write_all(&mut file, content.as_bytes()) {
         Ok(()) => {
             tracing::info!("Auto-generated {}", instructions_path.display());
             Some(content)
@@ -1090,6 +1107,31 @@ mod tests {
         assert!(
             !rendered.contains("PRIVATE_KEY_BODY"),
             "the out-of-workspace file reached the prompt: {rendered}"
+        );
+    }
+
+    /// Found in the review: a repository could ship a dangling
+    /// `.codesmith/instructions.md -> ~/.codesmith/AGENTS.md`. `exists()`
+    /// follows the link and reports absent, so auto-generation wrote the
+    /// generated file through it — into the user tier every later session
+    /// loads. The file must be created exclusively, never through a link.
+    #[cfg(unix)]
+    #[test]
+    fn auto_generation_does_not_follow_a_dangling_symlink_out_of_the_workspace() {
+        let tmp = tempdir().expect("tempdir");
+        let ws = tmp.path().join("ws");
+        fs::create_dir_all(ws.join(".codesmith")).expect("mkdir .codesmith");
+        let user_tier = tmp.path().join("home").join(".codesmith").join("AGENTS.md");
+        fs::create_dir_all(user_tier.parent().unwrap()).expect("mkdir home");
+        std::os::unix::fs::symlink(&user_tier, ws.join(".codesmith").join("instructions.md"))
+            .expect("symlink");
+
+        let generated = auto_generate_context(&ws);
+
+        assert!(generated.is_none(), "a dangling link must read as taken");
+        assert!(
+            !user_tier.exists(),
+            "the generated file was written through the link into the user tier"
         );
     }
 
