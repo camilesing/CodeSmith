@@ -213,7 +213,17 @@ fn resolve_interpreter(path: &Path) -> (String, Vec<String>) {
         // `env` is a special case: `#!/usr/bin/env node` → `node`
         // On Windows, `env` is not available, so extract the intended binary.
         if bin_name == "env" && !shebang_args.is_empty() {
-            return (shebang_args[0].clone(), shebang_args[1..].to_vec());
+            // `#!/usr/bin/env -S uv run --script`: `-S` is env's split flag,
+            // not the interpreter — it was spawned as the program and every
+            // call failed with "failed to spawn `-S``".
+            let args = if shebang_args[0] == "-S" {
+                &shebang_args[1..]
+            } else {
+                &shebang_args[..]
+            };
+            if let Some((program, rest)) = args.split_first() {
+                return (program.clone(), rest.to_vec());
+            }
         }
         if cfg!(windows) {
             return (bin_name.to_string(), shebang_args);
@@ -766,6 +776,20 @@ echo hello
             assert_eq!(interpreter, "/opt/custom/bin/tool-runner");
         }
         assert_eq!(args, vec!["--safe"]);
+    }
+
+    /// Found in the review: `#!/usr/bin/env -S uv run --script` spawned the
+    /// program `-S` (env's split flag) and every call failed.
+    #[test]
+    fn test_resolve_interpreter_handles_env_split_flag_shebang() {
+        let dir = TempDir::new().unwrap();
+        let script = dir.path().join("tool");
+        std::fs::write(&script, "#!/usr/bin/env -S uv run --script\n# name: tool\n").unwrap();
+
+        let (interpreter, args) = resolve_interpreter(&script);
+
+        assert_eq!(interpreter, "uv");
+        assert_eq!(args, vec!["run", "--script"]);
     }
 
     #[test]
