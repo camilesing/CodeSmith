@@ -7098,10 +7098,18 @@ pub(crate) async fn run_exec_agent(
                             Some(id)
                         }
                         Err(err) => {
-                            if output_format == ExecOutputFormat::Text && !json_output {
-                                eprintln!("warning: failed to save exec session: {err}");
+                            // Said in every format, and the stream carries
+                            // it too: in stream-json / --json the failure
+                            // was swallowed, the stream then named an unsaved
+                            // session in `session_capture` and `metadata`, and
+                            // `exec --resume <id>` failed on it.
+                            if output_format == ExecOutputFormat::StreamJson {
+                                emit_exec_stream_event(&ExecStreamEvent::Error {
+                                    error: format!("failed to save exec session: {err}"),
+                                })?;
                             }
-                            latest_session_id.clone()
+                            eprintln!("warning: failed to save exec session: {err}");
+                            None
                         }
                     }
                 } else {
