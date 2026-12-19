@@ -1343,6 +1343,16 @@ impl ExtensionRunner {
         m: Arc<crate::script::rhai_mod::RhaiMod>,
     ) -> Result<Vec<ExtensionError>, ExtensionError> {
         let _guard = self.transition_lock.lock().await;
+        // Fail before anything is queued: `load_as` splices the mod
+        // registrations into `pending`, and a later `bind_core` would flush
+        // them with no slot retained — the not-half-bound promise holds
+        // only when an unbound bind_mod queues nothing.
+        if self.context.lock().unwrap().is_none() {
+            return Err(ExtensionError::Config(
+                "extension runtime has no bound context — per-mod transitions require a bound session"
+                    .to_string(),
+            ));
+        }
         let id = m.metadata().id.to_string();
         let incumbent_at = self
             .mod_slots

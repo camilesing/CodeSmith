@@ -3530,6 +3530,15 @@ mod tests {
         assert!(result.is_err(), "got {result:?}");
         assert!(runner.retained_mod_ids().is_empty());
         assert!(runner.bound_tools().is_empty());
+        // Found in the review: the failed bind had already spliced the mod
+        // registrations into `pending`, so a later bind_core bound them with
+        // no slot retained — they could never be unloaded.
+        runner.bind_core(Arc::new(PerModCtx));
+        assert!(
+            runner.bound_tools().is_empty(),
+            "an unbound bind_mod must queue nothing ({} bound)",
+            runner.bound_tools().len()
+        );
     }
 
     // === Route A — register_provider(spec) ================================
