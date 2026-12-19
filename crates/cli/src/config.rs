@@ -4043,6 +4043,26 @@ fn provider_base_url_is_unset(config: &Config, provider: ApiProvider) -> bool {
         .all(|value| value.trim().is_empty())
 }
 
+/// The numeric `CODESMITH_*` overrides, with whether each is a float: an
+/// unparseable value fails `apply_env_overrides` instead of being dropped.
+const NUMERIC_ENV_OVERRIDES: &[(&str, bool)] = &[
+    ("MAX_SUBAGENTS", false),
+    ("CAPACITY_LOW_RISK_MAX", true),
+    ("CAPACITY_MEDIUM_RISK_MAX", true),
+    ("CAPACITY_SEVERE_MIN_SLACK", true),
+    ("CAPACITY_SEVERE_VIOLATION_RATIO", true),
+    ("CAPACITY_REFRESH_COOLDOWN_TURNS", false),
+    ("CAPACITY_REPLAN_COOLDOWN_TURNS", false),
+    ("CAPACITY_MAX_REPLAY_PER_TURN", false),
+    ("CAPACITY_MIN_TURNS_BEFORE_GUARDRAIL", false),
+    ("CAPACITY_PROFILE_WINDOW", false),
+    ("CAPACITY_PRIOR_CHAT", true),
+    ("CAPACITY_PRIOR_REASONER", true),
+    ("CAPACITY_PRIOR_V4_PRO", true),
+    ("CAPACITY_PRIOR_V4_FLASH", true),
+    ("CAPACITY_FALLBACK_DEFAULT_PRIOR", true),
+];
+
 fn apply_env_overrides(config: &mut Config) -> Result<()> {
     if let Ok(value) = codesmith_env_var("CODESMITH_PROVIDER") {
         config.provider = Some(value);
@@ -4588,8 +4608,28 @@ fn apply_env_overrides(config: &mut Config) -> Result<()> {
     if let Ok(value) = app_env("REQUIREMENTS_PATH") {
         config.requirements_path = Some(value);
     }
+    // A numeric override that does not parse is refused, not skipped: the
+    // `if let Ok(parsed)` arms below silently kept the config-file/default
+    // value for `MAX_SUBAGENTS=ten`, where the framework's own env parsing
+    // errors for the same class (never a silent fallback to config.toml).
+    for (name, is_float) in NUMERIC_ENV_OVERRIDES {
+        if let Ok(value) = app_env(name)
+            && !value.trim().is_empty()
+        {
+            let valid = if *is_float {
+                value.trim().parse::<f64>().is_ok()
+            } else {
+                value.trim().parse::<u64>().is_ok()
+            };
+            if !valid {
+                return Err(anyhow::anyhow!(
+                    "CODESMITH_{name} is not a valid number: {value:?}"
+                ));
+            }
+        }
+    }
     if let Ok(value) = app_env("MAX_SUBAGENTS")
-        && let Ok(parsed) = value.parse::<usize>()
+        && let Ok(parsed) = value.trim().parse::<usize>()
     {
         config.max_subagents = Some(parsed.clamp(1, MAX_SUBAGENTS));
     }
