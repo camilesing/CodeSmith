@@ -74,6 +74,22 @@ pub fn normalize_path_candidate(candidate: &str, workspace: Option<&Path>) -> Op
     None
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn repo_relative_look_needs_a_directory_and_an_extension() {
+        // Found in the review: the last arm ended in
+        // `rsplit('.').next().is_some()`, which holds for any non-empty
+        // string, so every slashed string — a nonexistent `a/b` included —
+        // read as repo-relative and filled the path signatures with noise.
+        assert!(looks_repo_relative("src/main.rs"));
+        assert!(looks_repo_relative("docs/guide.md"));
+        assert!(!looks_repo_relative("a/b"));
+    }
+}
+
 pub fn looks_repo_relative(path: &str) -> bool {
     matches!(
         path,
@@ -90,7 +106,14 @@ pub fn looks_repo_relative(path: &str) -> bool {
         || path.starts_with("benches/")
         || path.starts_with("crates/")
         || path.starts_with(".github/")
-        || (path.contains('/') && path.rsplit('.').next().is_some())
+        // A directory plus a file extension. `rsplit('.').next()` is
+        // `Some` for any non-empty string, so this arm used to accept every
+        // slashed string — a nonexistent `a/b` included.
+        || (path.contains('/')
+            && path
+                .rsplit('/')
+                .next()
+                .is_some_and(|last| last.contains('.')))
 }
 
 pub fn extract_paths_from_text(text: &str, workspace: Option<&Path>) -> Vec<String> {
