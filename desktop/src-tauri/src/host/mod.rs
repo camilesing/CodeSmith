@@ -154,9 +154,20 @@ impl HostState {
     /// aborted streams (a cancelled mux stream never reaches its own removal)
     /// are pruned here and in `push_event_frame`.
     pub async fn push_live(&self, endpoint: &str, frame: Value) {
-        let mut sinks = self.live_sinks.lock().await;
-        sinks.retain(|_, (_, tx)| !tx.is_closed());
-        for (_, tx) in sinks.values().filter(|(ep, _)| ep == endpoint) {
+        // Senders are snapshotted and the lock released before any send: a
+        // consumer that stops reading fills its bounded channel, and the
+        // send parked forever WITH the registry lock held — every other
+        // push (and `$events/result`) queued behind one stalled page.
+        let targets: Vec<_> = {
+            let mut sinks = self.live_sinks.lock().await;
+            sinks.retain(|_, (_, tx)| !tx.is_closed());
+            sinks
+                .values()
+                .filter(|(ep, _)| ep == endpoint)
+                .map(|(_, tx)| tx.clone())
+                .collect()
+        };
+        for tx in targets {
             let _ = tx.send(frame.clone()).await;
         }
     }
@@ -164,10 +175,14 @@ impl HostState {
     /// Push one frame to every open `$events` sink. `true` when at least one
     /// sink took it (a waterfall with no sink would hang the turn).
     pub async fn push_event_frame(&self, frame: Value) -> bool {
-        let mut sinks = self.event_sinks.lock().await;
-        sinks.retain(|_, tx| !tx.is_closed());
+        // Snapshot under the lock, send outside it (see `push_live`).
+        let targets: Vec<_> = {
+            let mut sinks = self.event_sinks.lock().await;
+            sinks.retain(|_, tx| !tx.is_closed());
+            sinks.values().map(|tx| tx.clone()).collect()
+        };
         let mut delivered = false;
-        for tx in sinks.values() {
+        for tx in targets {
             if tx.send(frame.clone()).await.is_ok() {
                 delivered = true;
             }
