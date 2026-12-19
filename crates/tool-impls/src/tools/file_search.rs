@@ -241,13 +241,15 @@ fn parse_exclude_patterns(input: &Value) -> Vec<String> {
             .collect();
     }
 
+    // Directory defaults match at any depth: `dir/**` alone matched only
+    // at the search base, so `packages/x/node_modules/…` was searched.
     [
-        "target/**",
-        "node_modules/**",
-        ".git/**",
-        "DerivedData/**",
-        "dist/**",
-        "build/**",
+        "**/target/**",
+        "**/node_modules/**",
+        "**/.git/**",
+        "**/DerivedData/**",
+        "**/dist/**",
+        "**/build/**",
         "*.lock",
         "*.plist",
         // Credential files — same default set as `grep_files`: live secrets
@@ -262,7 +264,7 @@ fn parse_exclude_patterns(input: &Value) -> Vec<String> {
         "id_ecdsa*",
         ".netrc",
         ".npmrc",
-        ".aws/**",
+        "**/.aws/**",
     ]
     .into_iter()
     .map(ToOwned::to_owned)
@@ -578,6 +580,15 @@ mod tests {
         std::fs::create_dir_all(root.join("target")).expect("mkdir");
         std::fs::write(root.join("target").join("needle.txt"), "no\n").expect("write");
         std::fs::write(root.join("needle.txt"), "yes\n").expect("write");
+        // Found in the review: the `dir/**` defaults matched only at the
+        // search base, so a nested build directory was searched and its
+        // files rode a default search into the transcript.
+        let nested_node = root.join("packages").join("x").join("node_modules").join("pkg");
+        std::fs::create_dir_all(&nested_node).expect("mkdir nested node_modules");
+        std::fs::write(nested_node.join("needle.txt"), "no\n").expect("write");
+        let nested_target = root.join("crates").join("x").join("target");
+        std::fs::create_dir_all(&nested_target).expect("mkdir nested target");
+        std::fs::write(nested_target.join("needle.txt"), "no\n").expect("write");
 
         let ctx = ToolContext::new(root.to_path_buf());
         let tool = FileSearchTool;
@@ -589,6 +600,16 @@ mod tests {
         assert!(result.success);
         assert!(result.content.contains("\"path\": \"needle.txt\""));
         assert!(!result.content.contains("target/needle.txt"));
+        assert!(
+            !result.content.contains("node_modules"),
+            "a nested node_modules must stay excluded: {}",
+            result.content
+        );
+        assert!(
+            !result.content.contains("crates/x/target"),
+            "a nested target must stay excluded: {}",
+            result.content
+        );
     }
 
     #[tokio::test]
