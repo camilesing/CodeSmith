@@ -1871,7 +1871,10 @@ pub(crate) fn write_template_file(path: &Path, contents: &str, force: bool) -> R
         WriteStatus::Created
     };
 
-    std::fs::write(path, contents)
+    // Temp file + rename: `mcp init --force` / `setup --force` replace an
+    // existing config here, and an open-with-truncate write that failed
+    // midway left it empty with no replacement.
+    codesmith_agent_runtime::utils::write_atomic(path, contents.as_bytes())
         .with_context(|| format!("Failed to write template at {}", path.display()))?;
 
     Ok(status)
