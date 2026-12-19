@@ -4565,6 +4565,28 @@ pub(crate) fn load_config_from_cli_with_exec_model(
         config.validate()?;
         crate::config::apply_requirements(&mut config)?;
     }
+    // Top-level `--telemetry`: also parsed and never read — `--telemetry
+    // false` left telemetry on for the run.
+    if let Some(telemetry) = cli.telemetry {
+        config.telemetry = Some(telemetry);
+    }
+    // `--output-mode` and `--bare` have no reader anywhere (headless
+    // verbosity is `--output-format`; the REPL has no bare mode): said out
+    // loud here instead of accepted as a silent no-op.
+    let mut ignored = Vec::new();
+    if cli.output_mode.is_some() {
+        ignored.push("--output-mode");
+    }
+    if cli.bare {
+        ignored.push("--bare");
+    }
+    if !ignored.is_empty() {
+        eprintln!(
+            "warning: {} set but ignored — nothing reads {} (headless verbosity is --output-format)",
+            ignored.join(" and "),
+            if ignored.len() == 1 { "it" } else { "them" }
+        );
+    }
     config.require_explicit_model_on_custom_gateway(exec_model)?;
     cli.feature_toggles.apply(&mut config)?;
     // Fold the CLI preset selection in so every subcommand (doctor,
