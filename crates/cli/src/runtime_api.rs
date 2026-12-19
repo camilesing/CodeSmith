@@ -257,7 +257,7 @@ fn resolve_thread_filter(
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 struct ThreadSummary {
     id: String,
     title: String,
@@ -1315,10 +1315,20 @@ async fn list_threads_summary(
     // the scan's start, not its end: a record written while the scan ran is
     // at or after it and reads as newer, never as already indexed.
     if search.is_none()
-        && let Some(store) = state.state_store.as_ref()
-        && let Err(err) = reconcile_workspace_index(store, &built, scan_started)
+        && let Some(store) = state.state_store.clone()
     {
-        tracing::warn!(%err, "workspace index reconcile skipped");
+        // An Immediate transaction that rewrites the whole index: on the
+        // blocking pool, like every other StateStore access in this handler.
+        let rows = built.clone();
+        let reconciled = tokio::task::spawn_blocking(move || {
+            reconcile_workspace_index(&store, &rows, scan_started)
+        })
+        .await
+        .map_err(|err| anyhow::anyhow!("workspace index reconcile join failed: {err}"))
+        .and_then(|result| result);
+        if let Err(err) = reconciled {
+            tracing::warn!(%err, "workspace index reconcile skipped");
+        }
     }
     let mut rows = built;
     rows.retain(|row| thread_allowed(filter, row.archived));
