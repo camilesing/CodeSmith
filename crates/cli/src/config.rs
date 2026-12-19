@@ -2868,10 +2868,14 @@ impl Config {
 
         // 1. Config file (provider-scoped slot). This intentionally wins
         // over ambient env so `codesmith auth set` fixes stale shell exports.
+        // The sentinel is checked here too (it was only on the root slot):
+        // a provider-scoped `__KEYRING__` was sent as a bearer token and
+        // the stored key it points at was never consulted.
         if let Some(configured) = self
             .provider_config_for(provider)
             .and_then(|provider| provider.api_key.clone())
             && !configured.trim().is_empty()
+            && configured != API_KEYRING_SENTINEL
         {
             return Ok(configured);
         }
@@ -7469,6 +7473,75 @@ modle = "x"
         let _err = config
             .provider_api_key()
             .expect_err("sentinel placeholder must not satisfy the API key check");
+
+        // Found in the review: the provider-scoped slot skipped the sentinel
+        // check, so `[providers.openai] api_key = "__KEYRING__"` went out as
+        // `Authorization: Bearer __KEYRING__` and the stored key it points
+        // at was never consulted.
+        let config = Config {
+            provider: Some("openai".to_string()),
+            providers: Some(ProvidersConfig {
+                openai: ProviderConfig {
+                    api_key: Some(API_KEYRING_SENTINEL.to_string()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
+            ..Config::default()
+        };
+        let _err = config
+            .provider_api_key()
+            .expect_err("a provider-scoped sentinel must not be sent as the key");
+        Ok(())
+    }
+
+    /// Found in the review: the malformed-header error quoted the whole
+    /// offending pair, and the caller added the entire raw variable — so one
+    /// bad pair printed every credential in `CODESMITH_HTTP_HEADERS`.
+    #[test]
+    fn malformed_http_headers_error_never_echoes_the_value() {
+        let err = parse_http_headers("Authorization=Bearer s3cret,x-api-key:k3y")
+            .expect_err("second pair is malformed");
+        let text = err.to_string();
+        assert!(text.contains("#2"), "names the offending pair: {text}");
+        assert!(!text.contains("s3cret") && !text.contains("k3y"), "{text}");
+    }
+
+    /// Found in the review: an unparseable numeric override was silently
+    /// dropped and the config-file/default value stayed in force.
+    #[test]
+    fn unparseable_numeric_env_overrides_fail_loud() -> Result<()> {
+        let _lock = lock_test_env();
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let temp_root = env::temp_dir().join(format!(
+            "codesmith-cli-bad-number-env-{}-{}",
+            std::process::id(),
+            nanos
+        ));
+        fs::create_dir_all(&temp_root)?;
+        let _guard = EnvGuard::new(&temp_root);
+
+        // Safety: test-only environment mutation guarded by a global mutex.
+        unsafe { env::set_var("CODESMITH_MAX_SUBAGENTS", "ten") }
+        let mut config = Config::default();
+        let err = apply_env_overrides(&mut config).expect_err("a bad number is refused");
+        assert!(err.to_string().contains("CODESMITH_MAX_SUBAGENTS"), "{err}");
+
+        // Safety: test-only environment mutation guarded by a global mutex.
+        unsafe {
+            env::remove_var("CODESMITH_MAX_SUBAGENTS");
+            env::set_var("CODESMITH_CAPACITY_LOW_RISK_MAX", "0,5");
+        }
+        let err = apply_env_overrides(&mut config).expect_err("a bad float is refused");
+        assert!(
+            err.to_string().contains("CODESMITH_CAPACITY_LOW_RISK_MAX"),
+            "{err}"
+        );
+        // Safety: test-only environment mutation guarded by a global mutex.
+        unsafe { env::remove_var("CODESMITH_CAPACITY_LOW_RISK_MAX") };
         Ok(())
     }
 
