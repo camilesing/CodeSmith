@@ -401,11 +401,36 @@ async fn read_pdf(
         read_pdf_via_pdftotext(path, page_range, cancel_token).await
     } else {
         let extract_path = path.to_path_buf();
-        tokio::task::spawn_blocking(move || read_pdf_via_pdf_extract(&extract_path, page_range))
-            .await
+        // Bounded like the pdftotext branch: a pathological or very large
+        // PDF pinned a blocking-pool thread — and the read_file call — for
+        // the turn's lifetime, and the model's cancellation could not
+        // interrupt it. The blocking task is detached on expiry.
+        let wait = tokio::task::spawn_blocking(move || {
+            read_pdf_via_pdf_extract(&extract_path, page_range)
+        });
+        let output = match cancel_token {
+            Some(token) => tokio::select! {
+                biased;
+                () = token.cancelled() => {
+                    return Err(ToolError::execution_failed(
+                        "pdf extraction cancelled before completion",
+                    ));
+                }
+                output = tokio::time::timeout(PDF_EXTRACT_TIMEOUT, wait) => output,
+            },
+            None => tokio::time::timeout(PDF_EXTRACT_TIMEOUT, wait).await,
+        };
+        output
+            .map_err(|_| ToolError::Timeout {
+                seconds: PDF_EXTRACT_TIMEOUT.as_secs(),
+            })?
             .map_err(|e| ToolError::execution_failed(format!("pdf extraction task failed: {e}")))?
     }
 }
+
+/// Upper bound on the in-process `pdf-extract` run (the pdftotext route has
+/// the same bound): a pathological PDF must not wedge the tool call.
+const PDF_EXTRACT_TIMEOUT: Duration = Duration::from_secs(60);
 
 fn read_pdf_via_pdf_extract(
     path: &Path,
