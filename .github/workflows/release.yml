@@ -116,8 +116,23 @@ jobs:
           echo "source_ref=${source_ref}" >> "$GITHUB_OUTPUT"
           echo "sha=${sha}" >> "$GITHUB_OUTPUT"
 
+  # The tag (or dispatch input) was never checked against the workspace
+  # version: a manually pushed `v9.9.9` published binaries, docker tags and
+  # a Homebrew formula named 9.9.9 whose binaries report another version.
+  # `verify-workspace-version.sh` exists for exactly this and had no caller.
+  verify:
+    needs: [resolve]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.2.2
+        with:
+          ref: ${{ needs.resolve.outputs.source_ref }}
+      - name: Tag matches the workspace version
+        shell: bash
+        run: ./scripts/release/verify-workspace-version.sh "${{ needs.resolve.outputs.tag }}"
+
   build:
-    needs: [parity, resolve]
+    needs: [parity, resolve, verify]
     # `parity` is gated to tag-push events. On manual `workflow_dispatch`,
     # parity is skipped, so let `build` proceed when parity either succeeded
     # or was skipped — but never when it actually failed or the run was
