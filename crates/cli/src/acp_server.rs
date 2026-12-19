@@ -1265,6 +1265,10 @@ where
             && session.prompt_generation == generation
         {
             session.pending_prompt = None;
+            // The latch goes with the slot: a cancel that landed while the
+            // engine was being built, followed by a failed build, left it
+            // set — the NEXT prompt was answered `cancelled` unsent.
+            session.cancel_requested = false;
         }
     };
     let engine;
