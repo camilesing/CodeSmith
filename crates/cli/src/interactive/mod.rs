@@ -550,6 +550,9 @@ pub async fn run_repl(
                             note.push_str(&format!(" ({still_queued} still queued)"));
                         }
                         println!("{}", note.dimmed());
+                        // The withdrawn message leaves the journal too, or
+                        // it survives a crash and is auto-sent on resume.
+                        self::inbox_journal::mirror_after_take_back(&state).await;
                         next_prompt = Some(text);
                     }
                     None => println!("{}", "— nothing queued".dimmed()),

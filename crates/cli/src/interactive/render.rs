@@ -1395,6 +1395,9 @@ async fn handle_turn_key(
                 view.composer.cursor = view.composer.buffer.len();
                 view.clear_live();
                 println!("{}", "↑ took back the newest queued message".dimmed());
+                // The withdrawn message leaves the journal too, or it
+                // survives a crash and is auto-sent on resume.
+                super::inbox_journal::mirror_after_take_back(state).await;
                 return;
             }
             redraw_region(state, view);

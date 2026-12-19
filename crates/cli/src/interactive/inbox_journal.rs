@@ -239,6 +239,29 @@ pub(crate) async fn journal_enqueue(state: &mut super::state::ReplState, text: &
     true
 }
 
+/// Mirror the live queue into the journal after a take-back: the withdrawn
+/// message is neither queued nor durable anywhere, so it must not survive a
+/// crash only to be auto-sent on resume (both take-back paths used to leave
+/// its line in place until the next turn-boundary mirror).
+pub(crate) async fn mirror_after_take_back(state: &super::state::ReplState) {
+    let Some(journal) = state
+        .current_session_id
+        .as_deref()
+        .and_then(default_journal)
+    else {
+        return;
+    };
+    let queued = state.queued_messages.clone();
+    let outcome = tokio::task::spawn_blocking(move || mirror(&journal, &queued)).await;
+    let outcome = outcome.unwrap_or_else(|err| Err(std::io::Error::other(err)));
+    if let Err(err) = outcome {
+        println!(
+            "{}",
+            format!("warning: could not update the inbox journal: {err}").yellow()
+        );
+    }
+}
+
 /// Mirror the live queue into the journal after a successful session
 /// persist: entries the finished turn consumed are now durable in the
 /// session file, so only what is still queued keeps its journal line.
