@@ -373,6 +373,10 @@ pub fn execute_purge_operations(messages: &[Message], ops: &[PurgeOp]) -> PurgeR
                 if let Some(block) = msgs[idx].content.get_mut(*block_idx) {
                     let old_text = block_content_text(block);
                     let new_text = pattern.replace_all(old_text, with.as_str()).to_string();
+                    // A tool result whose payload is `content_blocks` sends
+                    // those blocks to the provider (`content` is a short
+                    // fallback): rewriting the fallback changed nothing the
+                    // model sees, so it is not a replacement.
                     // A pattern that does not match (or a block type that
                     // carries no replaceable text) changes nothing: counting
                     // it reported "condensed" for a byte-for-byte identical
@@ -505,7 +509,13 @@ fn cascade_tool_pair_removals(
 fn block_content_text(block: &ContentBlock) -> &str {
     match block {
         ContentBlock::Text { text, .. } => text,
-        ContentBlock::ToolResult { content, .. } => content,
+        // The wire payload of a structured result is `content_blocks`;
+        // `content` is only a fallback, so it is not replaceable text.
+        ContentBlock::ToolResult {
+            content,
+            content_blocks: None,
+            ..
+        } => content,
         _ => "",
     }
 }
