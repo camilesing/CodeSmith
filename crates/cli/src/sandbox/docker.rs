@@ -236,16 +236,24 @@ impl ContainerEngine {
             .stderr(Stdio::piped())
             .spawn()
             .context("failed to spawn docker logs")?;
-        let mut stdout = String::new();
-        let mut stderr = String::new();
-        if let Some(mut pipe) = child.stdout.take() {
-            let _ = pipe.read_to_string(&mut stdout);
-        }
-        if let Some(mut pipe) = child.stderr.take() {
-            let _ = pipe.read_to_string(&mut stderr);
-        }
+        // Drain both pipes concurrently: `docker logs` writes stdout and
+        // stderr from one process, so once either pipe fills its buffer the
+        // writer blocks and never closes the other. Reading them in
+        // sequence (stdout to EOF first) hung `exec_sync` forever on a
+        // container with more than a pipe of stderr, with no deadline
+        // covering the read.
+        let stdout = child
+            .stdout
+            .take()
+            .map(|pipe| super::gondolin::spawn_reader(Box::new(pipe)));
+        let stderr = child
+            .stderr
+            .take()
+            .map(|pipe| super::gondolin::spawn_reader(Box::new(pipe)));
         let _ = child.wait();
-        Ok((stdout, stderr))
+        let collect =
+            |reader: Option<super::gondolin::ReaderJoin>| reader.and_then(|r| r.join().ok()).unwrap_or_default();
+        Ok((collect(stdout), collect(stderr)))
     }
 
     /// One-shot execution on the task plane: spawn, wait out the deadline,

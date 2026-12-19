@@ -572,9 +572,10 @@ impl GondolinInner {
     }
 }
 
-/// Reader thread collecting a stream to a String (lossy UTF-8).
-type ReaderJoin = std::thread::JoinHandle<String>;
-fn spawn_reader(mut stream: Box<dyn Read + Send>) -> ReaderJoin {
+/// Reader thread collecting a stream to a String (lossy UTF-8). Shared
+/// with the docker backend: both read a child's two pipes at once.
+pub(super) type ReaderJoin = std::thread::JoinHandle<String>;
+pub(super) fn spawn_reader(mut stream: Box<dyn Read + Send>) -> ReaderJoin {
     std::thread::spawn(move || {
         let mut buf = Vec::new();
         let _ = stream.read_to_end(&mut buf);
