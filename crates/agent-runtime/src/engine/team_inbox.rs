@@ -42,7 +42,11 @@ impl Engine {
                         cache_control: None,
                     }],
                 };
-                self.session.messages.push(msg);
+                // Through the fold every other engine entry takes: a bare
+                // push skipped the extension message-projection hub, so the
+                // injected `<teammate-message>` was missing from projections
+                // until the next wholesale refold.
+                self.push_session_message(msg);
                 self.session.rebuild_working_set().await;
                 let _ = self.emit_session_updated().await;
             }
