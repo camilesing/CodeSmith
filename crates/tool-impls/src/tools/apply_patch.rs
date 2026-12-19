@@ -1171,7 +1171,21 @@ fn apply_pending_writes_blocking(pending: &[PendingWrite]) -> Result<(), ToolErr
     let mut applied = Vec::new();
 
     for entry in pending {
-        let result = if let Some(content) = entry.content.as_ref() {
+        // The originals were read on an earlier hop, before the parse
+        // gate's subprocesses ran: a background job may have rewritten a
+        // target since. Writing unconditionally silently discarded that
+        // change, so a target that no longer matches its original fails
+        // the batch (and the rollback) instead.
+        let unchanged = read_if_exists(&entry.path).and_then(|on_disk| {
+            if on_disk != entry.original {
+                return Err(ToolError::rejected(format!(
+                    "{} changed since the patch was computed; re-read it and retry",
+                    entry.path.display()
+                )));
+            }
+            Ok(())
+        });
+        let result = unchanged.and_then(|()| if let Some(content) = entry.content.as_ref() {
             // A failed directory creation is a write failure like any other:
             // it used to return before `result` existed, so the rollback
             // below never ran and the entries before it stayed applied.
@@ -1203,7 +1217,7 @@ fn apply_pending_writes_blocking(pending: &[PendingWrite]) -> Result<(), ToolErr
             })
         } else {
             Ok(())
-        };
+        });
 
         if let Err(err) = result {
             let rollback_failures = rollback_pending_writes(&applied);
@@ -1236,7 +1250,23 @@ fn rollback_pending_writes(applied: &[PendingWrite]) -> Vec<String> {
     let mut failures = Vec::new();
     for entry in applied.iter().rev() {
         let result = match entry.original.as_ref() {
-            Some(content) => fs::write(&entry.path, content),
+            Some(content) => {
+                // Restore only what this batch wrote: a file changed since
+                // our write belongs to the concurrent writer, and writing
+                // `original` over it would be the very lost update this
+                // rollback exists to undo.
+                let changed_after_write = entry.content.as_ref().is_some_and(|written| {
+                    matches!(read_if_exists(&entry.path), Ok(Some(on_disk)) if on_disk != *written)
+                });
+                if changed_after_write {
+                    failures.push(format!(
+                        "restore {}: changed after our write",
+                        entry.path.display()
+                    ));
+                    continue;
+                }
+                fs::write(&entry.path, content)
+            }
             None => fs::remove_file(&entry.path),
         };
         if let Err(e) = result {
@@ -1244,6 +1274,28 @@ fn rollback_pending_writes(applied: &[PendingWrite]) -> Vec<String> {
         }
     }
     failures
+}
+
+/// The file's current text, `None` when it does not exist.
+fn read_if_exists(path: &std::path::Path) -> Result<Option<String>, ToolError> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        // A parent that is a regular file (ENOTDIR) means the target cannot
+        // exist either; the write path reports that failure in its own words.
+        Err(err)
+            if matches!(
+                err.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(err) => Err(ToolError::execution_failed(format!(
+            "Failed to read {}: {}",
+            path.display(),
+            err
+        ))),
+    }
 }
 
 fn read_file_content(path: &PathBuf) -> Result<String, ToolError> {
@@ -1550,6 +1602,33 @@ mod tests {
             fs::read_to_string(&first).unwrap(),
             "before\n",
             "the first entry must be restored"
+        );
+    }
+
+    /// Found in the review: the originals are read on an earlier hop, so a
+    /// background job can rewrite a target before the write; the write went
+    /// through unconditionally and silently discarded that change.
+    #[test]
+    fn a_target_changed_since_the_original_was_read_fails_the_batch() {
+        let tmp = tempdir().unwrap();
+        let target = tmp.path().join("target.txt");
+        fs::write(&target, "concurrent\n").unwrap();
+        let pending = vec![PendingWrite {
+            path: target.clone(),
+            content: Some("patched\n".into()),
+            original: Some("before\n".into()),
+        }];
+
+        let err = apply_pending_writes_blocking(&pending).expect_err("changed since the patch was computed");
+
+        assert!(
+            format!("{err}").contains("changed since the patch was computed"),
+            "{err}"
+        );
+        assert_eq!(
+            fs::read_to_string(&target).unwrap(),
+            "concurrent\n",
+            "the concurrent change must survive"
         );
     }
 
