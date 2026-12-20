@@ -507,8 +507,10 @@ mod tests {
     }
 
     /// A tool whose spec carries fixed arguments (`sh -c exit 0`).
+    #[cfg(unix)]
     struct ShellExit;
 
+    #[cfg(unix)]
     impl ExternalTool for ShellExit {
         fn candidates() -> &'static [&'static str] {
             &["sh -c exit 0"]

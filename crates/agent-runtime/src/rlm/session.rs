@@ -600,6 +600,8 @@ pub fn derive_session_name(source_hint: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Only the two unix-only tests below take the env lock.
+    #[cfg(unix)]
     use crate::test_support::{EnvVarGuard, lock_test_env};
 
     #[test]

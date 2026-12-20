@@ -319,7 +319,10 @@ fn tighten_dir_mode_best_effort(dir: &Path) {
 
 #[cfg(test)]
 mod tests {
-    use super::{expand_path, home_config_path};
+    use super::home_config_path;
+    // Only the non-Windows test below expands a path.
+    #[cfg(not(windows))]
+    use super::expand_path;
 
     #[cfg(not(windows))]
     #[test]
