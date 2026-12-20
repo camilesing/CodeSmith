@@ -18,7 +18,7 @@ vocabularies are not covered.
 | Event | Dispatch | Producers | In-tree subscribers |
 |---|---|---|---|
 | `AfterProviderResponse` | Emit | `agent-runtime/engine/host_executor.rs`, `agent-runtime/engine/rhai_executor.rs` | — |
-| `AgentEnd` | Emit | `agent-runtime/engine/host_executor.rs` ×4, `agent-runtime/engine/rhai_executor.rs` | — |
+| `AgentEnd` | Emit | `agent-runtime/engine/host_executor.rs`, `agent-runtime/engine/rhai_executor.rs` | — |
 | `AgentSettled` | Emit | `agent-runtime/engine/mod.rs` | — |
 | `AgentStart` | Emit | `agent-runtime/engine/host_executor.rs`, `agent-runtime/engine/rhai_executor.rs` | — |
 | `AssistantStream` | Emit | `agent-runtime/callback_bridge.rs`, `agent-runtime/engine/child_turn.rs` | — |
@@ -41,7 +41,7 @@ vocabularies are not covered.
 | `ToolExecutionUpdate` | Emit | `agent-runtime/callback_bridge.rs` | — |
 | `ToolResult` | Waterfall (can_deny: false) | `agent-runtime/engine/turn/batches.rs` ×2 | — |
 | `ToolsChange` | Emit | `cli/core/engine/runtime_traits.rs` | — |
-| `TurnEnd` | Emit | `agent-runtime/engine/host_executor.rs` ×2, `agent-runtime/engine/rhai_executor.rs` | — |
+| `TurnEnd` | Emit | `agent-runtime/engine/host_executor.rs`, `agent-runtime/engine/rhai_executor.rs` | — |
 | `TurnStart` | Emit | `agent-runtime/engine/host_executor.rs`, `agent-runtime/engine/rhai_executor.rs` | — |
 | `TurnStopping` | Serial | `agent-runtime/engine/host_executor.rs` | — |
 | `WorkflowAgentEnd` | Emit | `cli/tools/workflow/engine.rs` | — |
