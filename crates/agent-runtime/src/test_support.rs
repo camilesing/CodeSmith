@@ -160,6 +160,24 @@ impl HermeticEnv {
     }
 }
 
+/// The sandbox runtime for tests that only exercise shell job machinery —
+/// spawn, background, wait, kill — under the default (confining) policy.
+///
+/// Windows has no sandbox backend and the default runtime fails closed
+/// there (`SANDBOX_UNAVAILABLE`; docs/CONFIGURATION.md, `sandbox_mode`), so
+/// such tests run the way a Windows user configures the product — the
+/// sandbox disabled — while Unix keeps the default sandboxed posture.
+pub fn shell_job_sandbox_runtime() -> codesmith_sandbox::runtime::SandboxRuntimeConfig {
+    if cfg!(windows) {
+        codesmith_sandbox::runtime::SandboxRuntimeConfig {
+            enabled: false,
+            ..Default::default()
+        }
+    } else {
+        Default::default()
+    }
+}
+
 /// Assert two strings are byte-identical, panicking with a windowed diff
 /// around the first divergence when they aren't. Used by the prefix-cache
 /// stability harness (#263, #280) to pin construction surfaces that land in

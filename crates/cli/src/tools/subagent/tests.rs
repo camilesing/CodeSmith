@@ -2785,7 +2785,11 @@ async fn auto_approved_parent_runs_write_tools_in_subagent() {
 async fn auto_approved_parent_runs_required_tools_in_subagent() {
     let tmp = tempdir().expect("tempdir");
     let mut runtime = stub_runtime();
-    runtime.context = ToolContext::new(tmp.path().to_path_buf());
+    // Windows has no sandbox backend; the default posture would refuse the
+    // command outright (`SANDBOX_UNAVAILABLE`), so this really-runs test
+    // takes the documented opt-out there.
+    runtime.context = ToolContext::new(tmp.path().to_path_buf())
+        .with_sandbox_runtime(codesmith_agent_runtime::test_support::shell_job_sandbox_runtime());
     runtime.context.auto_approve = true;
     // With the exec policy on, the run resolves `CODESMITH_HOME` (the real
     // `~/.codesmith` here) for `execpolicy.toml`; this is about the

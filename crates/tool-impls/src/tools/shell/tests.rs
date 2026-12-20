@@ -15,6 +15,7 @@ use tempfile::tempdir;
 // excluded none of the others.
 #[cfg(unix)]
 use codesmith_agent_runtime::test_support::lock_test_env;
+use codesmith_agent_runtime::test_support::shell_job_sandbox_runtime;
 
 /// Snapshot the named env vars and restore them on drop — including during
 /// unwind, so a panicking test can't leak its scrubbed/overridden env into
@@ -50,16 +51,33 @@ impl Drop for EnvRestore {
     }
 }
 
-/// Construct a shared shell manager backed by the runtime's no-op terminal
-/// controller. Tests don't need crossterm raw-mode save/restore; the
-/// crossterm-backed constructor lives in the CLI binary.
+/// A manager carrying the sandbox runtime the job-machinery tests can run
+/// under. Windows has no sandbox backend and the default posture refuses
+/// every command there (`SANDBOX_UNAVAILABLE`), so the tests take the
+/// product's documented opt-out — the sandbox disabled — on that platform;
+/// `shell_job_sandbox_runtime` keeps the default, sandboxed posture on Unix.
 fn make_shared_shell_manager(workspace: std::path::PathBuf) -> SharedShellManager {
     use codesmith_agent_runtime::shell_manager::default_terminal_control;
     use std::sync::{Arc, Mutex};
-    Arc::new(Mutex::new(ShellManager::with_terminal_control(
-        workspace,
-        default_terminal_control(),
-    )))
+    let mut manager = ShellManager::with_terminal_control(workspace, default_terminal_control());
+    manager.set_sandbox_runtime(shell_job_sandbox_runtime());
+    Arc::new(Mutex::new(manager))
+}
+
+/// `make_shared_shell_manager` without the shared wrapper, for tests that
+/// drive the manager directly.
+fn make_shell_manager(workspace: std::path::PathBuf) -> ShellManager {
+    let mut manager = ShellManager::new(workspace);
+    manager.set_sandbox_runtime(shell_job_sandbox_runtime());
+    manager
+}
+
+/// A context for tests that execute a command. The tool re-applies the
+/// context's sandbox runtime to whichever manager it drives, so the test
+/// runtime has to travel with the context as well (see
+/// `make_shared_shell_manager`).
+fn exec_context(workspace: impl Into<std::path::PathBuf>) -> ToolContext {
+    ToolContext::new(workspace).with_sandbox_runtime(shell_job_sandbox_runtime())
 }
 
 /// Wait for the manager's job list to satisfy `predicate`, or panic after
@@ -529,7 +547,7 @@ fn shell_execution_scrubs_parent_env_and_keeps_explicit_env() {
 #[test]
 fn test_sync_execution() {
     let tmp = tempdir().expect("tempdir");
-    let mut manager = ShellManager::new(tmp.path().to_path_buf());
+    let mut manager = make_shell_manager(tmp.path().to_path_buf());
 
     let result = manager
         .execute(&echo_command("hello"), None, 5000, false)
@@ -543,7 +561,7 @@ fn test_sync_execution() {
 #[test]
 fn test_background_execution() {
     let tmp = tempdir().expect("tempdir");
-    let mut manager = ShellManager::new(tmp.path().to_path_buf());
+    let mut manager = make_shell_manager(tmp.path().to_path_buf());
 
     let result = manager
         .execute(&sleep_then_echo_command(1, "done"), None, 5000, true)
@@ -568,7 +586,7 @@ fn test_background_execution() {
 #[test]
 fn test_timeout() {
     let tmp = tempdir().expect("tempdir");
-    let mut manager = ShellManager::new(tmp.path().to_path_buf());
+    let mut manager = make_shell_manager(tmp.path().to_path_buf());
 
     let result = manager
         .execute(&sleep_command(10), None, 1000, false)
@@ -580,7 +598,7 @@ fn test_timeout() {
 #[test]
 fn test_kill() {
     let tmp = tempdir().expect("tempdir");
-    let mut manager = ShellManager::new(tmp.path().to_path_buf());
+    let mut manager = make_shell_manager(tmp.path().to_path_buf());
 
     let result = manager
         .execute(&sleep_command(60), None, 5000, true)
@@ -598,7 +616,7 @@ fn test_kill() {
 #[test]
 fn test_write_stdin_streams_output() {
     let tmp = tempdir().expect("tempdir");
-    let mut manager = ShellManager::new(tmp.path().to_path_buf());
+    let mut manager = make_shell_manager(tmp.path().to_path_buf());
 
     let result = manager
         .execute_with_options(&echo_stdin_command(), None, 5000, true, None, false, None)
@@ -661,7 +679,7 @@ fn background_tty_command_has_controlling_terminal() {
 #[test]
 fn test_job_list_poll_cancel_and_stale_snapshot() {
     let tmp = tempdir().expect("tempdir");
-    let mut manager = ShellManager::new(tmp.path().to_path_buf());
+    let mut manager = make_shell_manager(tmp.path().to_path_buf());
 
     let started = manager
         .execute(&sleep_then_echo_command(1, "done"), None, 5000, true)
@@ -709,7 +727,7 @@ fn test_job_list_poll_cancel_and_stale_snapshot() {
 #[test]
 fn test_job_cancel_updates_completion_state() {
     let tmp = tempdir().expect("tempdir");
-    let mut manager = ShellManager::new(tmp.path().to_path_buf());
+    let mut manager = make_shell_manager(tmp.path().to_path_buf());
 
     let started = manager
         .execute(&sleep_command(60), None, 5000, true)
@@ -943,7 +961,7 @@ fn test_summarize_output_strips_truncation_note() {
 #[tokio::test]
 async fn test_exec_shell_metadata_includes_summaries() {
     let tmp = tempdir().expect("tempdir");
-    let ctx = policy_off(ToolContext::new(tmp.path()));
+    let ctx = policy_off(exec_context(tmp.path()));
     let tool = ExecShellTool;
 
     let result = tool
@@ -996,7 +1014,7 @@ async fn test_exec_shell_combined_output_uses_single_stream() {
 #[tokio::test]
 async fn test_exec_shell_foreground_timeout_guides_background_rerun() {
     let tmp = tempdir().expect("tempdir");
-    let ctx = policy_off(ToolContext::new(tmp.path()));
+    let ctx = policy_off(exec_context(tmp.path()));
     let tool = ExecShellTool;
 
     let result = tool
@@ -1065,7 +1083,7 @@ impl codesmith_agent_runtime::tools::spec::ToolProgressSink for RecordingSink {
 async fn test_exec_shell_foreground_reports_progress_checkpoints() {
     let tmp = tempdir().expect("tempdir");
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let ctx = policy_off(ToolContext::new(tmp.path()))
+    let ctx = policy_off(exec_context(tmp.path()))
         .with_progress_sink(Some(std::sync::Arc::new(RecordingSink(seen.clone()))));
     let tool = ExecShellTool;
 
@@ -1116,7 +1134,7 @@ fn tail_capped_respects_char_boundaries() {
 async fn foreground_run_is_marked_and_background_run_is_not() {
     let tmp = tempdir().expect("tempdir");
     let shell_manager = make_shared_shell_manager(tmp.path().to_path_buf());
-    let ctx = policy_off(ToolContext::new(tmp.path()))
+    let ctx = policy_off(exec_context(tmp.path()))
         .with_shell_manager(wrap_shell_manager(shell_manager.clone()));
 
     ExecShellTool
@@ -1156,7 +1174,7 @@ async fn dropped_foreground_wait_kills_its_job() {
     let tmp = tempdir().expect("tempdir");
     let shell_manager = make_shared_shell_manager(tmp.path().to_path_buf());
     let ctx =
-        ToolContext::new(tmp.path()).with_shell_manager(wrap_shell_manager(shell_manager.clone()));
+        exec_context(tmp.path()).with_shell_manager(wrap_shell_manager(shell_manager.clone()));
     let task_ctx = ctx.clone();
 
     let wait = tokio::spawn(async move {
@@ -1199,7 +1217,7 @@ async fn dropped_foreground_wait_kills_its_job() {
 async fn test_exec_shell_foreground_cancel_kills_process() {
     let tmp = tempdir().expect("tempdir");
     let cancel_token = tokio_util::sync::CancellationToken::new();
-    let ctx = policy_off(ToolContext::new(tmp.path())).with_cancel_token(cancel_token.clone());
+    let ctx = policy_off(exec_context(tmp.path())).with_cancel_token(cancel_token.clone());
     let command = sleep_command(30);
 
     let task = tokio::spawn(async move {
@@ -1234,7 +1252,7 @@ async fn test_exec_shell_foreground_cancel_kills_process() {
 async fn test_exec_shell_foreground_can_move_to_background() {
     let tmp = tempdir().expect("tempdir");
     let shell_manager = make_shared_shell_manager(tmp.path().to_path_buf());
-    let ctx = policy_off(ToolContext::new(tmp.path()))
+    let ctx = policy_off(exec_context(tmp.path()))
         .with_shell_manager(wrap_shell_manager(shell_manager.clone()));
     let command = sleep_command(30);
     let task_ctx = ctx.clone();
@@ -1305,7 +1323,7 @@ async fn test_exec_shell_wait_cancel_leaves_background_process_running() {
     let tmp = tempdir().expect("tempdir");
     let cancel_token = tokio_util::sync::CancellationToken::new();
     let shell_manager = make_shared_shell_manager(tmp.path().to_path_buf());
-    let ctx = ToolContext::new(tmp.path())
+    let ctx = exec_context(tmp.path())
         .with_cancel_token(cancel_token.clone())
         .with_shell_manager(wrap_shell_manager(shell_manager.clone()));
     let started = shell_manager
@@ -1360,7 +1378,7 @@ async fn test_completed_background_shell_releases_process_handles() {
     let tmp = tempdir().expect("tempdir");
     let shell_manager = make_shared_shell_manager(tmp.path().to_path_buf());
     let ctx =
-        ToolContext::new(tmp.path()).with_shell_manager(wrap_shell_manager(shell_manager.clone()));
+        exec_context(tmp.path()).with_shell_manager(wrap_shell_manager(shell_manager.clone()));
     let started = shell_manager
         .lock()
         .expect("shell manager lock")
@@ -1396,7 +1414,7 @@ async fn test_exec_shell_cancel_tool_kills_background_process() {
     let tmp = tempdir().expect("tempdir");
     let shell_manager = make_shared_shell_manager(tmp.path().to_path_buf());
     let ctx =
-        ToolContext::new(tmp.path()).with_shell_manager(wrap_shell_manager(shell_manager.clone()));
+        exec_context(tmp.path()).with_shell_manager(wrap_shell_manager(shell_manager.clone()));
     let started = shell_manager
         .lock()
         .expect("shell manager lock")
@@ -1428,7 +1446,7 @@ async fn test_exec_shell_cancel_tool_can_kill_all_running_processes() {
     let tmp = tempdir().expect("tempdir");
     let shell_manager = make_shared_shell_manager(tmp.path().to_path_buf());
     let ctx =
-        ToolContext::new(tmp.path()).with_shell_manager(wrap_shell_manager(shell_manager.clone()));
+        exec_context(tmp.path()).with_shell_manager(wrap_shell_manager(shell_manager.clone()));
     let first = shell_manager
         .lock()
         .expect("shell manager lock")
@@ -1552,7 +1570,7 @@ fn test_orphaned_subprocess_does_not_block_collect_output() {
 #[test]
 fn cleanup_with_zero_max_age_evicts_completed_processes() {
     let tmp = tempdir().expect("tempdir");
-    let mut manager = ShellManager::new(tmp.path().to_path_buf());
+    let mut manager = make_shell_manager(tmp.path().to_path_buf());
 
     let bg = manager
         .execute(&echo_command("bg"), None, 5000, true)
@@ -2548,7 +2566,7 @@ async fn interact_tool_sends_input_to_a_real_background_task() {
     let tmp = tempdir().expect("tempdir");
     let shell_manager = make_shared_shell_manager(tmp.path().to_path_buf());
     let ctx =
-        ToolContext::new(tmp.path()).with_shell_manager(wrap_shell_manager(shell_manager.clone()));
+        exec_context(tmp.path()).with_shell_manager(wrap_shell_manager(shell_manager.clone()));
     let started = shell_manager
         .lock()
         .expect("shell manager lock")

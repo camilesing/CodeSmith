@@ -5650,10 +5650,17 @@ async fn wake_arriving_during_a_maintenance_op_is_latched_and_replayed() {
 async fn background_shell_completion_bridges_to_model_via_idle_wake() {
     let _env = HermeticEnv::new();
     let tmp = tempdir().expect("tempdir");
-    let shell: codesmith_agent_runtime::shell_manager::SharedShellManager =
-        std::sync::Arc::new(std::sync::Mutex::new(
-            codesmith_agent_runtime::shell_manager::ShellManager::new(tmp.path().to_path_buf()),
-        ));
+    // Windows has no sandbox backend; the default posture would refuse the
+    // job outright (`SANDBOX_UNAVAILABLE`), so this job-machinery test runs
+    // under the documented opt-out there.
+    let shell: codesmith_agent_runtime::shell_manager::SharedShellManager = {
+        let mut manager =
+            codesmith_agent_runtime::shell_manager::ShellManager::new(tmp.path().to_path_buf());
+        manager.set_sandbox_runtime(
+            codesmith_agent_runtime::test_support::shell_job_sandbox_runtime(),
+        );
+        std::sync::Arc::new(std::sync::Mutex::new(manager))
+    };
     let mock = MockLlmClient::new(vec![
         canned::simple_text_turn("first turn done"),
         canned::simple_text_turn("coordinated"),

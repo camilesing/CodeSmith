@@ -1461,7 +1461,12 @@ mod tests {
     #[tokio::test]
     async fn gate_run_timeout_enforced_by_manager() {
         let tmp = tempfile::tempdir().expect("tempdir");
-        let context = ToolContext::new(tmp.path().to_path_buf());
+        // Windows has no sandbox backend and the default posture refuses
+        // every command there (`SANDBOX_UNAVAILABLE`); the test runtime is
+        // the documented opt-out, unchanged on Unix.
+        let context = ToolContext::new(tmp.path().to_path_buf()).with_sandbox_runtime(
+            codesmith_agent_runtime::test_support::shell_job_sandbox_runtime(),
+        );
         let input = json!({
             "gate": "test",
             "command": "sleep 30",
@@ -1906,7 +1911,10 @@ mod tests {
     #[tokio::test]
     async fn task_shell_wait_without_wait_returns_at_once() {
         let tmp = tempfile::tempdir().expect("tempdir");
-        let context = ToolContext::new(tmp.path().to_path_buf());
+        // The Windows sandbox opt-out, as in `gate_run_timeout_enforced_by_manager`.
+        let context = ToolContext::new(tmp.path().to_path_buf()).with_sandbox_runtime(
+            codesmith_agent_runtime::test_support::shell_job_sandbox_runtime(),
+        );
         let started = TaskShellStartTool
             .execute(json!({"command": "sleep 30"}), &context)
             .await
@@ -2409,7 +2417,10 @@ mod tests {
     #[tokio::test]
     async fn task_shell_start_and_wait_records_gate_evidence() {
         let tmp = tempfile::tempdir().expect("tempdir");
-        let context = ToolContext::new(tmp.path().to_path_buf());
+        // The Windows sandbox opt-out, as in `gate_run_timeout_enforced_by_manager`.
+        let context = ToolContext::new(tmp.path().to_path_buf()).with_sandbox_runtime(
+            codesmith_agent_runtime::test_support::shell_job_sandbox_runtime(),
+        );
 
         let started = TaskShellStartTool
             .execute(json!({"command": "echo task-shell-gate-marker"}), &context)
