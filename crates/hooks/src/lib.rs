@@ -194,12 +194,16 @@ impl HookSink for JsonlHookSink {
         // interleave and corrupt the JSONL line framing.
         let mut encoded = serde_json::to_string(&payload).context("failed to encode hook event")?;
         encoded.push('\n');
-        match slot
-            .as_mut()
-            .expect("file handle opened above")
-            .write_all(encoded.as_bytes())
-            .await
-        {
+        // `File::write_all` only queues the write on the blocking pool; the
+        // flush awaits it, so the line is written (and a write error is this
+        // call's) when `emit` resolves.
+        let written = async {
+            let file = slot.as_mut().expect("file handle opened above");
+            file.write_all(encoded.as_bytes()).await?;
+            file.flush().await
+        }
+        .await;
+        match written {
             Ok(()) => Ok(()),
             Err(err) => {
                 *slot = None;
