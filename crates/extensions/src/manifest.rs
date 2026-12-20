@@ -57,12 +57,21 @@ impl std::str::FromStr for ExtensionManifest {
             let entry_path = Path::new(entry);
             if entry.is_empty()
                 || entry_path.is_absolute()
-                || entry_path
-                    .components()
-                    .any(|component| matches!(component, std::path::Component::ParentDir))
+                || entry_path.components().any(|component| {
+                    matches!(
+                        component,
+                        std::path::Component::ParentDir
+                            // Rooted without a drive (`/abs/x`) is not absolute on
+                            // Windows, yet joining it drops the extension dir.
+                            | std::path::Component::RootDir
+                            // Drive-relative (`C:x`) joins to a path off that
+                            // drive's current directory, not the extension dir.
+                            | std::path::Component::Prefix(_)
+                    )
+                })
             {
                 return Err(ExtensionError::Load(format!(
-                    "manifest entry {entry:?} is empty, absolute, or contains '..'"
+                    "manifest entry {entry:?} is empty, rooted or absolute, or contains '..'"
                 )));
             }
         }
@@ -126,12 +135,22 @@ version = "0.1.0"
 
     #[test]
     fn manifest_rejects_unsafe_entry_at_parse() {
+        // Drive-relative and rooted-without-a-drive both join off the
+        // extension dir on Windows (a plain filename on Unix). Backslashes
+        // are doubled for the TOML basic string the fixture is written into.
+        #[cfg(windows)]
+        let windows_only = ["C:evil.dylib", "\\\\abs\\\\evil.dylib"];
+        #[cfg(not(windows))]
+        let windows_only = [];
         for entry in [
             "",
             "/abs/evil.dylib",
             "../sibling.dylib",
             "sub/../../evil.dylib",
-        ] {
+        ]
+        .into_iter()
+        .chain(windows_only)
+        {
             let text = format!("id = \"x\"\nversion = \"1\"\nentry = \"{entry}\"\n");
             let m = ExtensionManifest::from_str(&text);
             assert!(
