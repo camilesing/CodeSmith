@@ -17,7 +17,7 @@
 //! child run real engine turns (the child's session is a per-session
 //! engine since TODO-51), so both sides consume the SSE fixtures.
 
-use std::io::Read;
+use std::io::{BufRead, Read, Write};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -127,7 +127,8 @@ impl AcpE2E {
         }
     }
 
-    /// The real outer binary pointed at the loopback fake endpoint.
+    /// The real outer binary pointed at the loopback fake endpoint. Every
+    /// process logs at debug: the file log below is the report of a stall.
     fn command(&self) -> Command {
         let mut cmd = Command::new(BIN);
         cmd.env("CODESMITH_HOME", self.home.path())
@@ -135,6 +136,7 @@ impl AcpE2E {
                 "CODESMITH_CONFIG_PATH",
                 self.home.path().join("config.toml"),
             )
+            .env("CODESMITH_LOG_LEVEL", "debug")
             .env("CODESMITH_PROVIDER", "openai")
             .env("CODESMITH_BASE_URL", format!("{}/v1", self.server.uri()))
             .env("OPENAI_API_KEY", "e2e-test-key")
@@ -148,6 +150,17 @@ impl AcpE2E {
             .env_remove("all_proxy")
             .current_dir(self.workspace.path());
         cmd
+    }
+
+    /// The tail of the processes' file log: every `codesmith` process appends
+    /// here, each line carrying its pid. It is the one window into the
+    /// `--acp` child, whose stderr stays empty when it stalls.
+    fn file_log_tail(&self) -> String {
+        let path = self.home.path().join("logs").join("codesmith.log");
+        let log = std::fs::read_to_string(&path)
+            .unwrap_or_else(|err| format!("<no file log at {}: {err}>", path.display()));
+        let lines: Vec<&str> = log.lines().collect();
+        lines[lines.len().saturating_sub(120)..].join("\n")
     }
 }
 
@@ -232,6 +245,20 @@ fn spawn_reader(pipe: Option<impl Read + Send + 'static>) -> std::thread::JoinHa
     })
 }
 
+/// A piped child's stdout line by line as it arrives, so a test can wait for
+/// the first line under a deadline (`spawn_reader` only answers at EOF).
+fn spawn_line_reader(pipe: impl Read + Send + 'static) -> std::sync::mpsc::Receiver<String> {
+    let (send, lines) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(pipe).lines().map_while(Result::ok) {
+            if send.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    lines
+}
+
 /// The `exec --json` summary: the last JSON document on stdout.
 fn parse_summary(stdout: &str) -> serde_json::Value {
     let text = stdout.trim();
@@ -262,6 +289,57 @@ fn tool_entries(summary: &serde_json::Value) -> &Vec<serde_json::Value> {
 }
 
 // ─────────────────────────────────── tests ───────────────────────────────────
+
+/// The `--acp` server answers `initialize` over plain stdio with no provider
+/// in front of it: spawned the way an editor would (blocking pipes, one
+/// request in), the first response line must arrive within the deadline.
+/// Splits a provider round-trip failure in two — a server that never answers
+/// here is not a client problem.
+// multi_thread: `AcpE2E::new` starts the wiremock server this runtime drives.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn acp_server_answers_initialize_over_stdio() {
+    let e2e = AcpE2E::new("").await;
+    let mut cmd = e2e.command();
+    cmd.arg("--model")
+        .arg("e2e-test-model")
+        .arg("serve")
+        .arg("--acp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().expect("spawn serve --acp");
+    let stdout = spawn_line_reader(child.stdout.take().expect("piped stdout"));
+    let stderr = spawn_reader(child.stderr.take());
+    {
+        let mut stdin = child.stdin.take().expect("piped stdin");
+        let initialize = concat!(
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}}"#,
+            "\n"
+        );
+        stdin
+            .write_all(initialize.as_bytes())
+            .expect("send initialize");
+    }
+
+    let first = stdout.recv_timeout(Duration::from_secs(30));
+    kill_process_group(&mut child);
+    let stderr = stderr.join().unwrap_or_default();
+    let line = first.unwrap_or_else(|_| {
+        panic!(
+            "serve --acp never answered initialize; stderr:\n{stderr}\nfile log tail:\n{}",
+            e2e.file_log_tail()
+        )
+    });
+    let response: serde_json::Value = serde_json::from_str(&line)
+        .unwrap_or_else(|err| panic!("not a JSON-RPC line {line:?}: {err}"));
+    // The server stringifies numeric ids (Zed compat); either spells "ours".
+    let id = &response["id"];
+    assert!(
+        id.as_u64() == Some(1) || id.as_str() == Some("1"),
+        "not the initialize response: {response}"
+    );
+    assert!(response.get("result").is_some(), "{response}");
+}
 
 /// The ACP seam round trip against the real binary on both ends: the
 /// outer engine's `agent_open` goes through
@@ -365,7 +443,8 @@ async fn acp_external_provider_round_trips_with_real_acp_server_child() {
     assert!(
         !child_bodies.is_empty(),
         "the acp provider must spawn the real --acp server child (no request carries the \
-         --acp system prompt); outer and child stderr:\n{stderr}"
+         --acp system prompt); outer and child stderr:\n{stderr}\nfile log tail:\n{}",
+        e2e.file_log_tail()
     );
     assert!(
         child_bodies
@@ -502,7 +581,7 @@ async fn acp_child_tool_permission_round_trips_through_the_provider() {
     let content = std::fs::read_to_string(&proof).unwrap_or_else(|_| {
         panic!(
             "the gated write only lands if session/request_permission round-tripped and was \
-             allowed; workspace:\n{}\nouter and child stderr:\n{stderr}",
+             allowed; workspace:\n{}\nouter and child stderr:\n{stderr}\nfile log tail:\n{}",
             std::fs::read_dir(e2e.workspace.path())
                 .map(|entries| {
                     entries
@@ -511,8 +590,9 @@ async fn acp_child_tool_permission_round_trips_through_the_provider() {
                         .collect::<Vec<_>>()
                         .join("\n")
                 })
-                .unwrap_or_default()
-        )
+                .unwrap_or_default(),
+            e2e.file_log_tail()
+        );
     });
     assert_eq!(content, "allowed by the editor");
 }
