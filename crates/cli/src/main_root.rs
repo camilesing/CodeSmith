@@ -8331,11 +8331,10 @@ mod project_config_tests {
         )
         .expect("write requirements");
         let config = tmp.path().join("config.toml");
-        fs::write(
-            &config,
-            format!("requirements_path = \"{}\"\n", requirements.display()),
-        )
-        .expect("write config");
+        // Serialized as a TOML value: a raw Windows path's backslashes would
+        // be invalid escapes and the config would fail to parse instead.
+        let requirements = toml::Value::String(requirements.display().to_string());
+        fs::write(&config, format!("requirements_path = {requirements}\n")).expect("write config");
         let config = config.display().to_string();
         let load = |args: &[&str]| {
             let cli = Cli::try_parse_from(args).expect("flags parse");
@@ -8442,6 +8441,10 @@ mod project_config_tests {
         let cfg_dir = home.path().join(".codesmith");
         fs::create_dir_all(&cfg_dir).expect("mkdir user config dir");
         let key = codesmith_agent_runtime::workspace_trust::workspace_config_key(tmp.path());
+        // Backslashes must be doubled inside a TOML basic-string key: a raw
+        // Windows path would make `\U` an invalid escape, the config would
+        // fail to parse, and the workspace would never come back trusted.
+        let key = key.replace('\\', "\\\\");
         fs::write(
             cfg_dir.join("config.toml"),
             format!("[projects.\"{key}\"]\ntrust_level = \"trusted\"\n"),
