@@ -926,8 +926,26 @@ fn relativize_candidate(
         // check. Try the canonical prefix first, then the raw one.
         let rel = workspace_canon
             .and_then(|ws| candidate_path.strip_prefix(ws).ok())
-            .or_else(|| candidate_path.strip_prefix(workspace).ok())?;
-        (rel.to_path_buf(), candidate_path.to_path_buf())
+            .map(Path::to_path_buf)
+            .or_else(|| {
+                // `canonicalize` spells a Windows root with the `\\?\`
+                // verbatim prefix, which no extracted candidate carries: a
+                // candidate naming the canonical root another way (8.3 short
+                // names) only matches once canonicalized like it.
+                #[cfg(windows)]
+                if let Some(ws) = workspace_canon {
+                    return candidate_path
+                        .canonicalize()
+                        .ok()
+                        .and_then(|canon| canon.strip_prefix(ws).ok())
+                        .map(Path::to_path_buf);
+                }
+                candidate_path
+                    .strip_prefix(workspace)
+                    .ok()
+                    .map(Path::to_path_buf)
+            })?;
+        (rel, candidate_path.to_path_buf())
     } else {
         if starts_with_parent_dir(candidate_path) {
             return None;
