@@ -651,9 +651,12 @@ mod tests {
             "the workspace itself is writable: {:?}",
             spec.mounts
         );
+        // Joined like the compiler joins it: the separator is the platform's.
+        let protected = root.join("AGENTS.md");
+        let protected_display = protected.display();
         assert!(
             spec.mounts
-                .contains(&format!("{display}/AGENTS.md:{display}/AGENTS.md:ro")),
+                .contains(&format!("{protected_display}:{protected_display}:ro")),
             "a protected file inside the writable root is re-mounted read-only: {:?}",
             spec.mounts
         );

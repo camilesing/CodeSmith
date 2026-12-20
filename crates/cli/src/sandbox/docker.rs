@@ -674,7 +674,7 @@ impl SandboxTaskPlane for ContainerEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
 
     fn request(policy: SandboxPolicy, cmd: &str, cwd: &str) -> SandboxExecRequest {
         SandboxExecRequest {
@@ -806,7 +806,10 @@ mod tests {
         let args = build_run_args(None, "ubuntu:24.04", "e", Some("t"), &req);
         let root_display = root.display();
         let writable_root = format!("{root_display}:{root_display}:rw");
-        let protected = format!("{root_display}/AGENTS.md:{root_display}/AGENTS.md:ro");
+        // Joined like the backend joins it: the separator is the platform's.
+        let protected_file = root.join("AGENTS.md");
+        let protected_display = protected_file.display();
+        let protected = format!("{protected_display}:{protected_display}:ro");
         let list = mounts(&args);
         let root_at = list
             .iter()
@@ -1134,14 +1137,20 @@ mod tests {
         assert_eq!(killed.status, ShellStatus::Killed);
     }
 
-    /// `Path::is_absolute` sanity for the mount-spelling assumption.
+    /// `Path::is_absolute` sanity for the mount-spelling assumption. Unix
+    /// only: the `src:dst:mode` split on `:` holds for paths without a
+    /// drive letter, and `/work/proj` is not absolute on Windows.
+    #[cfg(unix)]
     #[test]
     fn cwd_mounts_use_absolute_paths() {
         let req = request(workspace_write(), "true", "/work/proj");
         let args = build_run_args(None, "i", "e", Some("t"), &req);
         for mount in mounts(&args) {
             let src = mount.split(':').next().expect("src");
-            assert!(Path::new(src).is_absolute(), "mount src {src} not absolute");
+            assert!(
+                std::path::Path::new(src).is_absolute(),
+                "mount src {src} not absolute"
+            );
         }
     }
 }

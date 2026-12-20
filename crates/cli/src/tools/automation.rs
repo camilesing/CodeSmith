@@ -516,11 +516,10 @@ mod tests {
 
     #[test]
     fn cwds_must_be_absolute() {
-        let ok = json!({ "cwds": ["/work/repo"] });
-        assert_eq!(
-            cwds_from_input(&ok).unwrap(),
-            vec![PathBuf::from("/work/repo")]
-        );
+        // Absolute on the running platform: `/work/repo` is not on Windows.
+        let abs = std::env::temp_dir().join("work").join("repo");
+        let ok = json!({ "cwds": [abs.to_string_lossy()] });
+        assert_eq!(cwds_from_input(&ok).unwrap(), vec![abs]);
 
         let rel = json!({ "cwds": ["repo"] });
         let err = cwds_from_input(&rel).expect_err("relative path must be rejected");

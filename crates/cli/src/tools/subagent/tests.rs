@@ -4369,9 +4369,16 @@ fn a_type_with_a_separator_stays_inside_the_definition_roots() {
                 .any(|part| part == Component::ParentDir),
             "{candidate:?} escapes its root"
         );
+        // Compared by components: the separator inside the candidate is the
+        // platform's, a backslash on Windows.
+        let under_a_root = [
+            Path::new("agents").join("etc-x.json"),
+            Path::new("agents").join("etc-x.md"),
+        ];
         assert!(
-            candidate.to_string_lossy().ends_with("agents/etc-x.json")
-                || candidate.to_string_lossy().ends_with("agents/etc-x.md"),
+            under_a_root
+                .iter()
+                .any(|suffix| candidate.ends_with(suffix)),
             "{candidate:?} is not the sanitized stem under a root"
         );
     }

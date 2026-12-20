@@ -243,8 +243,18 @@ mod tests {
 
     #[test]
     fn worktree_path_accepts_tool_shaped_paths() {
-        assert!(validate_worktree_path("/repo/.codesmith/worktrees/alpha").is_ok());
-        assert!(validate_worktree_path("/repo/.codesmith/worktrees/team-x-beta").is_ok());
+        // Absolute on the running platform: `/repo/…` is not on Windows.
+        let worktree = |slug: &str| {
+            std::env::temp_dir()
+                .join("repo")
+                .join(".codesmith")
+                .join("worktrees")
+                .join(slug)
+                .to_string_lossy()
+                .into_owned()
+        };
+        assert!(validate_worktree_path(&worktree("alpha")).is_ok());
+        assert!(validate_worktree_path(&worktree("team-x-beta")).is_ok());
     }
 
     #[test]
