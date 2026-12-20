@@ -9417,6 +9417,10 @@ pub(crate) mod tests {
     /// it goes with the turn instead of expiring as a stale beat. The
     /// manager must carry the saved-session store: a host without one keeps
     /// no presence in the sessions directory the dashboard reads.
+    // CODESMITH_HOME must stay scoped for the whole async run, so the env
+    // lock (a std Mutex) is held across its awaits on purpose — the same
+    // allowance as agent-runtime's rlm/session.rs tests.
+    #[allow(clippy::await_holding_lock)]
     #[tokio::test]
     async fn an_in_flight_turn_holds_a_dashboard_row_under_its_thread_id() -> Result<()> {
         let _lock = codesmith_agent_runtime::test_support::lock_test_env();

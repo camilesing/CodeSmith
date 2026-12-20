@@ -16591,6 +16591,10 @@ mod tests {
         }
     }
 
+    // The panic-hook swap inside the run is process-global: the env lock
+    // serializes it against every other env/global test for the whole run
+    // (the awaits in between are the turn under test).
+    #[allow(clippy::await_holding_lock)]
     #[tokio::test]
     async fn early_start_join_error_surfaces_execution_failed() {
         let tmp = tempdir().expect("tempdir");
@@ -16631,9 +16635,8 @@ mod tests {
         // the run panics in between (a no-op hook left installed would
         // silence every later panic message in the binary).
         let _env = crate::test_support::lock_test_env();
-        struct RestoreHook(
-            Option<Box<dyn Fn(&std::panic::PanicHookInfo<'_>) + Send + Sync + 'static>>,
-        );
+        type PanicHook = Box<dyn Fn(&std::panic::PanicHookInfo<'_>) + Send + Sync + 'static>;
+        struct RestoreHook(Option<PanicHook>);
         impl Drop for RestoreHook {
             fn drop(&mut self) {
                 if let Some(hook) = self.0.take() {
