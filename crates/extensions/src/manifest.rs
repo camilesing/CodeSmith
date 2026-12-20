@@ -138,19 +138,16 @@ version = "0.1.0"
         // Drive-relative and rooted-without-a-drive both join off the
         // extension dir on Windows (a plain filename on Unix). Backslashes
         // are doubled for the TOML basic string the fixture is written into.
-        #[cfg(windows)]
-        let windows_only = ["C:evil.dylib", "\\\\abs\\\\evil.dylib"];
-        #[cfg(not(windows))]
-        let windows_only = [];
-        for entry in [
+        let mut entries = vec![
             "",
             "/abs/evil.dylib",
             "../sibling.dylib",
             "sub/../../evil.dylib",
-        ]
-        .into_iter()
-        .chain(windows_only)
-        {
+        ];
+        if cfg!(windows) {
+            entries.extend(["C:evil.dylib", "\\\\abs\\\\evil.dylib"]);
+        }
+        for entry in entries {
             let text = format!("id = \"x\"\nversion = \"1\"\nentry = \"{entry}\"\n");
             let m = ExtensionManifest::from_str(&text);
             assert!(

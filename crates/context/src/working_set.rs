@@ -932,13 +932,13 @@ fn relativize_candidate(
                 // verbatim prefix, which no extracted candidate carries: a
                 // candidate naming the canonical root another way (8.3 short
                 // names) only matches once canonicalized like it.
-                #[cfg(windows)]
-                if let Some(ws) = workspace_canon {
+                if cfg!(windows)
+                    && let Some(ws) = workspace_canon
+                {
                     return candidate_path
                         .canonicalize()
                         .ok()
-                        .and_then(|canon| canon.strip_prefix(ws).ok())
-                        .map(Path::to_path_buf);
+                        .and_then(|canon| canon.strip_prefix(ws).ok().map(Path::to_path_buf));
                 }
                 candidate_path
                     .strip_prefix(workspace)

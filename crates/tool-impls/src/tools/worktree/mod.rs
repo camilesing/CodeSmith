@@ -126,8 +126,7 @@ pub fn find_canonical_git_root(start_dir: &Path) -> Option<PathBuf> {
     // Git for Windows rejects the verbatim spelling `canonicalize` returns
     // (`could not create leading directories of '//?/C:/…'`), and every
     // worktree path is joined onto this root.
-    #[cfg(windows)]
-    {
+    if cfg!(windows) {
         let text = canonical.to_string_lossy();
         if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
             return Some(PathBuf::from(format!(r"\\{rest}")));
