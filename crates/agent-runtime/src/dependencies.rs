@@ -66,6 +66,11 @@ pub fn probe_executable(spec: &str) -> bool {
     // confusing on the frontend's first frame.
     cmd.stdout(std::process::Stdio::null());
     cmd.stderr(std::process::Stdio::null());
+    // `status()` inherits the parent's stdin. In a stdio server
+    // (`serve --acp`) that is the protocol pipe, and the probed
+    // program must neither read it nor wait on it: `git --version`
+    // held `session/new` until the client wrote again.
+    cmd.stdin(std::process::Stdio::null());
 
     matches!(cmd.status(), Ok(status) if status.success())
 }
