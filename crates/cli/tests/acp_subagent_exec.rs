@@ -360,11 +360,12 @@ async fn acp_external_provider_round_trips_with_real_acp_server_child() {
         .map(String::as_str)
         .filter(|body| body.contains("ACP-compatible editor"))
         .collect();
+    // The child inherits the outer process's stderr, so this is where a
+    // child that never reached its first model request explains itself.
     assert!(
         !child_bodies.is_empty(),
         "the acp provider must spawn the real --acp server child (no request carries the \
-         --acp system prompt); bodies:\n{}",
-        bodies.join("\n---\n")
+         --acp system prompt); outer and child stderr:\n{stderr}"
     );
     assert!(
         child_bodies
@@ -501,7 +502,7 @@ async fn acp_child_tool_permission_round_trips_through_the_provider() {
     let content = std::fs::read_to_string(&proof).unwrap_or_else(|_| {
         panic!(
             "the gated write only lands if session/request_permission round-tripped and was \
-             allowed; workspace:\n{}",
+             allowed; workspace:\n{}\nouter and child stderr:\n{stderr}",
             std::fs::read_dir(e2e.workspace.path())
                 .map(|entries| {
                     entries
