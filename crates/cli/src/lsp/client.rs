@@ -811,7 +811,14 @@ fn hex_val(byte: u8) -> Option<u8> {
 /// `file://` URI; percent-escapes in the path are decoded.
 fn path_from_uri(uri: &str) -> Option<PathBuf> {
     let stripped = uri.strip_prefix("file://")?;
-    Some(PathBuf::from(percent_decode_path(stripped)))
+    // A drive-letter URI (`file:///C:/…`) puts the empty authority's
+    // separating `/` in front of the path. Kept, it comes back as a path
+    // rooted without its drive (`\C:\…`, relative to the current drive).
+    let path = match stripped.as_bytes() {
+        [b'/', drive, b':', ..] if cfg!(windows) && drive.is_ascii_alphabetic() => &stripped[1..],
+        _ => stripped,
+    };
+    Some(PathBuf::from(percent_decode_path(path)))
 }
 
 #[cfg(test)]
