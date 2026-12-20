@@ -157,13 +157,21 @@ pub fn curate_index(memory_dir: &Path) -> CuratorReport {
         index_missing: false,
         read_error: None,
     };
-    // Read the index: `NotFound` is the ordinary "nothing to curate" case;
-    // any other failure is surfaced as `read_error` instead of masked as
-    // data — an unreadable index read as "" would look like an
-    // already-clean (or wipe-worthy) one.
+    // Read the index: `NotFound` is the ordinary "nothing to curate" case
+    // while the directory itself is readable — Windows also answers
+    // `NotFound` for `<file>/MEMORY.md` when a file sits where the memory
+    // dir should be, and that is a read failure too; any other failure is
+    // surfaced as `read_error` instead of masked as data — an unreadable
+    // index read as "" would look like an already-clean (or wipe-worthy) one.
     let original = match fs::read_to_string(&index_path) {
         Ok(content) => content,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            if let Err(list_err) = topic_files_on_disk(memory_dir)
+                && list_err.kind() != std::io::ErrorKind::NotFound
+            {
+                report.read_error = Some(format!("cannot read {}: {err}", index_path.display()));
+                return report;
+            }
             report.index_missing = true;
             return report;
         }
