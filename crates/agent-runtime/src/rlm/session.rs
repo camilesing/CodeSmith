@@ -181,8 +181,9 @@ async fn write_context_body(path: &Path, body: &str) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Prefix of every RLM staging directory under the system temp dir.
-#[cfg(unix)]
+/// Prefix of every RLM staging directory under the system temp dir. The
+/// directory is created on every platform ([`write_context_file`]); only the
+/// sweep below is unix-only.
 pub(crate) const RLM_CTX_DIR_PREFIX: &str = "deepseek_rlm_ctx_";
 
 /// Run [`sweep_stale_rlm_context_dirs`] at most once per process: the
