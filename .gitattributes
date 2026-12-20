@@ -3,6 +3,8 @@
 # produces different compiled binaries on Windows vs Linux/macOS. The explicit
 # per-pattern eol=lf rules matter beyond `* text=auto`: with core.autocrlf=true
 # a Windows checkout would otherwise materialize these files as CRLF.
+# JSON joins them for docs/schemas/*.json: the freshness tests compare the
+# published schema byte for byte against the generated one.
 
 * text=auto
 *.md   text eol=lf
@@ -11,6 +13,7 @@
 *.rhai text eol=lf
 *.html text eol=lf
 *.rs   text eol=lf
+*.json text eol=lf
 
 # git attributes are not retroactive: blobs committed with CRLF before these
 # rules keep CRLF in the object database. One-time migration after adopting
