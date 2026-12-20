@@ -115,8 +115,10 @@ jobs:
             sleep 15
           done
           sudo apt-get install -y libdbus-1-dev pkg-config
+      # `--no-fail-fast`: cargo otherwise stops at the first failing test
+      # binary, so one red run reports one failure at a time.
       - name: Run tests
-        run: cargo test --workspace --all-features --locked
+        run: cargo test --workspace --all-features --locked --no-fail-fast
       - name: Lockfile drift guard
         run: git diff --exit-code -- Cargo.lock
       - name: Run Offline Eval Harness
