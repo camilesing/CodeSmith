@@ -126,6 +126,7 @@ pub fn append_record(path: &Path, record: &VerdictRecord) -> std::io::Result<()>
     let lock_file = OpenOptions::new()
         .create(true)
         .write(true)
+        .truncate(false)
         .open(path.with_extension("lock"))?;
     let mut lock = fd_lock::RwLock::new(lock_file);
     let _guard = lock
