@@ -55,14 +55,19 @@ pub fn render_plan_at_width(markdown: &str, columns: usize) -> Vec<String> {
 
 /// Test-only: force or release `colored`'s ANSI emission. In a non-TTY test
 /// process color is auto-disabled, which would make style assertions vacuous.
+/// The override is process-global, so the guard holds the env lock: without
+/// it the first styling test to finish unset the override under the other.
 #[cfg(test)]
-struct ColoredOverride;
+struct ColoredOverride {
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
 
 #[cfg(test)]
 impl ColoredOverride {
     fn forced() -> Self {
+        let lock = codesmith_agent_runtime::test_support::lock_test_env();
         colored::control::set_override(true);
-        Self
+        Self { _lock: lock }
     }
 }
 
