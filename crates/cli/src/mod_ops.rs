@@ -1020,10 +1020,14 @@ mod tests {
     /// HOME-scoped env guard (the engine-tests `ScopedHome` pattern): the
     /// global mods root, the trust config, and the mods-state dir all resolve
     /// inside a tempdir, and the workspace is marked trusted so project-root
-    /// discovery passes the real trust gate. Serialized with `lock_test_env`
-    /// like every other env-mutating test in the crate.
+    /// discovery passes the real trust gate. `CODESMITH_HOME` is pinned to
+    /// the same `.codesmith`: `codesmith_home()` reaches `$HOME` through
+    /// `dirs::home_dir()` on Unix only, so on Windows the redirect rides the
+    /// override every platform honours. Serialized with `lock_test_env` like
+    /// every other env-mutating test in the crate.
     struct ScopedHome {
         previous: Option<std::ffi::OsString>,
+        previous_codesmith_home: Option<std::ffi::OsString>,
     }
 
     impl ScopedHome {
@@ -1045,12 +1049,17 @@ trust_level = "trusted"
 
         fn set(tmp: &TempDir) -> Self {
             let previous = std::env::var_os("HOME");
+            let previous_codesmith_home = std::env::var_os("CODESMITH_HOME");
             // Safety: tests using this helper serialize with lock_test_env()
-            // and restore the original value in Drop.
+            // and restore the original values in Drop.
             unsafe {
                 std::env::set_var("HOME", tmp.path());
+                std::env::set_var("CODESMITH_HOME", tmp.path().join(".codesmith"));
             }
-            Self { previous }
+            Self {
+                previous,
+                previous_codesmith_home,
+            }
         }
     }
 
@@ -1062,6 +1071,10 @@ trust_level = "trusted"
                     std::env::set_var("HOME", previous);
                 } else {
                     std::env::remove_var("HOME");
+                }
+                match self.previous_codesmith_home.take() {
+                    Some(previous) => std::env::set_var("CODESMITH_HOME", previous),
+                    None => std::env::remove_var("CODESMITH_HOME"),
                 }
             }
         }

@@ -9648,6 +9648,11 @@ mod dispatch_helper_tests {
     /// — which outranks them in `codesmith_home()` — held unset, so `f` sees
     /// the `$HOME/.codesmith` fallback and never an exported override.
     /// Callers must hold `lock_test_env()` for the whole call.
+    ///
+    /// Unix-only: `dirs::home_dir()` behind `codesmith_state_home_dir()`
+    /// ignores both variables on Windows and answers the known profile
+    /// folder, so the fallback this exercises cannot be steered there.
+    #[cfg(unix)]
     pub(crate) fn with_home_env<T>(home: &Path, f: impl FnOnce() -> T) -> T {
         let _home = EnvVarGuard::set("HOME", home);
         let _userprofile = EnvVarGuard::set("USERPROFILE", home);
@@ -10263,16 +10268,20 @@ mod dispatch_helper_tests {
             Some(tmp.path().join("telemetry").join("events.jsonl"))
         );
 
-        // Without it, state lives under $HOME/.codesmith.
-        let _removed = EnvVarGuard::remove("CODESMITH_HOME");
-        let tmp2 = TempDir::new().unwrap();
-        with_home_env(tmp2.path(), || {
-            assert_eq!(
-                codesmith_state_home_dir(),
-                tmp2.path().join(".codesmith"),
-                "CODESMITH_HOME unset must fall back to $HOME/.codesmith"
-            );
-        });
+        // Without it, state lives under $HOME/.codesmith — on Unix; see
+        // `with_home_env` for why Windows has no such fallback to steer.
+        #[cfg(unix)]
+        {
+            let _removed = EnvVarGuard::remove("CODESMITH_HOME");
+            let tmp2 = TempDir::new().unwrap();
+            with_home_env(tmp2.path(), || {
+                assert_eq!(
+                    codesmith_state_home_dir(),
+                    tmp2.path().join(".codesmith"),
+                    "CODESMITH_HOME unset must fall back to $HOME/.codesmith"
+                );
+            });
+        }
     }
 
     #[test]

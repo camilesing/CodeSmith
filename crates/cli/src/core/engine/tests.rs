@@ -8709,17 +8709,20 @@ struct ScopedHome {
 }
 
 impl ScopedHome {
-    /// Redirect `HOME` and clear `CODESMITH_HOME` for the guard's lifetime:
-    /// `codesmith_home()` answers `$CODESMITH_HOME` first, so with it
-    /// exported in the shell the mods tests persisted their state into the
-    /// real `~/.codesmith` despite the redirected `HOME`.
+    /// Redirect `HOME` and pin `CODESMITH_HOME` to the same `.codesmith` for
+    /// the guard's lifetime: `codesmith_home()` answers `$CODESMITH_HOME`
+    /// first, so with it exported in the shell the mods tests persisted their
+    /// state into the real `~/.codesmith` despite the redirected `HOME` —
+    /// and it reaches `$HOME` only through `dirs::home_dir()`, which ignores
+    /// the variable on Windows. Pinning the override to the directory the
+    /// `$HOME` fallback names keeps both platforms on the fixture's tree.
     fn set(path: &std::path::Path) -> Self {
         let previous = std::env::var_os("HOME");
         let previous_codesmith_home = std::env::var_os("CODESMITH_HOME");
         // Safety: serialized with lock_test_env(); restored in Drop.
         unsafe {
             std::env::set_var("HOME", path);
-            std::env::remove_var("CODESMITH_HOME");
+            std::env::set_var("CODESMITH_HOME", path.join(".codesmith"));
         }
         Self {
             previous,
@@ -8737,8 +8740,9 @@ impl Drop for ScopedHome {
             } else {
                 std::env::remove_var("HOME");
             }
-            if let Some(previous) = self.previous_codesmith_home.take() {
-                std::env::set_var("CODESMITH_HOME", previous);
+            match self.previous_codesmith_home.take() {
+                Some(previous) => std::env::set_var("CODESMITH_HOME", previous),
+                None => std::env::remove_var("CODESMITH_HOME"),
             }
         }
     }

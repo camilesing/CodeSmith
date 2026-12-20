@@ -7746,6 +7746,11 @@ modle = "x"
         Ok(())
     }
 
+    /// `$HOME` reaches `dirs::home_dir()` on Unix only: Windows answers the
+    /// known profile folder, so a `$HOME`-redirected test cannot steer the
+    /// default paths into its temp root there (nor would the asserted
+    /// fallback hold).
+    #[cfg(unix)]
     #[test]
     fn default_user_paths_use_codesmith_home_for_fresh_installs() -> Result<()> {
         let _lock = lock_test_env();
@@ -7924,6 +7929,11 @@ modle = "x"
         Ok(())
     }
 
+    /// Unix-only for the same reason as above: `home_config_path()` resolves
+    /// the real profile on Windows whatever `HOME` says, so the fixture's
+    /// home config is never the one read — and the `remove_file(&home)`
+    /// below would aim the unlink at the developer's real config there.
+    #[cfg(unix)]
     #[test]
     fn test_load_falls_back_to_home_config_when_env_path_missing() -> Result<()> {
         let _lock = lock_test_env();

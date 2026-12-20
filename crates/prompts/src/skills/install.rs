@@ -2291,6 +2291,9 @@ mod tests {
         }
     }
 
+    /// Unix-only: `dirs::home_dir()` follows `$HOME` there and answers the
+    /// known profile folder on Windows, where no env redirect reaches it.
+    #[cfg(unix)]
     #[test]
     fn default_cache_skills_dir_follows_home() {
         let _env = crate::test_support::lock_test_env();
