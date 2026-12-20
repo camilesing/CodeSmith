@@ -122,7 +122,21 @@ pub fn find_canonical_git_root(start_dir: &Path) -> Option<PathBuf> {
     if !output.status.success() {
         return None;
     }
-    start_dir.canonicalize().ok()
+    let canonical = start_dir.canonicalize().ok()?;
+    // Git for Windows rejects the verbatim spelling `canonicalize` returns
+    // (`could not create leading directories of '//?/C:/…'`), and every
+    // worktree path is joined onto this root.
+    #[cfg(windows)]
+    {
+        let text = canonical.to_string_lossy();
+        if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+            return Some(PathBuf::from(format!(r"\\{rest}")));
+        }
+        if let Some(rest) = text.strip_prefix(r"\\?\") {
+            return Some(PathBuf::from(rest));
+        }
+    }
+    Some(canonical)
 }
 
 /// Get the current branch name at a given path.
@@ -415,8 +429,10 @@ mod tests {
         );
 
         let root = find_canonical_git_root(&linked).expect("the workspace is a git repository");
+        // Compared re-canonicalized: Windows strips the verbatim prefix from
+        // the root (see the function), so the two spellings differ there.
         assert_eq!(
-            root,
+            root.canonicalize().unwrap(),
             linked.canonicalize().unwrap(),
             "the workspace itself, not a path under the main repo's .git"
         );
