@@ -810,15 +810,24 @@ fn hex_val(byte: u8) -> Option<u8> {
 /// Inverse of [`uri_from_path`]. Returns `None` when the URI is not a
 /// `file://` URI; percent-escapes in the path are decoded.
 fn path_from_uri(uri: &str) -> Option<PathBuf> {
-    let stripped = uri.strip_prefix("file://")?;
-    // A drive-letter URI (`file:///C:/…`) puts the empty authority's
-    // separating `/` in front of the path. Kept, it comes back as a path
-    // rooted without its drive (`\C:\…`, relative to the current drive).
-    let path = match stripped.as_bytes() {
-        [b'/', drive, b':', ..] if cfg!(windows) && drive.is_ascii_alphabetic() => &stripped[1..],
-        _ => stripped,
+    let decoded = percent_decode_path(uri.strip_prefix("file://")?);
+    // Windows only: `/tmp/C:` is an ordinary directory on Unix.
+    let path = if cfg!(windows) {
+        without_empty_authority(&decoded)
+    } else {
+        decoded.as_str()
     };
-    Some(PathBuf::from(percent_decode_path(path)))
+    Some(PathBuf::from(path))
+}
+
+/// Drop the empty authority's separating `/` in front of a drive-letter
+/// path (`/C:/…` → `C:/…`). Kept, the path is rooted without its drive
+/// (`\C:\…`, relative to the current drive) instead of absolute.
+fn without_empty_authority(path: &str) -> &str {
+    match path.as_bytes() {
+        [b'/', drive, b':', ..] if drive.is_ascii_alphabetic() => &path[1..],
+        _ => path,
+    }
 }
 
 #[cfg(test)]
@@ -974,6 +983,23 @@ mod tests {
             r"\\server\share\file.rs"
         );
         assert_eq!(strip_windows_verbatim("/tmp/plain.rs"), "/tmp/plain.rs");
+    }
+
+    #[test]
+    fn a_drive_letter_uri_decodes_under_its_empty_authority() {
+        // `uri_from_path` percent-encodes the drive's `:`, so the empty
+        // authority's `/` only shows up on the decoded path — matching the
+        // wire bytes missed it and the path came back rooted without its
+        // drive. Runs everywhere — pure string logic.
+        let uri = uri_from_canonical_path(Path::new("C:/work/a b.rs"));
+        let decoded = percent_decode_path(uri.strip_prefix("file://").expect("file URI"));
+        assert_eq!(decoded, "/C:/work/a b.rs");
+        assert_eq!(without_empty_authority(&decoded), "C:/work/a b.rs");
+        assert_eq!(
+            without_empty_authority("//server/share/a.rs"),
+            "//server/share/a.rs"
+        );
+        assert_eq!(without_empty_authority("/tmp/a.rs"), "/tmp/a.rs");
     }
 
     #[test]
