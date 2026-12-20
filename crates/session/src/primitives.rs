@@ -49,13 +49,43 @@ pub fn write_atomic(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     }
     std::io::Write::write_all(&mut tmp, contents)?;
     tmp.as_file().sync_all()?;
-    tmp.persist(path)?;
+    persist_replacing(tmp, path)?;
     // Make the rename itself durable (best-effort where dir fsync is
     // unsupported).
     if let Ok(dir) = std::fs::File::open(parent) {
         let _ = dir.sync_all();
     }
     Ok(())
+}
+
+/// Move `tmp` over `path`, retrying the Windows replace race.
+///
+/// Two writers replacing one destination at once never fail on POSIX, but
+/// the Windows replace answers access denied while the target is
+/// delete-pending (another writer's replace is mid-flight). That clears in
+/// microseconds, so the replace is retried briefly instead of dropping one
+/// writer's whole write; anything else — or a race that outlasts the
+/// budget — is the caller's error as before.
+fn persist_replacing(tmp: tempfile::NamedTempFile, path: &Path) -> std::io::Result<std::fs::File> {
+    let mut attempt = tmp.persist(path);
+    if !cfg!(windows) {
+        return attempt.map_err(|err| err.error);
+    }
+    let mut delay = std::time::Duration::from_millis(1);
+    let result = loop {
+        match attempt {
+            Err(err)
+                if err.error.kind() == std::io::ErrorKind::PermissionDenied
+                    && delay <= std::time::Duration::from_millis(256) =>
+            {
+                std::thread::sleep(delay);
+                delay *= 2;
+                attempt = err.file.persist(path);
+            }
+            other => break other,
+        }
+    };
+    result.map_err(|err| err.error)
 }
 
 /// Compute the SHA-256 hex digest of a byte slice.
