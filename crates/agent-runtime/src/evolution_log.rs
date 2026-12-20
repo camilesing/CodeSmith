@@ -120,9 +120,12 @@ pub fn append_record(path: &Path, record: &VerdictRecord) -> std::io::Result<()>
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
+    // Write access, not append-only: nothing is ever written here, but
+    // `LockFileEx` denies a handle without read/write data access (Windows:
+    // os error 5), so an append-only lock never recorded a verdict there.
     let lock_file = OpenOptions::new()
         .create(true)
-        .append(true)
+        .write(true)
         .open(path.with_extension("lock"))?;
     let mut lock = fd_lock::RwLock::new(lock_file);
     let _guard = lock
