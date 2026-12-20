@@ -201,6 +201,8 @@ fn table_at<'a>(doc: &'a mut DocumentMut, path: &[&str]) -> Option<&'a mut Table
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Only the unix-only permission test below writes through the helper.
+    #[cfg(unix)]
     use crate::write_config_file_private;
 
     fn doc(source: &str) -> DocumentMut {
