@@ -297,10 +297,12 @@ mod tests {
     /// `EmitOutcome` (no shared static — see the fixture `lib.rs` header for
     /// the cdylib/rlib static-duplication reason). Lockstep holds (same
     /// workspace + toolchain).
-    // Quarantined on Windows: unloading the fixture dylib races with the
-    // parallel runner tests and intermittently kills the whole test binary
-    // with STATUS_ACCESS_VIOLATION (0xc0000005) — a real lifetime bug in the
-    // dylib load/unload path, to be fixed separately. The fixture load path
+    // Quarantined on Windows: the runner used to drop its `Library` handles
+    // before the registries holding dylib-vtable contributions, and the
+    // dangling drop glue killed the whole test binary (STATUS_ACCESS_VIOLATION
+    // 0xc0000005 there, SIGSEGV on Linux). `ExtensionRunner` now declares its
+    // libraries last, which fixed Linux; the quarantine stays until the
+    // fixture tests are confirmed on a Windows runner. The fixture load path
     // stays fully exercised on macOS and Linux.
     #[cfg(not(windows))]
     #[test]

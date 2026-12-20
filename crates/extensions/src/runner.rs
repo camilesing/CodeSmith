@@ -405,29 +405,6 @@ pub struct ExtensionRunner {
     /// (multiple replacements for one target compose as a chain); reload
     /// clears them with the other bound registrations.
     replacements: Mutex<Vec<(Arc<dyn ToolReplacement>, RegistrationOrigin)>>,
-    /// §F5b — loaded dylib `Library` handles. Pushed by `load_dylib`. On
-    /// reload, [`drain_libraries_to_pending`](Self::drain_libraries_to_pending)
-    /// (§F5d T4) MOVES these to `pending_drop` (the `Library` stays alive —
-    /// its code/vtables must outlive any registered contributions still in
-    /// `tools`/`commands`/`handlers`: `clear_tools`/`clear_commands` drop the
-    /// name-keyed bindings but a removed dylib's tool `Arc` may still
-    /// reference its vtable until the per-turn `ToolRegistry` rebuilds);
-    /// [`drop_pending`](Self::drop_pending) at the engine op-loop turn
-    /// boundary then unloads them safely. Pre-§F5d this was a bounded leak
-    /// (§F5b Q1); §F5d makes it a safe two-phase drop.
-    libraries: Mutex<Vec<Library>>,
-    /// §F5d T4 — staging area for `Library`s orphaned by a UI-thread
-    /// `reload_extension_runtime` clear. Populated by
-    /// [`drain_libraries_to_pending`](Self::drain_libraries_to_pending)
-    /// (a safe `Arc`-free MOVE under one lock — the `Library` stays alive)
-    /// and drained+dropped by [`drop_pending`](Self::drop_pending) at the
-    /// engine op-loop top, which calls it only after the turn-lease
-    /// dlclose gate (agent-runtime `turn_lease::stale_dylib_holders`)
-    /// reports no in-flight holder assembled under a retired generation.
-    /// Never dropped on the UI thread: doing so while an in-flight turn
-    /// holds a dylib `Arc` would be UAF (dangling vtable). See spec
-    /// §4a/§4b.
-    pending_drop: Mutex<Vec<Library>>,
     /// The generation-retirement threshold recorded when libraries were
     /// drained: everything extension-registered at a generation *below*
     /// this belongs to the retired world (the engine op loop sweeps those
@@ -524,6 +501,37 @@ pub struct ExtensionRunner {
     /// awaits); guards transitions only — never held across `emit` or
     /// tool dispatch.
     transition_lock: tokio::sync::Mutex<()>,
+    /// §F5b — loaded dylib `Library` handles. Pushed by `load_dylib`. On
+    /// reload, [`drain_libraries_to_pending`](Self::drain_libraries_to_pending)
+    /// (§F5d T4) MOVES these to `pending_drop` (the `Library` stays alive —
+    /// its code/vtables must outlive any registered contributions still in
+    /// `tools`/`commands`/`handlers`: `clear_tools`/`clear_commands` drop the
+    /// name-keyed bindings but a removed dylib's tool `Arc` may still
+    /// reference its vtable until the per-turn `ToolRegistry` rebuilds);
+    /// [`drop_pending`](Self::drop_pending) at the engine op-loop turn
+    /// boundary then unloads them safely. Pre-§F5d this was a bounded leak
+    /// (§F5b Q1); §F5d makes it a safe two-phase drop.
+    ///
+    /// Declared last, with `pending_drop`: fields drop in declaration order
+    /// and dropping a `Library` `dlclose`s it, so every registry that can
+    /// hold a dylib vtable (`tools` … `replacements`, `shared`, `providers`,
+    /// `turn_executors`) is declared above and drops while the dylib is
+    /// still mapped. Ahead of `turn_executors` this unmapped the dylib first
+    /// and the `Arc<dyn …>` drop glue jumped through a dangling vtable
+    /// (SIGSEGV on Linux).
+    libraries: Mutex<Vec<Library>>,
+    /// §F5d T4 — staging area for `Library`s orphaned by a UI-thread
+    /// [`reload_extension_runtime`] clear. Populated by
+    /// [`drain_libraries_to_pending`](Self::drain_libraries_to_pending)
+    /// (a safe `Arc`-free MOVE under one lock — the `Library` stays alive)
+    /// and drained+dropped by [`drop_pending`](Self::drop_pending) at the
+    /// engine op-loop top, which calls it only after the turn-lease
+    /// dlclose gate (agent-runtime `turn_lease::stale_dylib_holders`)
+    /// reports no in-flight holder assembled under a retired generation.
+    /// Never dropped on the UI thread: doing so while an in-flight turn
+    /// holds a dylib `Arc` would be UAF (dangling vtable). See spec
+    /// §4a/§4b.
+    pending_drop: Mutex<Vec<Library>>,
 }
 
 /// Per-dispatch context wrapper: delegates every observation to the bound
@@ -3176,6 +3184,11 @@ mod tests {
         );
         runner.drain_libraries_to_pending();
         assert!(runner.has_pending_drop(), "a second drain is a no-op");
+
+        // Reload clears the generation's bound registrations before the
+        // engine frees the libraries: a still-bound dylib tool's `Arc` would
+        // drop through an unmapped vtable once the runner itself drops.
+        runner.clear_bound_registrations();
 
         // Drop frees the pending Libraries (dylibs unloaded). A second drop
         // on an empty pending is a no-op (must not panic).
