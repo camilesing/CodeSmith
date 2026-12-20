@@ -1321,7 +1321,8 @@ mod tests {
 
     /// `gh issue close` succeeds and the follow-up comment fails: the call
     /// used to end in the comment's error, and the close never reached the
-    /// task record.
+    /// task record. Unix-only: the stand-in `gh` is a `#!/bin/sh` script.
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_failed_close_comment_still_records_the_close() {
         let _guard = codesmith_agent_runtime::test_support::lock_test_env();

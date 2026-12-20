@@ -513,9 +513,13 @@ fn agent_message_chunk(value: &Value, session_id: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Only the `/bin/sh`-scripted tests below build a request.
+    #[cfg(unix)]
     use codesmith_agent_runtime::subagent::SubAgentAssignment;
+    #[cfg(unix)]
     use std::path::PathBuf;
 
+    #[cfg(unix)]
     fn request() -> ExternalSubagentRequest {
         ExternalSubagentRequest {
             agent_id: "agent_acp_1".to_string(),
@@ -531,9 +535,13 @@ mod tests {
         }
     }
 
+    // The five tests below script a `/bin/sh` child (POSIX `printf`,
+    // `sleep`), so the fixtures are Unix-only; the provider itself is
+    // platform-neutral.
     /// Scripted ACP child: emits the given JSON lines up front (printf per
     /// line, shell-quoted). The client's id-keyed response matching makes
     /// a static script valid regardless of write/read interleaving.
+    #[cfg(unix)]
     fn scripted_acp_child(lines: &[serde_json::Value]) -> (String, Vec<String>) {
         let script = lines
             .iter()
@@ -550,14 +558,17 @@ mod tests {
     }
 
     /// Single-quote for `/bin/sh -c` argument safety.
+    #[cfg(unix)]
     fn shell_quote(text: &str) -> String {
         format!("'{}'", text.replace('\'', "'\\''"))
     }
 
+    #[cfg(unix)]
     fn provider_for(command: String, args: Vec<String>) -> AcpSubagentProvider {
         AcpSubagentProvider::new(command, args, HashMap::new(), Some(30)).unwrap()
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn happy_path_collects_updates_and_maps_end_turn_to_completed() {
         let (command, args) = scripted_acp_child(&[
@@ -588,6 +599,7 @@ mod tests {
         assert_eq!(outcome.model, None);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn the_model_the_child_announces_is_the_one_reported() {
         let (command, args) = scripted_acp_child(&[
@@ -602,6 +614,7 @@ mod tests {
 
     /// A `codesmith` child enforces the pair as `max - depth`; the
     /// provider used to export one more than the child's own depth.
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_codesmith_child_receives_its_own_depth() {
         let script = concat!(
@@ -618,6 +631,7 @@ mod tests {
         assert_eq!(outcome.output, "depth=1/3");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn prompt_error_fails_the_outcome() {
         let (command, args) = scripted_acp_child(&[
@@ -633,6 +647,7 @@ mod tests {
         assert!(err.to_string().contains("model on fire"), "{err}");
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn hung_child_times_out_with_failed_outcome() {
         let provider = AcpSubagentProvider::new(
