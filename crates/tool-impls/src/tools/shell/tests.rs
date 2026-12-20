@@ -1187,7 +1187,7 @@ async fn dropped_foreground_wait_kills_its_job() {
             false,
             None,
             std::collections::HashMap::new(),
-            SandboxRuntimeConfig::default(),
+            shell_job_sandbox_runtime(),
         )
         .await
     });
