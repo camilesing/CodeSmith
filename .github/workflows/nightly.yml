@@ -62,10 +62,13 @@ jobs:
       # cargo resolves rust-toolchain.toml (pinned 1.90.0), not the `stable`
       # the action above installs, so the matrix target's std must land in the
       # pinned toolchain — and after the cache restore, which overwrites
-      # $RUSTUP_HOME toolchains on a hit.
+      # $RUSTUP_HOME toolchains on a hit. `rustup target add`, not
+      # `rustup toolchain install --target`: with no toolchain named and the
+      # resolved one already installed, that prints "has been installed",
+      # exits 0, and never adds the target (E0463 on the first crate).
       - name: Add build target to pinned toolchain
         shell: bash
-        run: rustup toolchain install --profile minimal --no-self-update --target ${{ matrix.target }}
+        run: rustup target add ${{ matrix.target }}
       - name: Install Linux system dependencies
         if: runner.os == 'Linux'
         run: |
