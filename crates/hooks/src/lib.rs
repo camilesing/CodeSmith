@@ -579,7 +579,12 @@ mod tests {
         .await
         .expect("emit");
 
-        let received = handle.await.expect("join");
+        // `emit` answers `Ok` when the socket has no listener, so an
+        // undelivered event would otherwise wait here forever.
+        let received = tokio::time::timeout(std::time::Duration::from_secs(10), handle)
+            .await
+            .expect("the listener never received the event")
+            .expect("join");
         let parsed: Value = serde_json::from_str(&received).expect("parse");
         assert_eq!(parsed["event"]["type"], "response_start");
         assert_eq!(parsed["event"]["response_id"], "resp-42");
@@ -617,24 +622,33 @@ mod tests {
         }
     }
 
-    fn unique_temp_dir(label: &str) -> PathBuf {
+    /// Per-process-unique scratch-name suffix. `SystemTime` ticks per
+    /// microsecond on macOS, so parallel tests that started together read the
+    /// same `nanos` and shared a root directory — the first cleanup then
+    /// deleted the others' sockets (a failed bind, or a hang when the socket
+    /// vanished between bind and connect).
+    fn unique_suffix() -> String {
+        static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
+        format!("{seq}-{nanos}")
+    }
+
+    fn unique_temp_dir(label: &str) -> PathBuf {
         std::env::temp_dir().join(format!(
-            "deepseek-hooks-{label}-{}-{nanos}",
-            std::process::id()
+            "deepseek-hooks-{label}-{}-{}",
+            std::process::id(),
+            unique_suffix()
         ))
     }
 
     #[cfg(unix)]
     fn unique_short_socket_path(label: &str) -> (PathBuf, PathBuf) {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root = PathBuf::from("/tmp").join(format!("cw-hk-{}-{nanos}", std::process::id()));
+        let root =
+            PathBuf::from("/tmp").join(format!("cw-hk-{}-{}", std::process::id(), unique_suffix()));
         let path = root.join(format!("{label}.sock"));
         (root, path)
     }
