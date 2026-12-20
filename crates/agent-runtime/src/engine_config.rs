@@ -399,7 +399,7 @@ pub struct EngineConfig {
     /// session-log channel, independently switchable. Carried on
     /// `EngineConfig` as the [`TelemetrySink`] trait object; providers are
     /// the local jsonl sink (this crate) and the CLI's OTLP/HTTP exporter,
-    /// fanned out by the host with [`TelemetryFanout`]. The engine reads it
+    /// fanned out by the host with [`crate::telemetry::TelemetryFanout`]. The engine reads it
     /// at event-emission mirror sites (`capacity_flow::emit_telemetry` for
     /// events, the post-executor turn harvest for session-log records).
     /// `None` (the default) disables emission; telemetry is opt-in.

@@ -282,7 +282,7 @@ fn has_path_after_authority(body: &str) -> bool {
 
 /// Build a fetched source into a cdylib via `cargo build` (§F5c).
 /// `cargo build --release --locked --target-dir <dir>` with JSON messages,
-/// then [`pick_built_cdylib`] over what cargo says it produced. Robust for
+/// then `pick_built_cdylib` over what cargo says it produced. Robust for
 /// single-cdylib crates; errors on 0 or >1 cdylib (ambiguous).
 pub struct CargoBuilder {
     target_dir: PathBuf,

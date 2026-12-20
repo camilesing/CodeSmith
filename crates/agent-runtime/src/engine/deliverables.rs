@@ -152,7 +152,7 @@ work. ({present}/{total} present.)"
 
 /// Executor-side probe: holds the parsed deliverables and the note-schedule
 /// state. Cadence-gated; re-notes a persistent gap only after
-/// [`RE_NOTE_INTERVAL_STEPS`] so an agent that ignores the note is nudged,
+/// `RE_NOTE_INTERVAL_STEPS` so an agent that ignores the note is nudged,
 /// not spammed.
 ///
 /// `Clone` shares the schedule state (`Arc`'d progress), and the engine

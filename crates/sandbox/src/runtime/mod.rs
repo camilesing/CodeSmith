@@ -498,7 +498,7 @@ impl SandboxPolicy {
 
 /// Agent control plane inside a workspace: the directories and files that
 /// decide what a later session is told or allowed.
-/// [`protected_control_plane_subpaths`] lists them at the workspace root for
+/// `protected_control_plane_subpaths` lists them at the workspace root for
 /// the sandbox; [`is_agent_control_plane`] reads the same names for the
 /// approval gate.
 pub const CONTROL_PLANE_DIRS: &[&str] =

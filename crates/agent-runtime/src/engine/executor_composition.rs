@@ -563,7 +563,7 @@ fn extension_executor_slots() -> &'static StdMutex<Vec<ExtensionExecutorSlot>> {
 /// process image. Their path is
 /// [`ExtensionApi::register_turn_executor`](codesmith_agent::extension::ExtensionApi::register_turn_executor)
 /// (type-erased carrier, host-held queue), and
-/// [`adopt_extension_turn_executors`] performs this registration host-side.
+/// [`adopt_extension_turn_executor`] performs this registration host-side.
 /// Script mods are not this seam's customer either way: they register loops
 /// with `register_loop` (`engine::rhai_executor`).
 pub fn register_extension_turn_executor(
@@ -587,7 +587,7 @@ pub fn register_extension_turn_executor(
 /// carrier [`TurnExecutorContribution`](codesmith_agent::extension::TurnExecutorContribution)
 /// — what a dylib hands `ExtensionApi::register_turn_executor`. Boxing the
 /// `Arc` itself (not the factory) is what lets
-/// [`adopt_extension_turn_executors`] downcast it back without naming the
+/// [`adopt_extension_turn_executor`] downcast it back without naming the
 /// concrete factory type.
 #[must_use]
 pub fn contribute_turn_executor(

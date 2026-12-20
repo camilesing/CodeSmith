@@ -3073,7 +3073,7 @@ impl McpAuthCache {
     }
 }
 
-/// Forget a server's cached needs-auth refusal (see [`McpAuthCache::clear`]).
+/// Forget a server's cached needs-auth refusal (see `McpAuthCache::clear`).
 pub fn forget_needs_auth(server: &str) {
     McpAuthCache::clear(server);
 }

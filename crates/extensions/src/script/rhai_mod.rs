@@ -81,7 +81,7 @@ pub enum ScriptRegistration {
     /// The mod declares a loop entry (`register_loop("main")`) — consumed
     /// by the `rhai` turn executor, never replayed at `configure` (there
     /// is no `ExtensionApi` surface for it; the executor reads it off the
-    /// retained mod through [`ExtensionRunner::loop_mod`]).
+    /// retained mod through [`crate::runner::ExtensionRunner::loop_mod`]).
     Loop {
         /// Name of the named top-level fn the executor calls per turn
         /// (`fn main() { ... }` — capability calls are global functions).

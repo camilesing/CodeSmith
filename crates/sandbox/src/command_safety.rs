@@ -1728,7 +1728,7 @@ fn is_safe_argv(argv: &[String]) -> bool {
 /// [`analyze_command`] screens first: the level must be
 /// [`SafetyLevel::Safe`], so chains, substitutions, redirections, privileged
 /// wrappers and anything the grammar cannot parse all answer `false`. On top
-/// of that every pipeline member must be a [`READ_ONLY_COMMANDS`] entry
+/// of that every pipeline member must be a `READ_ONLY_COMMANDS` entry
 /// spelled bare — no leading assignment or `env` wrapper, since
 /// `LD_PRELOAD=… ls` is a different program — and carry no `--output`, the
 /// flag the git readers write a file through (a target inside the workspace

@@ -148,7 +148,7 @@ fn collapse_emptied_tables(doc: &mut DocumentMut, parents: &[&str]) {
 }
 
 /// One-way compatibility migration for the renamed model keys
-/// ([`crate::FORMER_MODEL_KEYS`]): a key still under its former name alone
+/// (`crate::FORMER_MODEL_KEYS`): a key still under its former name alone
 /// is renamed to the current one — the value, its trailing comment and the
 /// comment block above the key travel with it; only its position moves to
 /// the end of its table's keys. Returns one log-ready line per rename.

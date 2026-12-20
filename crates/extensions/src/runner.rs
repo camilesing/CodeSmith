@@ -1443,7 +1443,7 @@ impl ExtensionRunner {
     /// Unload one retained script mod without recompiling its peers: evict
     /// the slot, clear the **script-origin** registrations (compiled-in and
     /// dylib contributions stay bound — see
-    /// [`clear_script_registrations`](Self::clear_script_registrations)),
+    /// `clear_script_registrations`),
     /// replay the survivors' registrations against their retained compiled
     /// ASTs, bump the generation once. `evicted: false` when `id` has no
     /// retained slot (nothing was live under that id — a no-op). `errors`
@@ -2067,7 +2067,7 @@ impl ExtensionRunner {
 
     /// The replacement view a **sub-agent registry** may mount: minus
     /// dylib-origin entries (same §F5d safety rule as
-    /// [`mountable_tools_for_subagents`]) — a detached background child
+    /// [`Self::mountable_tools_for_subagents`]) — a detached background child
     /// can outlive a reload's two-phase `Library` drop, so dylib
     /// replacement code must not ride into it.
     #[must_use]

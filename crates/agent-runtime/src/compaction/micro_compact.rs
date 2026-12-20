@@ -185,7 +185,7 @@ impl SweepView<'_> {
 /// predicate or a load-time-compiled script closure) plus its replacement
 /// parameters.
 pub struct ResolvedSweepRule {
-    /// Observability label ("builtin" or "<mod>/<rule>").
+    /// Observability label ("builtin" or `<mod>/<rule>`).
     pub label: String,
     eligible: Box<dyn Fn(&SweepView) -> bool + Send + Sync>,
     pub placeholder: String,

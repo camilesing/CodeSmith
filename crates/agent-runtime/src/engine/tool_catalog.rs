@@ -86,7 +86,7 @@ pub fn tool_search_control_tool() -> Tool {
 /// ([`activated_by_transcript`]) instead of held in executor state: it survives
 /// a resume for free, and the replay shows exactly why a tool was visible. A
 /// compaction would summarize the record away, so every transcript replacement
-/// goes through [`replace_all_keeping_loaded`].
+/// goes through `replace_all_keeping_loaded`.
 #[must_use]
 pub fn tool_search_loaded_sentinel(names: &[String]) -> String {
     format!("<codesmith:tool_search loaded=\"{}\" />", names.join(","))

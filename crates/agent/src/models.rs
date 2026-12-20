@@ -534,7 +534,7 @@ fn reserved_output_for_input_budget(window_tokens: u32, fallback_output: u32) ->
 
 /// Input-side token budget against a resolved context window: the window
 /// minus the reserved turn output and headroom
-/// ([`reserved_output_for_input_budget`] picks the reservation). The engine's
+/// (`reserved_output_for_input_budget` picks the reservation). The engine's
 /// capacity preflight, emergency recovery and capacity trimming trip against
 /// it, and [`compaction_threshold_for_window`] keeps the clean trigger under
 /// it — one budget for both.
@@ -556,7 +556,7 @@ pub fn context_input_budget_from_request_output(
 /// Derive the automatic compaction trigger for `model` from its table window.
 ///
 /// Table-only: with no provider in sight the output reservation is the
-/// table's own cap under the window's bound ([`table_request_output_cap`]).
+/// table's own cap under the window's bound (`table_request_output_cap`).
 /// A host that knows the
 /// provider and the endpoint's real window goes through
 /// [`compaction_threshold_for_window`] with the request's real output cap
@@ -611,7 +611,7 @@ fn table_request_output_cap(model: &str, window: u32) -> u32 {
 /// provider-dependent input the budget takes. Windows at or above 500K
 /// reserve [`TURN_MAX_OUTPUT_TOKENS`] instead of it.
 ///
-/// The 13K is [`AUTO_COMPACT_BUFFER_TOKENS`], the buffer the table formula
+/// The 13K is `AUTO_COMPACT_BUFFER_TOKENS`, the buffer the table formula
 /// subtracts from the window. At the first step of a turn — no usage anchor,
 /// the pure estimate — the preflight also counts the system prompt and the
 /// per-message framing (both unscaled) and the thinking blocks of tool-call

@@ -436,7 +436,7 @@ pub fn plan_tool_execution_batches(
 
 /// [`plan_tool_execution_batches`] under the session's sub-agent cap
 /// (`TurnDeps::max_subagents`). Every call still shares the width, but a cap
-/// below it bounds the spawn family on its own (see [`plan_spawns_child`]):
+/// below it bounds the spawn family on its own (see `plan_spawns_child`):
 /// no group holds more spawns than the cap. `None` or `0` — a turn without
 /// sub-agents — bounds nothing.
 #[must_use]

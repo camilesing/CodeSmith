@@ -6,8 +6,8 @@
 //! loop *steps* stay the host's — every capability call the script makes
 //! (`llm_request()`, `run_tools(calls)`, …) executes the same
 //! [`HostAgentExecutor`] machinery the builtin loop runs
-//! ([`stream_with_transparent_retry`] for the LLM round,
-//! [`execute_tool_batches`] for tool dispatch), so streaming, transparent
+//! (`stream_with_transparent_retry` for the LLM round,
+//! `execute_tool_batches` for tool dispatch), so streaming, transparent
 //! retry, approval, sandbox, the post-edit LSP flush, the event waterfalls,
 //! prefix-cache discipline and "model-visible means logged" are inherited,
 //! not reimplemented. The single-loop contract holds: this is one registry
@@ -49,7 +49,7 @@
 //!   steer seam inside a script loop — the builtin loop keeps those.
 //! - **Write-time diagnostics are the host's LSP flush, never a script
 //!   call.** `run_tools` collects diagnostics after a successful
-//!   `edit_file` / `write_file` (inside [`execute_tool_batches`]) and the
+//!   `edit_file` / `write_file` (inside `execute_tool_batches`) and the
 //!   next `llm_request()` flushes them into the transcript ahead of its
 //!   request — the builtin loop's step-top seam, so the model reads them
 //!   on the round right after the edit. A script-authored `run_tools`
