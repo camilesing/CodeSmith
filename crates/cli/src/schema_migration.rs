@@ -245,7 +245,11 @@ pub fn backup_before_migrate(path: &Path, domain: &str) -> std::io::Result<PathB
             .map(|ext| format!("{}.bak", ext.to_string_lossy()))
             .unwrap_or_else(|| "bak".to_string()),
     );
-    let result = fs::copy(path, &bak).and_then(|_| fs::File::open(&bak)?.sync_all());
+    // `sync_all` goes through `FlushFileBuffers`, which refuses a read-only
+    // handle on Windows (access denied) — opened for writing, the backup
+    // is durable there too instead of failing every migration up front.
+    let result = fs::copy(path, &bak)
+        .and_then(|_| fs::OpenOptions::new().write(true).open(&bak)?.sync_all());
     match &result {
         Ok(()) => tracing::info!(
             domain,
