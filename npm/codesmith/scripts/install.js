@@ -1035,8 +1035,8 @@ async function checksumMatches(filePath, assetName, checksums) {
   return actual === expected;
 }
 
-async function loadChecksums(version, repo, forAsset = null, options = {}) {
-  return parseChecksumManifest(await downloadText(checksumManifestUrl(version, repo, forAsset), options));
+async function loadChecksums(version, repo, options = {}) {
+  return parseChecksumManifest(await downloadText(checksumManifestUrl(version, repo), options));
 }
 
 function existingBinaryCandidates(targetPath, assetName) {
@@ -1181,7 +1181,6 @@ async function run(options = {}) {
       checksumFetches[slot] = loadChecksums(
         version,
         repo,
-        paths.codesmith.asset,
         probe
           ? {
               context,

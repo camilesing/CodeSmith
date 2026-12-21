@@ -62,10 +62,8 @@ release time rather than at it.
 
 Linux workspace tests and the Linux npm-wrapper smoke run in GitHub Actions
 (`test` and `npm-wrapper-smoke` in `.github/workflows/ci.yml`, on
-`ubuntu-latest` alongside macOS and Windows). They previously skipped on
-Linux while pointing at a CNB mirror lane that does not operate — see
-"CNB Cool mirror" below. Linux clippy and fmt have their own GitHub carrier
-in the `lint` job on `ubuntu-latest`.
+`ubuntu-latest` alongside macOS and Windows). Linux clippy and fmt have
+their own GitHub carrier in the `lint` job on `ubuntu-latest`.
 
 Every CI lane builds with the toolchain pinned in `rust-toolchain.toml`:
 the `dtolnay/rust-toolchain` step only supplies rustup, and rustup resolves
@@ -223,20 +221,6 @@ npm publish --access public
 ### If you fix the token later
 
 To re-enable automated publish: provision an npm automation token with "Bypass 2FA for token authentication" enabled (or set up npm Trusted Publishing via OIDC), store the corresponding secret on the repo, and re-add a `publish-npm` job to `release.yml` (or a dedicated workflow) along with reverting this section's "manual" framing.
-
-## CNB Cool mirror
-
-There is no `Sync to CNB` workflow: the `CNB_GIT_TOKEN` secret is not
-configured, so mirrored pushes cannot run. The copy at
-`cnb.cool/codesmith.net/codesmith` may be missing or stale — installs from
-it will not see new releases, and there is
-no mirror to verify after a release tag. To update it by hand, or if
-mirroring ever returns:
-
-```bash
-git remote add cnb https://cnb.cool/codesmith.net/codesmith.git
-git push cnb <ref>   # e.g. main or vX.Y.Z
-```
 
 ## Recovery and Rollback
 

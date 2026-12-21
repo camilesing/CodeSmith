@@ -17,9 +17,9 @@ pub enum ReleaseError {
     /// `CODESMITH_VERSION` was not pinned, so the latest release cannot be
     /// derived from a mirror directory.
     #[error(
-        "release mirror selected (CODESMITH_RELEASE_BASE_URL / \
-         CODESMITH_USE_CNB_MIRROR) but CODESMITH_VERSION is not pinned; \
-         cannot determine the latest release from a mirror directory"
+        "release mirror selected (CODESMITH_RELEASE_BASE_URL) but \
+         CODESMITH_VERSION is not pinned; cannot determine the latest release \
+         from a mirror directory"
     )]
     MirrorVersionNotPinned,
     /// The metadata HTTP client could not be built.
@@ -99,14 +99,8 @@ pub const LATEST_RELEASE_URL: &str =
 pub const RELEASES_URL: &str =
     "https://api.github.com/repos/camilesing/CodeSmith/releases?per_page=100";
 
-/// Base URL of the CodeSmith repository on the CNB mirror platform.
-pub const CNB_REPO_URL: &str = "https://cnb.cool/codesmith.net/codesmith";
-
 /// Environment variable that overrides the base URL for release asset downloads.
 pub const RELEASE_BASE_URL_ENV: &str = "CODESMITH_RELEASE_BASE_URL";
-
-/// Environment variable that, when set, enables the CNB mirror for downloads.
-pub const CNB_MIRROR_ENV: &str = "CODESMITH_USE_CNB_MIRROR";
 
 /// Environment variable that pins the update target version.
 pub const UPDATE_VERSION_ENV: &str = "CODESMITH_VERSION";
@@ -114,7 +108,6 @@ pub const UPDATE_VERSION_ENV: &str = "CODESMITH_VERSION";
 /// User-Agent header sent with release metadata requests.
 pub const UPDATE_USER_AGENT: &str = "codesmith-updater";
 
-const CNB_RELEASE_ASSET_BASE: &str = "https://cnb.cool/camilesing/CodeSmith/-/releases";
 const RELEASE_METADATA_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The release channel to query for updates.
@@ -158,15 +151,8 @@ pub enum ReleaseQuery {
 /// falling back to the running version would make `latest` == `current` and
 /// the update check a permanent silent no-op.
 pub fn resolve_release_query(channel: ReleaseChannel) -> Result<ReleaseQuery> {
-    if release_base_url_from_env(env!("CARGO_PKG_VERSION")).is_some() {
+    if let Some(base_url) = release_base_url_from_env() {
         let version = update_version_from_env().ok_or(ReleaseError::MirrorVersionNotPinned)?;
-        // Re-derive the base URL from the PINNED version: the mirror embeds
-        // the version in the URL, and asset/checksum downloads must come
-        // from the release the pin names — not the running binary's
-        // directory (wrong binary or 404 while reporting the pinned
-        // version).
-        let base_url =
-            release_base_url_from_env(&version).ok_or(ReleaseError::MirrorVersionNotPinned)?;
         return Ok(ReleaseQuery::Mirror { base_url, version });
     }
 
@@ -178,37 +164,15 @@ pub fn resolve_release_query(channel: ReleaseChannel) -> Result<ReleaseQuery> {
     })
 }
 
-/// Reads the release base URL from environment variables, falling back to the
-/// CNB mirror if `CODESMITH_USE_CNB_MIRROR` is set. Returns `None` when no
-/// override is configured.
-pub fn release_base_url_from_env(version: &str) -> Option<String> {
-    for env_name in [RELEASE_BASE_URL_ENV] {
-        if let Ok(value) = std::env::var(env_name) {
-            let trimmed = value.trim().to_string();
-            if !trimmed.is_empty() {
-                return Some(trimmed);
-            }
-        }
-    }
-
-    // Empty counts as unset (script templates export `VAR=` unconditionally);
-    // non-Unicode values are treated as unset, matching the base-URL handling.
-    if let Ok(value) = std::env::var(CNB_MIRROR_ENV)
-        && !value.trim().is_empty()
-    {
-        return Some(cnb_release_base_url(version));
-    }
-    None
-}
-
-/// Constructs the CNB mirror asset URL for a given version tag. Only a
-/// single optional leading `v` is stripped (`vv1.2.3` keeps its second `v`).
-pub fn cnb_release_base_url(version: &str) -> String {
-    format!(
-        "{}/v{}",
-        CNB_RELEASE_ASSET_BASE.trim_end_matches('/'),
-        version.strip_prefix('v').unwrap_or(version)
-    )
+/// Reads the release base URL from the `CODESMITH_RELEASE_BASE_URL`
+/// environment variable. Returns `None` when no override is configured.
+/// Empty counts as unset (script templates export `VAR=` unconditionally);
+/// non-Unicode values are treated as unset.
+pub fn release_base_url_from_env() -> Option<String> {
+    std::env::var(RELEASE_BASE_URL_ENV)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
 }
 
 /// Returns the pinned update version from the `CODESMITH_VERSION` environment
@@ -237,7 +201,6 @@ pub fn update_network_fallback_hint() -> String {
         "GitHub release downloads may be blocked or slow on this network.\n\
          For mainland China, use a binary asset mirror:\n\
            {RELEASE_BASE_URL_ENV}=https://<mirror>/<release-assets>/ {UPDATE_VERSION_ENV}=X.Y.Z codesmith update\n\
-         (The CNB source mirror is hand-synced and may lag; do not install from it.)\n\
          The mirror directory must contain {CHECKSUM_MANIFEST_ASSET} and the platform binaries."
     )
 }
@@ -511,8 +474,7 @@ pub fn parse_release_version(value: &str) -> Result<semver::Version> {
 /// Version core parser shared by the public parse and the side-tagging
 /// variants above. Strips at most ONE leading `v`: `vv1.2.3` must surface
 /// as an invalid pin downstream (the documented contract of
-/// `update_version_from_env` and `cnb_release_base_url`), not silently
-/// parse as `1.2.3`.
+/// `update_version_from_env`), not silently parse as `1.2.3`.
 fn parse_version(value: &str) -> std::result::Result<semver::Version, semver::Error> {
     let trimmed = value.trim();
     let version = trimmed
@@ -538,24 +500,6 @@ pub fn version_is_beta(version: &semver::Version) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn cnb_release_base_url_includes_tag_directory() {
-        assert_eq!(
-            cnb_release_base_url("0.8.47"),
-            "https://cnb.cool/camilesing/CodeSmith/-/releases/v0.8.47"
-        );
-        assert_eq!(
-            cnb_release_base_url("v0.8.47"),
-            "https://cnb.cool/camilesing/CodeSmith/-/releases/v0.8.47"
-        );
-        // Only ONE leading `v` is stripped: `vv…` keeps its second `v`
-        // (an invalid pin stays visibly invalid).
-        assert_eq!(
-            cnb_release_base_url("vv0.8.47"),
-            "https://cnb.cool/camilesing/CodeSmith/-/releases/vv0.8.47"
-        );
-    }
 
     #[test]
     fn stable_update_is_needed_only_when_latest_is_newer() {
@@ -689,10 +633,9 @@ mod tests {
     #[test]
     fn update_network_fallback_hint_names_mirror_and_env_knobs() {
         let hint = update_network_fallback_hint();
-        // The CNB source mirror is unsynced (INSTALL.md): the hint names it
-        // only to steer away from it.
+        // The hint points at a release-asset mirror, never at a source
+        // checkout build.
         assert!(!hint.contains("cargo install --git"), "{hint}");
-        assert!(hint.contains("do not install from it"), "{hint}");
         assert!(
             hint.contains(RELEASE_BASE_URL_ENV),
             "missing base-url knob: {hint}"

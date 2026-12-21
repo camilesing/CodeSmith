@@ -76,22 +76,6 @@ function unsupportedBuildHint() {
   ].join("\n");
 }
 
-function isCnbMirrorEnabled() {
-  // Fail closed: only an explicit allowlist of enabling spellings routes to
-  // the mirror — opt-outs like "no"/"off"/"disable" and any unrecognized
-  // value must not silently enable it (the mirror hosts linux-x64 only, so
-  // a wrongly-enabled mirror breaks macOS/Windows installs entirely).
-  const flag = String(process.env.CODESMITH_USE_CNB_MIRROR || "")
-    .trim()
-    .toLowerCase();
-  return ["1", "true", "yes", "on"].includes(flag);
-}
-
-// The CNB mirror only builds and hosts the linux-x64 binary (and its own
-// checksum manifest). Every other asset must fall back to GitHub even when
-// the mirror is enabled, or installs on macOS/Windows point at 404s.
-const CNB_MIRROR_ASSETS = new Set(["codesmith-linux-x64"]);
-
 // `version` and `repo` come from documented user-facing env overrides
 // (CODESMITH_VERSION, CODESMITH_GITHUB_REPO) and are interpolated into URL
 // templates, so they are validated here — at the configuration site — rather
@@ -118,7 +102,7 @@ function normalizeRepo(repo) {
   return normalized;
 }
 
-function resolveBaseUrl(version, repo, useMirror) {
+function resolveBaseUrl(version, repo) {
   version = normalizeVersion(version);
   repo = normalizeRepo(repo);
   // CODESMITH_RELEASE_BASE_URL is the canonical override.
@@ -153,35 +137,19 @@ function resolveBaseUrl(version, repo, useMirror) {
     }
     return base;
   }
-  if (useMirror && isCnbMirrorEnabled()) {
-    // The CNB pipeline (`.cnb.yml` "v*" tag job) publishes only the
-    // linux-x64 asset family plus the checksum manifest: every other
-    // platform/arch must stay on GitHub or the install 404s with no
-    // fallback.
-    const platform = process.env.npm_config_platform || process.platform;
-    const arch = process.env.npm_config_arch || process.arch;
-    if (platform === "linux" && arch === "x64") {
-      return `https://cnb.cool/${repo}/-/releases/v${version}/`;
-    }
-  }
   return `https://github.com/${repo}/releases/download/v${version}/`;
 }
 
 function releaseBaseUrl(version, repo = DEFAULT_REPO) {
-  return resolveBaseUrl(version, repo, false);
+  return resolveBaseUrl(version, repo);
 }
 
 function releaseAssetUrl(baseName, version, repo = DEFAULT_REPO) {
-  return new URL(baseName, resolveBaseUrl(version, repo, CNB_MIRROR_ASSETS.has(baseName))).toString();
+  return new URL(baseName, resolveBaseUrl(version, repo)).toString();
 }
 
-// The manifest must come from the same source as the binary it verifies:
-// `forAsset` names the binary being installed, so a mirrored linux-x64
-// download is checked against the mirror's own manifest (the two builds'
-// bytes differ).
-function checksumManifestUrl(version, repo = DEFAULT_REPO, forAsset = null) {
-  const useMirror = forAsset !== null && CNB_MIRROR_ASSETS.has(forAsset);
-  return new URL(CHECKSUM_MANIFEST, resolveBaseUrl(version, repo, useMirror)).toString();
+function checksumManifestUrl(version, repo = DEFAULT_REPO) {
+  return new URL(CHECKSUM_MANIFEST, resolveBaseUrl(version, repo)).toString();
 }
 
 function releaseBinaryDirectory() {
