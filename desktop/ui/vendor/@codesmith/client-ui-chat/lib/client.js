@@ -4876,7 +4876,7 @@ window.__ModuleLoader__.load({
 		});
 		const ProcessGroupHeader = (0, react.memo)(function ProcessGroupHeader({ groupKey, useChatGroup, usePresentation, t, open, bodyId, toggle }) {
 			const data = useChatGroup(groupKey, (group) => group?.data);
-			const detailed = usePresentation((policy) => data?.closed === false && policy.liveProcessDetail);
+			const detailed = usePresentation((policy) => data?.closed === false && (policy.liveProcessDetail || data.summary.running === "subagents"));
 			const live = useStableLiveProcessTitle({
 				activity: data?.summary.running ?? "thinking",
 				detail: data?.summary.runningDetail ?? "",
@@ -6611,6 +6611,7 @@ window.__ModuleLoader__.load({
 			"stats.counts": "{turns} 轮 {steps} 步",
 			"stats.agentsRunning.one": "{count} 个 agent 运行中",
 			"stats.agentsRunning.other": "{count} 个 agent 运行中",
+			"stats.subagentsCalled": "已调用 {count} 次子agent",
 			"stats.cacheHit": "缓存命中 {percent}%",
 			"stats.dialog.title": "会话统计",
 			"stats.dialog.usageTitle": "Token 用量",
@@ -6817,6 +6818,7 @@ window.__ModuleLoader__.load({
 			"stats.counts": "{turns} turns {steps} steps",
 			"stats.agentsRunning.one": "{count} agent running",
 			"stats.agentsRunning.other": "{count} agents running",
+			"stats.subagentsCalled": "{count} subagent calls",
 			"stats.cacheHit": "Cache hit {percent}%",
 			"stats.dialog.title": "Session statistics",
 			"stats.dialog.usageTitle": "Token usage",
@@ -7023,6 +7025,7 @@ window.__ModuleLoader__.load({
 			"stats.counts": "{turns}ターン {steps}ステップ",
 			"stats.agentsRunning.one": "{count} エージェントが実行中",
 			"stats.agentsRunning.other": "{count} エージェントが実行中",
+			"stats.subagentsCalled": "サブエージェント呼び出し {count} 回",
 			"stats.cacheHit": "キャッシュヒット {percent}%",
 			"stats.dialog.title": "セッション統計",
 			"stats.dialog.usageTitle": "トークン使用量",
@@ -7229,6 +7232,7 @@ window.__ModuleLoader__.load({
 			"stats.counts": "{turns} turnos, {steps} pasos",
 			"stats.agentsRunning.one": "{count} agente en ejecución",
 			"stats.agentsRunning.other": "{count} agentes en ejecución",
+			"stats.subagentsCalled": "{count} llamadas a subagentes",
 			"stats.cacheHit": "Aciertos de caché: {percent}%",
 			"stats.dialog.title": "Estadísticas de sesión",
 			"stats.dialog.usageTitle": "Uso de tokens",
@@ -7435,6 +7439,7 @@ window.__ModuleLoader__.load({
 			"stats.counts": "{turns} tours, {steps} étapes",
 			"stats.agentsRunning.one": "{count} agent en cours d’exécution",
 			"stats.agentsRunning.other": "{count} agents en cours d’exécution",
+			"stats.subagentsCalled": "{count} appels de sous-agent",
 			"stats.cacheHit": "Taux de réussite du cache : {percent} %",
 			"stats.dialog.title": "Statistiques de session",
 			"stats.dialog.usageTitle": "Utilisation des jetons",
@@ -7641,6 +7646,7 @@ window.__ModuleLoader__.load({
 			"stats.counts": "{turns} Runden, {steps} Schritte",
 			"stats.agentsRunning.one": "{count} Agent läuft",
 			"stats.agentsRunning.other": "{count} Agenten laufen",
+			"stats.subagentsCalled": "{count} Subagent-Aufrufe",
 			"stats.cacheHit": "Cache-Treffer: {percent}%",
 			"stats.dialog.title": "Sitzungsstatistiken",
 			"stats.dialog.usageTitle": "Token-Nutzung",
@@ -7847,6 +7853,7 @@ window.__ModuleLoader__.load({
 			"stats.counts": "Ходов: {turns}, шагов: {steps}",
 			"stats.agentsRunning.one": "Агентов работает: {count}",
 			"stats.agentsRunning.other": "Агентов работает: {count}",
+			"stats.subagentsCalled": "Вызовов субагентов: {count}",
 			"stats.cacheHit": "Попадание в кэш: {percent}%",
 			"stats.dialog.title": "Статистика сеансов",
 			"stats.dialog.usageTitle": "Использование токена",
@@ -8053,6 +8060,7 @@ window.__ModuleLoader__.load({
 			"stats.counts": "{turns} turnos, {steps} etapas",
 			"stats.agentsRunning.one": "{count} agente em execução",
 			"stats.agentsRunning.other": "{count} agentes em execução",
+			"stats.subagentsCalled": "{count} chamadas de subagente",
 			"stats.cacheHit": "Acertos no cache: {percent}%",
 			"stats.dialog.title": "Estatísticas da sessão",
 			"stats.dialog.usageTitle": "Uso de token",
@@ -9734,23 +9742,27 @@ window.__ModuleLoader__.load({
 			const mode = usePerformanceUsage((value) => value);
 			const stats = useSessionStats(useChat, useProjection);
 			const speed = stats.decodeMs > 0 ? decodeSpeed(stats, t) : null;
-			const agents = useProjection("agentActivity")?.running ?? 0;
+			const activity = useProjection("agentActivity");
+			const agents = activity?.running ?? 0;
 			const agentsText = agents > 0 ? t(agents === 1 ? "stats.agentsRunning.one" : "stats.agentsRunning.other", { count: agents }) : null;
+			const called = activity?.called ?? 0;
+			const calledText = called > 0 || agents > 0 ? t("stats.subagentsCalled", { count: called }) : null;
 			const icon = (0, react_jsx_runtime.jsx)(_codesmith_client_ui_primitives.IconGaugeOutlineRegular, {});
 			if (mode === "compact") {
-				const live = reading(agentsText, speed);
+				const live = reading(agentsText, calledText, speed);
 				return live.text === "" ? null : (0, react_jsx_runtime.jsx)(PlainPill, {
 					stat: "activity",
 					icon,
 					...live
 				});
 			}
-			// Before the first step settles only the live count reads: the counts would say 0 turns 0 steps.
+			// Before the first step settles only the live readings show: the counts would say 0 turns 0 steps.
 			if (stats.steps === 0) {
-				return agentsText === null ? null : (0, react_jsx_runtime.jsx)(PlainPill, {
+				const live = reading(agentsText, calledText);
+				return live.text === "" ? null : (0, react_jsx_runtime.jsx)(PlainPill, {
 					stat: "activity",
 					icon,
-					...reading(agentsText)
+					...live
 				});
 			}
 			const counts = t("stats.counts", {
@@ -9760,7 +9772,7 @@ window.__ModuleLoader__.load({
 			const content = {
 				stat: "activity",
 				icon,
-				...reading(agentsText, counts, speed)
+				...reading(agentsText, calledText, counts, speed)
 			};
 			if (stats.llmMs <= 0 && stats.toolMs <= 0 && stats.ttftSteps <= 0 && speed === null) return (0, react_jsx_runtime.jsx)(PlainPill, { ...content });
 			return (0, react_jsx_runtime.jsx)(DialogPill, {

@@ -1966,6 +1966,7 @@ impl Engine {
             progressive_disclosure: tool_catalog_for_event.as_deref().is_some_and(|catalog| {
                 progressive_disclosure_active(catalog, self.config.progressive_disclosure)
             }),
+            strict_tool_mode: self.config.strict_tool_mode,
             stream_idle_timeout: if self.config.stream_idle_timeout.is_zero() {
                 None
             } else {

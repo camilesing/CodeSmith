@@ -99,7 +99,10 @@ const ProcessGroupHeader = memo(function ProcessGroupHeader({ groupKey, useChatG
   readonly toggle: () => void
 }) {
   const data = useChatGroup(groupKey, group => group?.data)
-  const detailed = usePresentation(policy => data?.closed === false && policy.liveProcessDetail)
+  // Sub-agent activity keeps its reading visible in Compact too, so a child's
+  // call stays attributed while it runs without un-hiding every tool detail.
+  const detailed = usePresentation(policy => data?.closed === false
+    && (policy.liveProcessDetail || data.summary.running === 'subagents'))
   const live = useStableLiveProcessTitle({
     activity: data?.summary.running ?? 'thinking',
     detail: data?.summary.runningDetail ?? '',

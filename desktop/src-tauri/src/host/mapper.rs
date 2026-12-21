@@ -71,6 +71,103 @@ pub fn tool_view_name(name: &str) -> String {
     }
 }
 
+/// `(agent_id, display name)` carried by a delegation tool's result JSON
+/// (`agent_open` / `agent_run` / `agent_eval` return the child's session
+/// snapshot with both fields). Anything else answers `None`.
+fn parse_agent_label(detail: &str) -> Option<(String, String)> {
+    if !detail.contains("\"agent_id\"") {
+        return None;
+    }
+    let value: Value = serde_json::from_str(detail).ok()?;
+    let agent_id = value.get("agent_id").and_then(Value::as_str)?.trim();
+    let name = value.get("name").and_then(Value::as_str)?.trim();
+    if agent_id.is_empty() || name.is_empty() {
+        return None;
+    }
+    Some((agent_id.to_string(), name.to_string()))
+}
+
+/// One sub-agent tool run parsed from an `agent.progress` status line:
+/// `Sub-agent <id>: step N/M: running tool '<name>'` (or `finished tool`).
+struct SubagentToolProgress<'a> {
+    agent_id: &'a str,
+    tool: &'a str,
+    finished: bool,
+}
+
+fn parse_subagent_tool_progress<'a>(
+    agent_id: &'a str,
+    text: &'a str,
+) -> Option<SubagentToolProgress<'a>> {
+    let text = text.strip_prefix("Sub-agent ").unwrap_or(text);
+    let (parsed_id, tail) = text.split_once(": ")?;
+    let (finished, rest) = if let Some(rest) = tail.split_once("running tool '") {
+        (false, rest.1)
+    } else if let Some(rest) = tail.split_once("finished tool '") {
+        (true, rest.1)
+    } else {
+        return None;
+    };
+    let tool = rest.split_once('\'')?.0;
+    let parsed_id = parsed_id.trim();
+    let agent_id = if parsed_id.is_empty() { agent_id } else { parsed_id };
+    if agent_id.is_empty() || tool.is_empty() {
+        return None;
+    }
+    Some(SubagentToolProgress {
+        agent_id,
+        tool,
+        finished,
+    })
+}
+
+/// The wire frame for one stage of a sub-agent tool run: a `tool/call` named
+/// `subagent_call` (the vendored client's `subagent_*` group category and
+/// delegation-tool vocabulary) whose `description` reads `<label> · <tool>`,
+/// closed by a `tool/result` on the finish line.
+fn subagent_tool_frame(
+    seq: &mut WireSeq,
+    turn_no: u64,
+    step: u64,
+    label: &str,
+    tool: &str,
+    call_id: &str,
+    finished: bool,
+    time: i64,
+) -> Value {
+    if finished {
+        seq.event(
+            "tool/result",
+            json!({
+                "turn": turn_no,
+                "step": step,
+                "message": {
+                    "role": "tool",
+                    "source": { "kind": "tool", "callId": call_id },
+                    "toolCallId": call_id,
+                    "isError": false,
+                    "content": [{ "type": "text", "text": format!("{tool} finished") }],
+                }
+            }),
+            true,
+            time,
+        )
+    } else {
+        seq.event(
+            "tool/call",
+            json!({
+                "turn": turn_no,
+                "step": step,
+                "callId": call_id,
+                "name": "subagent_call",
+                "arguments": json!({ "description": format!("{label} · {tool}") }).to_string(),
+            }),
+            false,
+            time,
+        )
+    }
+}
+
 /// One follow-stream frame: a durable wire event or an assistant-stream frame.
 #[derive(Debug, Clone)]
 pub enum Frame {
@@ -314,6 +411,14 @@ pub struct SessionMapper {
     /// item, not a tool item, so the mapper synthesizes that call from the
     /// plan body at the turn's approval status.
     plan_call_emitted: bool,
+    /// Sub-agent display names learned from delegation tool results
+    /// (`agent_open` / `agent_run` / `agent_eval` return the child snapshot
+    /// carrying both `agent_id` and `name`), keyed by agent id.
+    agent_labels: HashMap<String, String>,
+    /// The synthetic `subagent_call` row each running child tool holds, keyed
+    /// by agent id: a `running tool '<name>'` progress line opens the row and
+    /// the matching `finished tool '<name>'` line closes it.
+    agent_tool_calls: HashMap<String, String>,
 }
 
 impl SessionMapper {
@@ -612,6 +717,9 @@ impl SessionMapper {
                         if kind == "file_change" && status == "completed" {
                             self.turn_has_file_changes = true;
                         }
+                        if let Some((agent_id, name)) = detail.and_then(parse_agent_label) {
+                            self.agent_labels.insert(agent_id, name);
+                        }
                         frames.push(Frame::Event(self.seq.event(
                             "tool/result",
                             json!({
@@ -725,11 +833,69 @@ impl SessionMapper {
                 };
                 frames.push(Frame::Event(self.seq.event(wire, payload, false, time)));
             }
+            // A sub-agent's own tool run (`agent.progress` status lines the
+            // runtime emits for a child): mirror it into the parent's process
+            // as a `subagent_call` tool row whose summary names the child, so
+            // the compact group tracks sub-agent work while it runs.
+            "agent.progress" => {
+                let item = payload.get("item").cloned().unwrap_or(Value::Null);
+                let text = item
+                    .get("detail")
+                    .and_then(Value::as_str)
+                    .or_else(|| item.get("summary").and_then(Value::as_str))
+                    .unwrap_or_default()
+                    .to_string();
+                let agent_id = payload
+                    .get("agent_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if let Some(frame) = self.subagent_tool_progress(agent_id, &text, &item_id, time) {
+                    frames.push(Frame::Event(frame));
+                }
+            }
             // thread.* / turn.steered / turn.interrupt_requested: the
             // transcript settles from the durable events above.
             _ => {}
         }
         frames
+    }
+
+    /// Open or close the synthetic `subagent_call` row one sub-agent tool run
+    /// maps to: `running tool '<name>'` opens it (the progress item's id is
+    /// the call id, the description reads `<child label> · <tool>`) and
+    /// `finished tool '<name>'` closes the pending row of that child.
+    fn subagent_tool_progress(
+        &mut self,
+        agent_id: &str,
+        text: &str,
+        item_id: &str,
+        time: i64,
+    ) -> Option<Value> {
+        let progress = parse_subagent_tool_progress(agent_id, text)?;
+        let label = self
+            .agent_labels
+            .get(progress.agent_id)
+            .cloned()
+            .unwrap_or_else(|| progress.agent_id.to_string());
+        let call_id = if progress.finished {
+            self.agent_tool_calls
+                .remove(progress.agent_id)
+                .unwrap_or_else(|| item_id.to_string())
+        } else {
+            self.agent_tool_calls
+                .insert(progress.agent_id.to_string(), item_id.to_string());
+            item_id.to_string()
+        };
+        Some(subagent_tool_frame(
+            &mut self.seq,
+            self.turn_no,
+            self.step,
+            &label,
+            progress.tool,
+            &call_id,
+            progress.finished,
+            time,
+        ))
     }
 
     /// Settle a streamed agent message (`agent_message` / `agent_reasoning`):
@@ -1075,6 +1241,11 @@ pub fn replay_events_sourced(detail: &Value, provider: &str, model: &str) -> Vec
     // The latest plan file body before the current item; `exit_plan_mode`
     // carries it as arguments.plan (its own durable arguments are empty).
     let mut plan_content: Option<String> = None;
+    // Sub-agent bookkeeping for the synthetic `subagent_call` rows (the same
+    // folds the live mapper keeps): labels from delegation tool results and
+    // the pending row of each child, across turns.
+    let mut agent_labels: HashMap<String, String> = HashMap::new();
+    let mut agent_tool_calls: HashMap<String, String> = HashMap::new();
     let now = chrono::Utc::now().timestamp_millis();
     let turns = detail
         .get("turns")
@@ -1236,6 +1407,9 @@ pub fn replay_events_sourced(detail: &Value, provider: &str, model: &str) -> Vec
                 }
                 "tool_call" | "command_execution" | "file_change" => {
                     let raw_name = tool_name_from_summary(item);
+                    if let Some((agent_id, name)) = detail_text.and_then(parse_agent_label) {
+                        agent_labels.insert(agent_id, name);
+                    }
                     if raw_name == "write_plan_file" {
                         if let Some(content) = tool_argument(item, "content") {
                             plan_content = Some(content);
@@ -1288,31 +1462,61 @@ pub fn replay_events_sourced(detail: &Value, provider: &str, model: &str) -> Vec
                     }
                 }
                 "context_compaction" | "error" | "status" => {
-                    if is_plan_approved(item) && !plan_call_emitted {
-                        if let Some(plan) = &plan_content {
-                            plan_call_emitted = true;
-                            events.push(seq.event(
-                                "tool/call",
-                                json!({
-                                    "turn": turn_no,
-                                    "step": step,
-                                    "callId": item_id,
-                                    "name": "exit_plan_mode",
-                                    "arguments": plan_call_arguments(plan),
-                                }),
-                                false,
-                                ended,
-                            ));
+                    if let Some(progress) =
+                        detail_text.and_then(|text| parse_subagent_tool_progress("", text))
+                    {
+                        // A sub-agent's own tool run: replay it as the
+                        // synthetic `subagent_call` row the live mapper emits.
+                        let label = agent_labels
+                            .get(progress.agent_id)
+                            .cloned()
+                            .unwrap_or_else(|| progress.agent_id.to_string());
+                        let call_id = if progress.finished {
+                            agent_tool_calls
+                                .remove(progress.agent_id)
+                                .unwrap_or_else(|| item_id.to_string())
+                        } else {
+                            agent_tool_calls
+                                .insert(progress.agent_id.to_string(), item_id.to_string());
+                            item_id.to_string()
+                        };
+                        events.push(subagent_tool_frame(
+                            &mut seq,
+                            turn_no,
+                            step,
+                            &label,
+                            progress.tool,
+                            &call_id,
+                            progress.finished,
+                            if progress.finished { ended } else { started },
+                        ));
+                    } else {
+                        if is_plan_approved(item) && !plan_call_emitted {
+                            if let Some(plan) = &plan_content {
+                                plan_call_emitted = true;
+                                events.push(seq.event(
+                                    "tool/call",
+                                    json!({
+                                        "turn": turn_no,
+                                        "step": step,
+                                        "callId": item_id,
+                                        "name": "exit_plan_mode",
+                                        "arguments": plan_call_arguments(plan),
+                                    }),
+                                    false,
+                                    ended,
+                                ));
+                            }
                         }
+                        events.push(seq.event(
+                            "system/message",
+                            json!({
+                                "message": { "id": item_id, "content": [{ "type": "text", "text": content_text(detail_text) }] }
+                            }),
+                            true,
+                            ended,
+                        ));
                     }
-                    events.push(seq.event(
-                        "system/message",
-                        json!({
-                            "message": { "id": item_id, "content": [{ "type": "text", "text": content_text(detail_text) }] }
-                        }),
-                        true,
-                        ended,
-                    ));
                 }
                 _ => {}
             }
@@ -2805,5 +3009,121 @@ mod tests {
         );
         let end = &events[call + 5];
         assert_eq!(end["data"]["stopReason"], "completed");
+    }
+
+    /// A sub-agent's tool run arrives as `agent.progress` status text; the
+    /// mapper mirrors it into the parent's process as a `subagent_call` row
+    /// attributed to the child (the delegation result's display name) so the
+    /// compact group shows the child calling while it works.
+    #[test]
+    fn agent_progress_maps_to_an_attributed_subagent_call_row() {
+        let mut mapper = SessionMapper::default();
+        let _ = mapper.map_envelope(&json!({
+            "event": "turn.started", "turn_id": "turn_1",
+            "timestamp": "2026-11-06T10:00:00Z", "payload": {},
+        }));
+        let delegation = json!({
+            "name": "explore-auth", "agent_id": "agent_abc12345", "status": "running"
+        })
+        .to_string();
+        let _ = mapper.map_envelope(&json!({
+            "event": "item.completed", "item_id": "item_open",
+            "timestamp": "2026-11-06T10:00:01Z",
+            "payload": { "item": {
+                "id": "item_open", "kind": "tool_call", "status": "completed",
+                "summary": "agent_open: {…}", "detail": delegation
+            } },
+        }));
+        let running = mapper.map_envelope(&json!({
+            "event": "agent.progress", "item_id": "item_p1",
+            "timestamp": "2026-11-06T10:00:02Z",
+            "payload": { "agent_id": "agent_abc12345", "item": {
+                "id": "item_p1", "kind": "status",
+                "detail": "Sub-agent agent_abc12345: step 1/4294967295: running tool 'read_file'"
+            } },
+        }));
+        let call = running
+            .iter()
+            .find_map(|frame| match frame {
+                Frame::Event(event) if event["type"] == "tool/call" => Some(event.clone()),
+                _ => None,
+            })
+            .expect("a running child tool maps to a tool/call frame");
+        assert_eq!(call["data"]["name"], "subagent_call");
+        assert_eq!(call["data"]["callId"], "item_p1");
+        assert_eq!(call["data"]["turn"], 1);
+        let args: Value =
+            serde_json::from_str(call["data"]["arguments"].as_str().expect("arguments string"))
+                .expect("arguments JSON");
+        assert_eq!(args, json!({ "description": "explore-auth · read_file" }));
+
+        let finished = mapper.map_envelope(&json!({
+            "event": "agent.progress", "item_id": "item_p2",
+            "timestamp": "2026-11-06T10:00:03Z",
+            "payload": { "agent_id": "agent_abc12345", "item": {
+                "id": "item_p2", "kind": "status",
+                "detail": "Sub-agent agent_abc12345: step 1/4294967295: finished tool 'read_file'"
+            } },
+        }));
+        let result = finished
+            .iter()
+            .find_map(|frame| match frame {
+                Frame::Event(event) if event["type"] == "tool/result" => Some(event.clone()),
+                _ => None,
+            })
+            .expect("a finished child tool maps to a tool/result frame");
+        assert_eq!(result["data"]["message"]["source"]["callId"], "item_p1");
+        assert_eq!(result["surfaceOp"], "append");
+    }
+
+    /// On reload the persisted status items replay the same attributed
+    /// `subagent_call` rows the live mapper emits, with the child's display
+    /// name recovered from the delegation tool result.
+    #[test]
+    fn replay_rebuilds_subagent_call_rows_from_status_items() {
+        let delegation = json!({ "name": "explore-auth", "agent_id": "agent_abc12345" }).to_string();
+        let progress_item = |id: &str, detail: &str| {
+            json!({
+                "id": id, "turn_id": "turn_1", "kind": "status", "status": "completed",
+                "summary": detail, "detail": detail, "started_at": "2026-11-06T10:00:00Z",
+            })
+        };
+        let detail = json!({
+            "turns": [{ "id": "turn_1", "status": "completed" }],
+            "items": [
+                { "id": "item_open", "turn_id": "turn_1", "kind": "tool_call",
+                  "status": "completed", "summary": "agent_open: {…}", "detail": delegation,
+                  "started_at": "2026-11-06T10:00:00Z" },
+                progress_item("item_p1", "Sub-agent agent_abc12345: step 1/2: running tool 'grep_files'"),
+                progress_item("item_p2", "Sub-agent agent_abc12345: step 1/2: finished tool 'grep_files'"),
+            ],
+        });
+        let events = replay_events(&detail);
+        let calls: Vec<&Value> = events
+            .iter()
+            .filter(|event| event["type"] == "tool/call")
+            .collect();
+        let subagent = calls
+            .iter()
+            .find(|event| event["data"]["name"] == "subagent_call")
+            .expect("the subagent call row replays");
+        assert_eq!(subagent["data"]["callId"], "item_p1");
+        let args: Value = serde_json::from_str(
+            subagent["data"]["arguments"]
+                .as_str()
+                .expect("arguments string"),
+        )
+        .expect("arguments JSON");
+        assert_eq!(args, json!({ "description": "explore-auth · grep_files" }));
+        let results: Vec<&Value> = events
+            .iter()
+            .filter(|event| event["type"] == "tool/result")
+            .collect();
+        assert!(
+            results
+                .iter()
+                .any(|event| event["data"]["message"]["source"]["callId"] == "item_p1"),
+            "the finish line closes the row the running line opened: {results:?}"
+        );
     }
 }

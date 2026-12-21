@@ -3531,6 +3531,7 @@ async fn run_subagent_task_emits_parent_completion_before_terminal_update() {
         "boot_test".to_string(),
     );
     agent.status = SubAgentStatus::Running;
+    let agent_steps = agent.steps_taken.clone();
     manager.write().await.agents.insert(agent_id.clone(), agent);
 
     let (completion_tx, mut completion_rx) =
@@ -3553,6 +3554,7 @@ async fn run_subagent_task_emits_parent_completion_before_terminal_update() {
         agent_memory: None,
         started_at: Instant::now(),
         max_steps: 0,
+        steps: agent_steps,
         input_rx: task_input_rx,
     };
 
@@ -4421,6 +4423,7 @@ async fn a_read_only_run_names_plan_mode_as_the_cause() {
         Instant::now(),
         10,
         rx,
+        None,
     )
     .await
     .expect_err("a write tool is refused in a read-only session");
@@ -5066,6 +5069,7 @@ async fn child_run_streams_on_the_shared_loop() {
         std::time::Instant::now(),
         DEFAULT_MAX_STEPS,
         input_rx,
+        None,
     )
     .await
     .expect("child run");
@@ -5223,6 +5227,7 @@ async fn child_run_dispatches_its_lifecycle_at_its_agent_type_scope() {
         std::time::Instant::now(),
         DEFAULT_MAX_STEPS,
         input_rx,
+        None,
     )
     .await
     .expect("child run");
@@ -5315,6 +5320,66 @@ async fn background_child_keeps_the_completion_contract() {
         fed_back.contains("contract-notes"),
         "the tool ran and its result reached the second request: {fed_back}"
     );
+}
+
+/// While a child is still running, its snapshot carries the live step count:
+/// the manager's record shares the child loop's counter, so a non-blocking
+/// `agent_eval` sees step 1 once the first model request starts instead of a
+/// stale 0 that only changed at completion.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn running_child_snapshot_reports_live_steps_taken() {
+    let workspace = tempdir().expect("workspace");
+    let mut parent = runtime_with_depth(0, None);
+    parent.context = ToolContext::new(workspace.path().to_path_buf());
+    parent.context.auto_approve = true;
+    parent.client = Arc::new(HangingClient);
+    let runtime = parent.background_runtime();
+    let manager_handle = runtime.manager.clone();
+
+    let spawned = {
+        let mut manager = manager_handle.write().await;
+        manager.spawn_background_with_assignment(
+            manager_handle.clone(),
+            runtime,
+            SubAgentType::General,
+            "park on the first model request".to_string(),
+            SubAgentAssignment::new("park on the first model request".to_string(), None),
+            None,
+        )
+    }
+    .expect("spawn in-process child");
+
+    // `on_llm_start` bumps the shared counter before the request; the
+    // hanging client never answers, so 1 is both live and final.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let snapshot = {
+            let manager = manager_handle.read().await;
+            manager
+                .get_result(&spawned.agent_id)
+                .expect("spawned agent exists")
+        };
+        if snapshot.steps_taken >= 1 {
+            assert_eq!(snapshot.steps_taken, 1, "{snapshot:?}");
+            assert_eq!(snapshot.status, SubAgentStatus::Running, "{snapshot:?}");
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "a child parked on its first model request must report step 1 live: {snapshot:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    {
+        let mut manager = manager_handle.write().await;
+        manager
+            .cancel(&spawned.agent_id)
+            .expect("cancel the running child");
+    }
+    let settled = wait_until_terminal(&manager_handle, &spawned.agent_id).await;
+    assert_eq!(settled.status, SubAgentStatus::Cancelled, "{settled:?}");
+    assert_eq!(settled.steps_taken, 1, "{settled:?}");
 }
 
 /// The session's `turn_executor` selection applies to children (general-agent plan
@@ -5627,6 +5692,7 @@ async fn a_child_request_carries_the_provider_derived_max_tokens() {
         std::time::Instant::now(),
         DEFAULT_MAX_STEPS,
         input_rx,
+        None,
     )
     .await
     .expect("child run");
@@ -5791,6 +5857,7 @@ async fn a_child_request_leaves_through_its_role_llm_client() {
         std::time::Instant::now(),
         DEFAULT_MAX_STEPS,
         input_rx,
+        None,
     )
     .await
     .expect("child run");
@@ -6701,6 +6768,7 @@ async fn run_subagent_refuses_unavailable_tools_and_closes_the_journal() {
         std::time::Instant::now(),
         DEFAULT_MAX_STEPS,
         input_rx,
+        None,
     )
     .await
     .expect_err("unavailable tools must refuse the spawn");

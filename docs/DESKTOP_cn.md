@@ -746,7 +746,16 @@ fail-loud 并附构建指引；`[desktop] enabled = false` 显式退出。被拉
   follow 基线；越过回合仍在跑的后台子 agent 继续计入。只要有 agent 在
   跑 pill 就显示该读数（紧凑与详细模式相同），静止时不显示。已知局限：
   目录是持久化 journal，进程中途死掉的子 agent 会一直读作 `running`，
-  直到重启把它标为 interrupted。
+  直到重启把它标为 interrupted。`called` 是整份直接子会话目录——本会话
+  调用过的每个子 agent（已结束的也计入）——pill 在有 agent 运行或
+  `called > 0` 时把它和实时读数一起显示（`已调用 {count} 次子agent` /
+  `{count} subagent calls`）。子 agent 自己的工具调用在父会话里只有
+  `agent.progress` 状态文本：桥把每对 `running tool '<name>'` /
+  `finished tool '<name>'` 合成一条 `subagent_call` 工具行，`description`
+  写作 `<子会话名> · <工具>`（名字取自委派工具的结果 JSON，之前用
+  agent id），实时与回放一致。vendored Chat 的过程组标题在运行类目为
+  `subagents` 时紧凑模式也保留实时细节，子 agent 的调用在紧凑模式里也
+  带归因，而不用展开所有工具细节。
 - 用量 pill 的全量 token 与上下文表的提示规模读会话文件的逐轮用量账本
   （`~/.codesmith/sessions/*.json` 的 `metadata.turn_usages`：每次写回
   ——REPL、runtime、ACP——追加一条 provider 样本，随线程 detail 的

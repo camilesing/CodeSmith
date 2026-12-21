@@ -311,8 +311,10 @@ included — and you follow each change as an inline diff. The shell belongs to
 the mode the same way — there is no config key: a command the sandbox confines
 to the workspace runs without a prompt, and with no effective sandbox every
 command asks. The prompt stays for everything else: a shell command the sandbox
-does not confine or that names one of the control files listed below (the
-sandbox leaves `.git/` writable, because git writes there), the RLM kernel
+does not confine or that can write one of the control files listed below (the
+sandbox leaves `.git/` writable, because git writes there; a read-only command
+that merely mentions a name — `grep --exclude-dir=.git` — still runs
+unprompted), the RLM kernel
 (`rlm_open`, `rlm_eval`) and `run_tests`, a
 path outside the workspace, and the
 files that decide what later sessions are told or allowed (`AGENTS.md`,

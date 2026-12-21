@@ -198,6 +198,30 @@ impl RequestShaper for GenericShaper {
     }
 
     fn shape_tools(&self, tools: &[Tool]) -> (Vec<ToolDefinition>, Option<serde_json::Value>) {
+        // rig's generic `ToolDefinition` has no `strict` slot, so a strict
+        // set rides the `tools` key of `additional_params` instead: the typed
+        // `tools` field stays empty (skipped on the wire) and the flattened
+        // override carries the OpenAI/DeepSeek function-tool array with
+        // `function.strict` on the tools the engine marked.
+        if tools.iter().any(|tool| tool.strict == Some(true)) {
+            let wire: Vec<serde_json::Value> = tools
+                .iter()
+                .map(|tool| {
+                    let mut function = serde_json::Map::new();
+                    function.insert("name".to_string(), tool.name.clone().into());
+                    function.insert("description".to_string(), tool.description.clone().into());
+                    function.insert("parameters".to_string(), tool.input_schema.clone());
+                    if tool.strict == Some(true) {
+                        function.insert("strict".to_string(), serde_json::Value::Bool(true));
+                    }
+                    serde_json::json!({
+                        "type": "function",
+                        "function": serde_json::Value::Object(function),
+                    })
+                })
+                .collect();
+            return (Vec::new(), Some(serde_json::json!({ "tools": wire })));
+        }
         (convert::tools_to_rig(tools), None)
     }
 
@@ -619,5 +643,59 @@ mod tests {
                 .system_message(req.system.as_ref().unwrap())
                 .is_none()
         );
+    }
+
+    /// A strict tool set (`Tool::strict == Some(true)`, set by the engine's
+    /// `strict_tool_mode`) has no rig `ToolDefinition` slot: it rides
+    /// `additional_params.tools` as the OpenAI/DeepSeek function-tool array
+    /// with `function.strict: true`, leaving the typed tools array empty so
+    /// the flattened override is the only `tools` key on the wire.
+    #[test]
+    fn generic_shaper_carries_strict_tools_in_additional_params() {
+        let shaper = GenericShaper::new("deepseek");
+        let tools = vec![
+            Tool {
+                tool_type: None,
+                name: "lookup".to_string(),
+                description: "Lookup".to_string(),
+                input_schema: serde_json::json!({
+                    "type": "object",
+                    "properties": { "q": { "type": "string" } },
+                    "required": ["q"],
+                    "additionalProperties": false
+                }),
+                output_schema: None,
+                allowed_callers: None,
+                defer_loading: None,
+                input_examples: None,
+                strict: Some(true),
+                cache_control: None,
+            },
+            Tool {
+                tool_type: None,
+                name: "plain".to_string(),
+                description: "Plain".to_string(),
+                input_schema: serde_json::json!({"type": "object", "properties": {}}),
+                output_schema: None,
+                allowed_callers: None,
+                defer_loading: None,
+                input_examples: None,
+                strict: None,
+                cache_control: None,
+            },
+        ];
+        let (rig_tools, extra) = shaper.shape_tools(&tools);
+        assert!(
+            rig_tools.is_empty(),
+            "the override replaces the typed tools"
+        );
+        let extra = extra.expect("strict tools produce additional_params");
+        let wire = extra["tools"].as_array().expect("tools array");
+        assert_eq!(wire.len(), 2);
+        assert_eq!(wire[0]["type"], "function");
+        assert_eq!(wire[0]["function"]["name"], "lookup");
+        assert_eq!(wire[0]["function"]["strict"], true);
+        assert_eq!(wire[0]["function"]["parameters"]["required"][0], "q");
+        assert!(wire[1]["function"].get("strict").is_none());
     }
 }

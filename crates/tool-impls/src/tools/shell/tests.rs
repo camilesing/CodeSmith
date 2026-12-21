@@ -376,6 +376,46 @@ fn a_command_naming_the_agent_control_plane_keeps_its_prompt() {
     }
 }
 
+/// A read-only command cannot write the control plane: a control-plane name
+/// that appears only in its arguments — grep's `--exclude-dir=.git`, a search
+/// for `AGENTS.md` — keeps the sandbox auto-allow instead of raising a prompt
+/// (thr_5211137f: a workspace-write grep with `--exclude-dir=.git` asked for
+/// approval).
+#[cfg(unix)]
+#[test]
+fn a_read_only_command_naming_the_control_plane_keeps_the_sandbox_auto() {
+    use codesmith_agent_runtime::mode::AppMode;
+
+    let _guard = lock_test_env();
+    let _restore = EnvRestore::new(&["CODESMITH_HOME"]);
+    let home = tempdir().expect("tempdir");
+    // SAFETY: held under lock_test_env; restored by EnvRestore on drop.
+    unsafe { std::env::set_var("CODESMITH_HOME", home.path()) };
+
+    let tmp = tempdir().expect("tempdir");
+    let tool = ExecShellTool;
+    let confined = ToolContext::new(tmp.path())
+        .with_mode(AppMode::Agent)
+        .with_elevated_sandbox_policy(ExecutionSandboxPolicy::ExternalSandbox {
+            network_access: true,
+        })
+        .with_sandbox_backend(std::sync::Arc::new(StubSandboxBackend));
+
+    let reported = r#"grep -rnE "\"DATA\"|'DATA'|\" 'DATA'|=\"DATA\"" --include='*.java' --include='*.ts' --include='*.vue' --include='*.js' --include='*.xml' --include='*.properties' --exclude-dir=node_modules --exclude-dir=dist --exclude-dir=target --exclude-dir=.git /Users/xinyiqi/Dev/Java/bestbi | head -20"#;
+    for command in [
+        reported,
+        "cat .git/config",
+        "ls .claude",
+        "grep -rn AGENTS.md src/",
+    ] {
+        assert_eq!(
+            tool.approval_requirement_for_input(&json!({ "command": command }), &confined),
+            ApprovalRequirement::Auto,
+            "{command}"
+        );
+    }
+}
+
 /// An execpolicy `AskUser` decision must reach the user: the predictive
 /// sandbox Auto path defers to the policy, and an unattended
 /// (auto-approve) run is blocked instead of silently executing (OCR

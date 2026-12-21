@@ -1090,19 +1090,8 @@ pub(crate) async fn real_main() -> Result<()> {
                 let mut config = load_config_from_cli(&cli)?;
                 let workspace = resolve_workspace(&cli);
                 // Fold the preset layer in so the reported tier (and the
-                // effective switches) match an interactive session. Its
-                // workspace layer is workspace-controlled input: it loads
-                // under the same trust boundary as the project config.
-                let boundary = resolve_workspace_init_boundary(
-                    &workspace,
-                    cli.skip_onboarding,
-                    cli.yolo || config.yolo.unwrap_or(false),
-                );
-                crate::presets::apply_config_preset(
-                    &mut config,
-                    should_load_project_config(cli.no_project_config, &boundary)
-                        .then_some(workspace.as_path()),
-                )?;
+                // effective switches) match an interactive session.
+                apply_startup_preset(&mut config, &cli, &workspace)?;
                 if args.json {
                     run_doctor_json(&config, &workspace, cli.config.as_deref())
                 } else {
@@ -1295,18 +1284,8 @@ pub(crate) async fn real_main() -> Result<()> {
                 let mut config = load_config_from_cli(&cli)?;
                 let workspace = resolve_workspace(&cli);
                 // Apply the layer so the reported effective preset (diy
-                // detection, alias canonicalization) matches a live session —
-                // with the workspace layer under the project-config trust gate.
-                let boundary = resolve_workspace_init_boundary(
-                    &workspace,
-                    cli.skip_onboarding,
-                    cli.yolo || config.yolo.unwrap_or(false),
-                );
-                crate::presets::apply_config_preset(
-                    &mut config,
-                    should_load_project_config(cli.no_project_config, &boundary)
-                        .then_some(workspace.as_path()),
-                )?;
+                // detection, alias canonicalization) matches a live session.
+                apply_startup_preset(&mut config, &cli, &workspace)?;
                 run_preset_command(&config, command)
             }
             Commands::Sandbox(args) => match args.command {
@@ -1322,7 +1301,7 @@ pub(crate) async fn real_main() -> Result<()> {
                 if args.mcp {
                     tokio::task::block_in_place(|| mcp_server::run_mcp_server(workspace))
                 } else if http_selected {
-                    let config = load_config_from_cli(&cli)?;
+                    let config = load_startup_config(&cli, &workspace)?;
                     let cors_origins = resolve_cors_origins(&config, &args.cors_origin);
                     let bind_host = resolve_serve_bind_host(args.mobile, args.host);
                     if bind_host.mobile_rebound_to_lan {
@@ -1346,7 +1325,7 @@ pub(crate) async fn real_main() -> Result<()> {
                     )
                     .await
                 } else if args.acp {
-                    let config = load_config_from_cli(&cli)?;
+                    let config = load_startup_config(&cli, &workspace)?;
                     let model = config.default_model();
                     acp_server::run_acp_server(config, model).await
                 } else {
@@ -1354,7 +1333,7 @@ pub(crate) async fn real_main() -> Result<()> {
                 }
             }
             Commands::Ui { dev } => {
-                let config = load_config_from_cli(&cli)?;
+                let config = load_startup_config(&cli, &resolve_workspace(&cli))?;
                 crate::desktop::run_ui(&config, dev).await
             }
             Commands::Resume { session_id, last } => {
@@ -4283,6 +4262,45 @@ pub(crate) fn resolve_workspace(cli: &Cli) -> PathBuf {
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
 }
 
+/// Fold the startup preset layer into `config` for a command that serves
+/// sessions without entering `run_interactive` (`serve --http`, `serve --acp`,
+/// `ui`): `--preset` (or its deprecated `--mode` alias) outranks the `preset`
+/// key, the persisted `/preset` selection fills a gap, and the workspace preset
+/// layer sits behind the same project-config trust gate as the REPL. Without
+/// this the desktop backend ran on bare `Config::load` defaults, so
+/// `preset = "experiment"` (fan-out prompt, 32 sub-agents, preview flags)
+/// never reached its threads.
+pub(crate) fn apply_startup_preset(
+    config: &mut Config,
+    cli: &Cli,
+    workspace: &Path,
+) -> Result<Option<crate::presets::AppliedPreset>> {
+    if cli.preset.is_some() || cli.mode.is_some() {
+        config.preset = cli.preset.clone().or_else(|| cli.mode.clone());
+        config.mode = None;
+    }
+    if config.preset_selection().is_none()
+        && let Some(persisted) = crate::presets::persisted_selection()
+    {
+        config.preset = Some(persisted);
+    }
+    let boundary = resolve_workspace_init_boundary(
+        workspace,
+        cli.skip_onboarding,
+        cli.yolo || config.yolo.unwrap_or(false),
+    );
+    let load_project_presets = should_load_project_config(cli.no_project_config, &boundary);
+    crate::presets::apply_config_preset(config, load_project_presets.then_some(workspace))
+}
+
+/// `load_config_from_cli` plus the startup preset layer — the config a long
+/// running command (`serve`, `ui`) hands to its sessions.
+fn load_startup_config(cli: &Cli, workspace: &Path) -> Result<Config> {
+    let mut config = load_config_from_cli(cli)?;
+    apply_startup_preset(&mut config, cli, workspace)?;
+    Ok(config)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct WorkspaceInitBoundary {
     workspace_trusted_at_start: bool,
@@ -6094,20 +6112,8 @@ pub(crate) async fn run_interactive(
     // the factory default (full) applies. The tier's baselines are
     // folded in fill-if-unset, so explicit config keys always win and any
     // deviation reports the effective preset as `diy`.
-    if cli.preset.is_some() || cli.mode.is_some() {
-        merged_config.preset = cli.preset.clone().or_else(|| cli.mode.clone());
-        merged_config.mode = None;
-    }
-    if merged_config.preset_selection().is_none()
-        && let Some(persisted) = crate::presets::persisted_selection()
-    {
-        merged_config.preset = Some(persisted);
-    }
     let load_project_presets = should_load_project_config(cli.no_project_config, &boundary);
-    let applied_preset = crate::presets::apply_config_preset(
-        &mut merged_config,
-        load_project_presets.then_some(workspace.as_path()),
-    )?;
+    let applied_preset = apply_startup_preset(&mut merged_config, cli, &workspace)?;
     let config = &merged_config;
     match applied_preset.as_ref() {
         Some(applied) if applied.deviated => logging::info(format!(
@@ -8475,6 +8481,32 @@ mod project_config_tests {
         assert!(!skip_onboarding.workspace_trusted_at_start);
         assert!(skip_onboarding.bypassed_by_explicit_user_choice);
         assert!(skip_onboarding.allow_workspace_initialization);
+    }
+
+    /// The desktop backend is spawned as `codesmith serve --http`; its config
+    /// must fold the startup preset layer like `run_interactive` does, or
+    /// `preset = "experiment"` (fan-out prompt, 32 sub-agents) never reaches
+    /// its threads.
+    #[test]
+    fn serve_config_folds_the_startup_preset_layer() {
+        let _guard = codesmith_agent_runtime::test_support::lock_test_env();
+        let tmp = tempdir().expect("tempdir");
+        with_home_dir(tmp.path(), || {
+            let home = tmp.path().join(".codesmith");
+            fs::create_dir_all(&home).expect("mkdir .codesmith");
+            fs::write(home.join("config.toml"), "preset = \"experiment\"\n").expect("write config");
+            let workspace = tmp.path().join("workspace");
+            fs::create_dir_all(&workspace).expect("mkdir workspace");
+            let cli = Cli::try_parse_from(["codesmith", "serve", "--http"]).expect("cli parses");
+            let config = load_startup_config(&cli, &workspace).expect("config loads");
+            assert!(
+                config
+                    .features()
+                    .enabled(codesmith_agent_runtime::features::Feature::SubagentFanout),
+                "preset = experiment must fold in for serve/ui configs"
+            );
+            assert_eq!(config.max_subagents(), 32);
+        });
     }
 
     #[test]

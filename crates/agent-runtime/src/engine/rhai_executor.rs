@@ -892,6 +892,7 @@ impl RhaiTurnExecutor {
             reasoning_effort: s.reasoning_effort.clone(),
             max_tokens: s.max_tokens,
             max_steps: s.max_steps,
+            steps: None,
             system: SystemPrompt::Text(SCRIPT_CHILD_SYSTEM.to_string()),
             messages: vec![Message {
                 role: "user".to_string(),
@@ -1003,6 +1004,7 @@ impl RhaiTurnExecutor {
             let system = self.host.refresh_system_prompt_for(base);
 
             let api_tools = self.host.api_tools_for(history);
+            let (api_tools, tool_choice) = self.host.shape_request_tools(api_tools);
             let frozen_prefix =
                 codesmith_session::zones::PinnedPrefix::new(system.as_ref(), api_tools.clone())
                     .freeze();
@@ -1041,7 +1043,7 @@ impl RhaiTurnExecutor {
                 } else {
                     Some(api_tools)
                 },
-                tool_choice: None,
+                tool_choice,
                 metadata: None,
                 thinking: None,
                 reasoning_effort: self.host.reasoning_effort(),
