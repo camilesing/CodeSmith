@@ -19,7 +19,8 @@ to v0.8.48 — is archived in [docs/legacy/CHANGELOG-upstream.md](docs/legacy/CH
      splits this file on `## ` headings, so a trailing link block would be
      printed as part of v0.1.0's body. -->
 
-[Unreleased]: https://github.com/camilesing/CodeSmith/compare/v0.13.0...HEAD
+[Unreleased]: https://github.com/camilesing/CodeSmith/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/camilesing/CodeSmith/compare/v0.13.0...v0.14.0
 [0.13.0]: https://github.com/camilesing/CodeSmith/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/camilesing/CodeSmith/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/camilesing/CodeSmith/compare/v0.10.0...v0.11.0
@@ -34,42 +35,43 @@ to v0.8.48 — is archived in [docs/legacy/CHANGELOG-upstream.md](docs/legacy/CH
 [0.2.0]: https://github.com/camilesing/CodeSmith/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/camilesing/CodeSmith/releases/tag/v0.1.0
 
-## [Unreleased]
+## [0.14.0] - 2026-12-21
 
 ### Added
 
-- **Sub-agents on their own provider.** `[subagents.llm.<key>]` pins a role,
-  type, or `default` to another builtin provider — or a second key on the
-  parent's — with a required `model` and optional `provider`, `api_key`, and
-  `base_url`. Config load rejects an entry it cannot honour (a blank model,
-  another provider with no readable key, `external_provider`), and an entry
-  that cannot be built refuses the spawn rather than running the child on the
-  parent's model. The child's session record carries the base URL it ran on.
+- **ACP server.** `codesmith serve --acp`: per-session model and mode,
+  `load`/`fork`/`delete`, `/compact`, permission and user-input requests.
+- `codesmith dashboard`, `skill link|unlink`.
 
 ### Changed
 
-- **`full` and `experiment` allow 32 concurrent sub-agents** (was 20); the
-  hard ceiling and the `workflow` per-run ceiling move with them.
-- **Spawn calls fan out again.** `agent_open`, `agent_run`, `agent_spawn`,
-  `tool_agent`, and `agent_close` each ran in a batch of their own — the trait
-  default called them destructive over their `supports_parallel` — so a
-  foreground fan-out ran one child at a time. A concurrent batch is now as
-  wide as the sub-agent cap.
-- **The prompt advocates task splitting from `full` up.** The new
-  `subagent_fanout` feature flag (off in `simple`) adds a `## Sub-Agent
-  Fan-Out` section and a runtime nudge for a turn that is reading serially.
-  The Agent-mode approval text no longer says sub-agent spawns need approval.
+- **Desktop app is now basically usable** (was a preview): saved sessions,
+  "Always allow" cards, single-instance `codes ui`.
+- **Presets.** `middle` is renamed `full`, `plan` is an app mode; model
+  config collapses to `main_model` + `[subagents] worker_model`, old keys
+  as aliases.
+- `[subagents.llm.<key>]` gives a child its own provider; `full` and
+  `experiment` allow 32 sub-agents; spawns fan out again.
+- Agent-mode workspace writes run unprompted; the mode owns the shell.
 
 ### Fixed
 
-- **Desktop `workspace-write` sessions no longer ask for workspace file
-  writes.** A runtime-API thread (the desktop's `agent` mode with
-  `auto_approve` off) built its engine with the REPL's standing rule switched
-  off, so every `edit_file`/`write_file` inside the workspace raised an
-  approval card under the preset named for allowing them. The rule now
-  applies to runtime-API threads too; a write outside the workspace, under
-  `.git/` or in the agent control plane still asks. ACP and `codesmith exec`
-  are unchanged.
+- A guard rejection is no loop-guard failure; an output-cap cut ends the
+  turn with a status; `--provider`/`--api-key`/`--log-level` were never
+  read; file, `gh`, PDF and web work left the runtime workers; Windows
+  drive-letter URIs, `\\?\` prefixes, atomic replace.
+
+### Security
+
+- Preset snapshot and file tree mask `Authorization`/`x-api-key`;
+  the bearer token reaches `serve` via env, not argv; `/config api_key`
+  no longer writes the key; npm refuses https→http downgrades; redirects
+  no longer ride a trusted prefix, excluded command or leading assignment.
+
+### Removed
+
+- `allow_shell`, `auto_allow_bash_if_sandboxed`, `all.toml`, `plan`
+  preset.
 
 ## [0.13.0] - 2026-11-29
 

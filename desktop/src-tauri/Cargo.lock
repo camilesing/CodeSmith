@@ -576,7 +576,7 @@ dependencies = [
 
 [[package]]
 name = "codesmith-config"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "anyhow",
  "codesmith-secrets",
@@ -624,7 +624,7 @@ dependencies = [
 
 [[package]]
 name = "codesmith-secrets"
-version = "0.13.0"
+version = "0.14.0"
 dependencies = [
  "dirs 6.0.0",
  "fd-lock",
