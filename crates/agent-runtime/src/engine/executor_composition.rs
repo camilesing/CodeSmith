@@ -226,6 +226,10 @@ pub struct TurnDeps {
     pub max_spawn_depth: u32,
     pub plan_mode_state: Option<SharedPlanModeState>,
     pub progressive_disclosure: bool,
+    /// Strict tool mode (`EngineConfig::strict_tool_mode`): the loop's
+    /// request tools get strict-compatible schemas and `tool_choice` is
+    /// forced to `"required"` when the request carries tools.
+    pub strict_tool_mode: bool,
     pub stream_idle_timeout: Option<Duration>,
     pub stream_idle_retry_increment: Duration,
 
@@ -769,6 +773,7 @@ pub(crate) fn build_host_executor(deps: TurnDeps) -> Arc<HostAgentExecutor> {
         .with_plan_mode_state(deps.plan_mode_state)
         .with_request_catalog(deps.request_catalog)
         .with_progressive_disclosure(deps.progressive_disclosure)
+        .with_strict_tool_mode(deps.strict_tool_mode)
         .with_tool_dispatcher(deps.tool_dispatcher)
         .with_user_input(deps.rx_user_input)
         .with_turn_meta(deps.turn_meta)

@@ -354,6 +354,9 @@ pub async fn run_child_turn(spec: ChildTurnSpec) -> ChildTurnOutcome {
         max_spawn_depth: 0,
         plan_mode_state: None,
         progressive_disclosure: false,
+        // Children stay on the best-effort schema; strict mode is a
+        // main-loop knob.
+        strict_tool_mode: false,
         stream_idle_timeout,
         stream_idle_retry_increment,
         request_catalog: Some(Arc::new(tools.catalog)),

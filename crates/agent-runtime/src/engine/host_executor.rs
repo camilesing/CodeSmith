@@ -1252,6 +1252,11 @@ pub struct HostAgentExecutor {
     /// disclose pays nothing.
     pub(crate) progressive_disclosure: bool,
 
+    /// Strict tool mode (`EngineConfig::strict_tool_mode`): the step's tool
+    /// array goes through `schema_sanitize::prepare_tools_for_strict_mode` and
+    /// the request forces `tool_choice: "required"` when it carries tools.
+    pub(crate) strict_tool_mode: bool,
+
     /// Deliverables watchdog (W2 P1-1). `None` (default; embeds/tests) ⇒ no
     /// periodic disk checks. When `Some`, [`run_inner`]'s pre-request seam
     /// checks the deliverable paths every
@@ -1725,6 +1730,7 @@ impl HostAgentExecutor {
             fanout_nudge: false,
             request_catalog: None,
             progressive_disclosure: false,
+            strict_tool_mode: false,
             deliverables: None,
             open_tickets_note: None,
             steer_delivered: None,
@@ -2041,6 +2047,14 @@ impl HostAgentExecutor {
     #[must_use]
     pub fn with_progressive_disclosure(mut self, on: bool) -> Self {
         self.progressive_disclosure = on;
+        self
+    }
+
+    /// Turn strict tool mode on for this turn (`Self::strict_tool_mode`).
+    /// Consumes and returns `self`.
+    #[must_use]
+    pub fn with_strict_tool_mode(mut self, on: bool) -> Self {
+        self.strict_tool_mode = on;
         self
     }
 
@@ -3659,6 +3673,22 @@ impl HostAgentExecutor {
         }
     }
 
+    /// Shape the step's tool array for strict tool mode: compatible schemas
+    /// are sanitized and marked `strict`, and the request forces
+    /// `tool_choice: "required"` when it carries any tool. A set with a
+    /// root-alternative schema stays best-effort non-strict (the sanitizer
+    /// clears the `strict` flags but the required `tool_choice` still holds).
+    pub(crate) fn shape_request_tools(
+        &self,
+        mut api_tools: Vec<crate::models::Tool>,
+    ) -> (Vec<crate::models::Tool>, Option<serde_json::Value>) {
+        if !self.strict_tool_mode || api_tools.is_empty() {
+            return (api_tools, None);
+        }
+        crate::tools::schema_sanitize::prepare_tools_for_strict_mode(&mut api_tools);
+        (api_tools, Some(serde_json::json!("required")))
+    }
+
     pub(crate) fn max_tokens(&self) -> u32 {
         self.config.max_tokens
     }
@@ -4152,6 +4182,7 @@ impl HostAgentExecutor {
                 }
                 None => tools.to_api_tools(),
             };
+            let (api_tools, tool_choice) = self.shape_request_tools(api_tools);
             // Three-zone assembly (#2264 Phase 2): freeze the step's prefix
             // identity once — the same frozen prefix feeds the stability
             // observer below AND the request, so what `/cache zones`
@@ -4210,7 +4241,7 @@ impl HostAgentExecutor {
                 } else {
                     Some(api_tools)
                 },
-                tool_choice: None,
+                tool_choice,
                 metadata: None,
                 thinking: None,
                 reasoning_effort: self.request_reasoning_effort.clone(),
@@ -22610,5 +22641,65 @@ mod tests {
                 "missing metadata name {expected:?} in {names:?}"
             );
         }
+    }
+
+    /// `strict_tool_mode` is consumed at request assembly: the tool array is
+    /// sanitized and marked `strict`, and the step forces
+    /// `tool_choice: "required"` — the config used to be read into
+    /// EngineConfig and never reach the request.
+    #[tokio::test]
+    async fn strict_tool_mode_marks_tools_and_forces_tool_choice() {
+        use crate::test_support::mock_llm::{MockLlmClient, canned};
+        let mock = Arc::new(MockLlmClient::new(vec![canned::simple_text_turn("done")]));
+        let callback: Arc<dyn Callback> = Arc::new(codesmith_agent::callback::NoopCallback);
+        let executor = HostAgentExecutor::new(
+            mock.clone(),
+            Arc::new(ToolSet::new()),
+            callback,
+            AgentExecutorConfig::default(),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .with_request_catalog(Some(Arc::new(vec![crate::models::Tool {
+            tool_type: Some("custom".to_string()),
+            name: "lookup".to_string(),
+            description: "Lookup".to_string(),
+            input_schema: serde_json::json!({
+                "type": "object",
+                "properties": { "q": { "type": "string" } },
+                "required": ["q"]
+            }),
+            output_schema: None,
+            allowed_callers: None,
+            defer_loading: None,
+            input_examples: None,
+            strict: None,
+            cache_control: None,
+        }])))
+        .with_strict_tool_mode(true);
+
+        let mut sess = fresh_session();
+        let mut history = SessionChatHistory::new(&mut sess);
+        let reason = executor
+            .run(&mut history, "find it".to_string())
+            .await
+            .expect("run");
+        assert_eq!(reason, StopReason::NoToolCalls);
+
+        let requests = mock.captured_requests();
+        assert_eq!(requests.len(), 1, "one step");
+        let request = &requests[0];
+        assert_eq!(request.tool_choice, Some(serde_json::json!("required")));
+        let tools = request.tools.as_ref().expect("tools carried");
+        assert_eq!(tools.len(), 1);
+        assert_eq!(tools[0].strict, Some(true));
+        assert_eq!(tools[0].input_schema["additionalProperties"], false);
     }
 }
