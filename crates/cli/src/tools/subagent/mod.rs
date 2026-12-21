@@ -39,6 +39,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::{Mutex, RwLock};
 
@@ -1173,7 +1174,11 @@ pub struct SubAgent {
     pub nickname: Option<String>,
     pub status: SubAgentStatus,
     pub result: Option<String>,
-    pub steps_taken: u32,
+    /// Live count of model requests the child's turn has issued. Shared with
+    /// the running child's callback (`ChildTurnSpec::steps`), so a snapshot
+    /// reports progress while the run is in flight; once settled it holds the
+    /// final `SubAgentResult::steps_taken`.
+    pub steps_taken: Arc<AtomicU32>,
     pub started_at: Instant,
     /// `None` = full registry inheritance, with approval-gated tools still
     /// blocked unless the parent runtime is auto-approved.
@@ -1228,7 +1233,7 @@ impl SubAgent {
             status: SubAgentStatus::Running,
             agent_memory: None,
             result: None,
-            steps_taken: 0,
+            steps_taken: Arc::new(AtomicU32::new(0)),
             started_at: Instant::now(),
             allowed_tools,
             session_boot_id,
@@ -1254,7 +1259,7 @@ impl SubAgent {
             status: self.status.clone(),
             agent_memory: self.agent_memory.clone(),
             result: self.result.clone(),
-            steps_taken: self.steps_taken,
+            steps_taken: self.steps_taken.load(Ordering::SeqCst),
             duration_ms: u64::try_from(self.started_at.elapsed().as_millis()).unwrap_or(u64::MAX),
             // Snapshots from the agent itself don't know the manager's
             // current boot id, so default to false. The manager fills
@@ -1389,7 +1394,7 @@ impl SubAgentManager {
                 status: agent.status.clone(),
                 agent_memory: agent.agent_memory.clone(),
                 result: agent.result.clone(),
-                steps_taken: agent.steps_taken,
+                steps_taken: agent.steps_taken.load(Ordering::SeqCst),
                 duration_ms: u64::try_from(agent.started_at.elapsed().as_millis())
                     .unwrap_or(u64::MAX),
                 // Backward-compat: Vec on disk. None → empty vec; Some(list) → list.
@@ -1475,7 +1480,7 @@ impl SubAgentManager {
                 status,
                 agent_memory: persisted.agent_memory,
                 result: persisted.result,
-                steps_taken: persisted.steps_taken,
+                steps_taken: Arc::new(AtomicU32::new(persisted.steps_taken)),
                 started_at,
                 allowed_tools,
                 // Empty string when loading pre-#405 records; the
@@ -1718,6 +1723,7 @@ impl SubAgentManager {
             agent_memory: options.agent_memory,
             started_at,
             max_steps,
+            steps: agent.steps_taken.clone(),
             input_rx,
         };
         let handle = spawn_supervised(
@@ -1868,6 +1874,7 @@ impl SubAgentManager {
                 restart_runtime.model = model.to_string();
             }
             let restart_cancel = restart_runtime.cancel_token.clone();
+            let live_steps = Arc::new(AtomicU32::new(0));
             let task = SubAgentTask {
                 manager_handle,
                 runtime: restart_runtime,
@@ -1881,6 +1888,7 @@ impl SubAgentManager {
                 agent_memory,
                 started_at: restarted_at,
                 max_steps: self.max_steps,
+                steps: live_steps.clone(),
                 input_rx,
             };
             let handle = spawn_supervised(
@@ -1891,7 +1899,7 @@ impl SubAgentManager {
 
             agent.status = SubAgentStatus::Running;
             agent.result = None;
-            agent.steps_taken = 0;
+            agent.steps_taken = live_steps;
             agent.started_at = restarted_at;
             agent.input_tx = Some(input_tx);
             agent.task_handle = Some(handle);
@@ -2138,7 +2146,9 @@ impl SubAgentManager {
         agent.started_at = instant_from_duration(Duration::from_millis(result.duration_ms));
         agent.status = result.status.clone();
         agent.result = result.result.clone();
-        agent.steps_taken = result.steps_taken;
+        agent
+            .steps_taken
+            .store(result.steps_taken, Ordering::SeqCst);
         agent.agent_memory = result.agent_memory.clone();
         self.agents.insert(result.agent_id.clone(), agent);
     }
@@ -2155,7 +2165,9 @@ impl SubAgentManager {
             // starts unknown and ends with the model its provider announced.
             agent.model = result.model;
             agent.result = result.result;
-            agent.steps_taken = result.steps_taken;
+            agent
+                .steps_taken
+                .store(result.steps_taken, Ordering::SeqCst);
             agent.task_handle = None;
             changed = true;
         }
@@ -3854,6 +3866,7 @@ impl SubagentRunTool {
             started_at,
             DEFAULT_MAX_STEPS,
             input_rx,
+            None,
         )
         .await
         .map_err(|e| ToolError::execution_failed(format!("Sub-agent failed: {e}")))?;
@@ -5561,6 +5574,7 @@ struct SubAgentTask {
     agent_memory: Option<ResolvedAgentMemory>,
     started_at: Instant,
     max_steps: u32,
+    steps: Arc<AtomicU32>,
     input_rx: mpsc::Receiver<SteerInput>,
 }
 
@@ -5604,6 +5618,7 @@ async fn run_subagent_task(task: SubAgentTask) {
                 task.started_at,
                 task.max_steps,
                 task.input_rx,
+                Some(task.steps.clone()),
             )
             .await
         }
@@ -5961,6 +5976,7 @@ async fn run_subagent(
     started_at: Instant,
     max_steps: u32,
     input_rx: mpsc::Receiver<SteerInput>,
+    live_steps: Option<Arc<AtomicU32>>,
 ) -> Result<SubAgentResult> {
     let system_prompt =
         build_subagent_system_prompt(&agent_type, &assignment, agent_memory.as_ref());
@@ -6078,6 +6094,7 @@ async fn run_subagent(
             },
         ),
         max_steps,
+        steps: live_steps,
         system: request_system,
         messages,
         tools: tool_registry.into_surface(&agent_id),

@@ -87,6 +87,10 @@ pub struct ChildTurnSpec {
     pub reasoning_effort: Option<String>,
     pub max_tokens: u32,
     pub max_steps: u32,
+    /// Shared live step count for the host's agent record: the callback
+    /// increments it at every model request so a host snapshot stays current
+    /// while the turn is still running. `None` = a private counter.
+    pub steps: Option<Arc<AtomicU32>>,
     pub system: SystemPrompt,
     /// The opening transcript: the assignment for a fresh child; the
     /// parent's request prefix, fork state and the assignment for a forked
@@ -191,6 +195,7 @@ pub async fn run_child_turn(spec: ChildTurnSpec) -> ChildTurnOutcome {
         reasoning_effort,
         max_tokens,
         max_steps,
+        steps: shared_steps,
         system,
         messages,
         tools,
@@ -283,10 +288,11 @@ pub async fn run_child_turn(spec: ChildTurnSpec) -> ChildTurnOutcome {
     // delivered one never lands after the reply that answered it.
     let delivered_steers: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
 
+    let steps: Arc<AtomicU32> = shared_steps.unwrap_or_default();
     let callback = Arc::new(ChildTurnCallback {
         agent_id: agent_id.clone(),
         max_steps,
-        steps: AtomicU32::new(0),
+        steps: Arc::clone(&steps),
         events: events.clone(),
         journal: journal.clone(),
         delivered_steers: Arc::clone(&delivered_steers),
@@ -452,7 +458,7 @@ pub async fn run_child_turn(spec: ChildTurnSpec) -> ChildTurnOutcome {
     ChildTurnOutcome {
         status,
         final_text,
-        steps: callback.steps.load(Ordering::SeqCst),
+        steps: steps.load(Ordering::SeqCst),
         child_messages_start: opening.min(messages.len()),
         messages,
         usage,
@@ -530,7 +536,7 @@ async fn journal_delivered_steers(
 struct ChildTurnCallback {
     agent_id: String,
     max_steps: u32,
-    steps: AtomicU32,
+    steps: Arc<AtomicU32>,
     events: ChildEventSink,
     /// The child's own durable journal; `None` when the host keeps none.
     journal: Option<Arc<dyn ChildSessionJournal>>,
@@ -777,6 +783,7 @@ mod tests {
             reasoning_effort: Some("low".to_string()),
             max_tokens: 4096,
             max_steps: 8,
+            steps: None,
             system: SystemPrompt::Text("child system".to_string()),
             messages: vec![user("look around")],
             tools: ChildToolSurface {

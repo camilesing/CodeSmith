@@ -892,6 +892,7 @@ impl RhaiTurnExecutor {
             reasoning_effort: s.reasoning_effort.clone(),
             max_tokens: s.max_tokens,
             max_steps: s.max_steps,
+            steps: None,
             system: SystemPrompt::Text(SCRIPT_CHILD_SYSTEM.to_string()),
             messages: vec![Message {
                 role: "user".to_string(),
