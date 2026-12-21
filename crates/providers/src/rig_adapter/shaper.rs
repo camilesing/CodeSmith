@@ -107,6 +107,12 @@ pub(crate) struct GenericShaper {
     /// string (a renamed tag would otherwise silently fall back to
     /// `max_tokens` — the exact field Xiaomi's API rejects).
     max_tokens_key: MaxTokensKey,
+    /// Whether the endpoint honours `function.strict`. Off for a DeepSeek
+    /// host the user pointed at a non-beta URL (PROVIDERS.md: those opt out
+    /// of the beta-only features). The engine may still mark tools strict;
+    /// the typed `ToolDefinition` path has no `strict` slot, so the flag is
+    /// dropped there instead of riding `additional_params`.
+    strict_tools: bool,
 }
 
 /// Which wire key a provider expects for the output-token cap.
@@ -145,7 +151,16 @@ impl GenericShaper {
                     .as_deref(),
             ),
             max_tokens_key: MaxTokensKey::for_provider(name),
+            strict_tools: true,
         }
+    }
+
+    /// Carry `function.strict` only when the endpoint honours it
+    /// ([`Self::strict_tools`]). Consumes and returns `self`.
+    #[must_use]
+    pub(crate) fn with_strict_tools(mut self, on: bool) -> Self {
+        self.strict_tools = on;
+        self
     }
 }
 
@@ -202,8 +217,10 @@ impl RequestShaper for GenericShaper {
         // set rides the `tools` key of `additional_params` instead: the typed
         // `tools` field stays empty (skipped on the wire) and the flattened
         // override carries the OpenAI/DeepSeek function-tool array with
-        // `function.strict` on the tools the engine marked.
-        if tools.iter().any(|tool| tool.strict == Some(true)) {
+        // `function.strict` on the tools the engine marked. An endpoint that
+        // opted out (`strict_tools == false`) takes the typed path, which
+        // drops the flag.
+        if self.strict_tools && tools.iter().any(|tool| tool.strict == Some(true)) {
             let wire: Vec<serde_json::Value> = tools
                 .iter()
                 .map(|tool| {
@@ -697,5 +714,45 @@ mod tests {
         assert_eq!(wire[0]["function"]["strict"], true);
         assert_eq!(wire[0]["function"]["parameters"]["required"][0], "q");
         assert!(wire[1]["function"].get("strict").is_none());
+    }
+
+    /// A non-beta DeepSeek URL opts out of the beta-only strict feature
+    /// (PROVIDERS.md; `codesmith doctor` reports `function_strict_sent:
+    /// false` for it): the shaper built for such an endpoint drops `strict`
+    /// on the typed path instead of riding `additional_params`, while the
+    /// default construction stays strict-capable.
+    #[test]
+    fn generic_shaper_drops_strict_for_an_endpoint_that_opts_out() {
+        let strict_tool = Tool {
+            tool_type: None,
+            name: "lookup".to_string(),
+            description: "Lookup".to_string(),
+            input_schema: serde_json::json!({
+                "type": "object",
+                "properties": { "q": { "type": "string" } },
+                "required": ["q"],
+                "additionalProperties": false
+            }),
+            output_schema: None,
+            allowed_callers: None,
+            defer_loading: None,
+            input_examples: None,
+            strict: Some(true),
+            cache_control: None,
+        };
+
+        let (rig_tools, extra) = GenericShaper::new("deepseek")
+            .with_strict_tools(false)
+            .shape_tools(std::slice::from_ref(&strict_tool));
+        assert!(
+            extra.is_none(),
+            "an opted-out endpoint carries no strict override: {extra:?}"
+        );
+        assert_eq!(rig_tools.len(), 1);
+        assert_eq!(rig_tools[0].name, "lookup");
+
+        let (rig_tools, extra) = GenericShaper::new("deepseek").shape_tools(&[strict_tool]);
+        assert!(rig_tools.is_empty(), "the default stays strict-capable");
+        assert!(extra.is_some());
     }
 }
