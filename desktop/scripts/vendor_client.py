@@ -1904,6 +1904,144 @@ VENDOR_PATCHES.extend(
     ]
 )
 
+# Subagent attribution and invoked-subagent count: the composer pill also
+# reads agentActivity.called (the bridge's session-total sub-agent count)
+# and the Compact process header keeps a sub-agent's live reading; the
+# bridge mirrors a child's tool runs into the parent stream as
+# subagent_call rows whose description reads '<child> · <tool>'. Both
+# the src and the built bundle carry the same change, plus the reading's
+# copy in every dictionary.
+VENDOR_PATCHES.extend(
+    [
+        {
+            "package": "@deepseek-ai/dsh-client-ui-chat",
+            "files": ["src/client/chat/StatsPills.tsx"],
+            "find": "    /**\n     * The desktop bridge's live agent concurrency (CodeSmith-only, not an\n     * upstream unit): `running` counts the main agent while its turn is open\n     * plus the running sub-agents, `subagents` the sub-agent share alone.\n     */\n    agentActivity: { readonly running: number; readonly subagents: number }",
+            "replace": "    /**\n     * The desktop bridge's live agent concurrency (CodeSmith-only, not an\n     * upstream unit): `running` counts the main agent while its turn is open\n     * plus the running sub-agents, `subagents` the sub-agent share alone,\n     * and `called` every sub-agent the session has invoked so far.\n     */\n    agentActivity: { readonly running: number; readonly subagents: number; readonly called: number }",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-chat",
+            "files": ["src/client/chat/StatsPills.tsx"],
+            "find": "/**\n * Live agent concurrency (the bridge's `agentActivity`: the main agent while\n * its turn is open plus the running sub-agents; absent at rest), turn and\n * step counts and whole-session speed, opening the time and speed dialog.\n * Compact keeps the live readings (agents, speed).\n */\nexport const ActivityPill = memo(function ActivityPill({ useChat, useProjection, usePerformanceUsage, t }: StatPillProps) {\n  const mode = usePerformanceUsage(value => value)\n  const stats = useSessionStats(useChat, useProjection)\n  const speed = stats.decodeMs > 0 ? decodeSpeed(stats, t) : null\n  const agents = useProjection('agentActivity')?.running ?? 0\n  const agentsText = agents > 0\n    ? t(agents === 1 ? 'stats.agentsRunning.one' : 'stats.agentsRunning.other', { count: agents })\n    : null\n  const icon = <IconGaugeOutlineRegular />\n  if (mode === 'compact') {\n    const live = reading(agentsText, speed)\n    return live.text === '' ? null : <PlainPill stat=\"activity\" icon={icon} {...live} />\n  }\n  // Before the first step settles only the live count reads: the counts would say 0 turns 0 steps.\n  if (stats.steps === 0) {\n    return agentsText === null ? null : <PlainPill stat=\"activity\" icon={icon} {...reading(agentsText)} />\n  }\n  const counts = t('stats.counts', { turns: stats.turns, steps: stats.steps })\n  const content: PillContent = { stat: 'activity', icon, ...reading(agentsText, counts, speed) }",
+            "replace": "/**\n * Live agent concurrency (the bridge's `agentActivity`: the main agent while\n * its turn is open plus the running sub-agents; absent at rest) beside how\n * many sub-agents the session has invoked, turn and step counts and\n * whole-session speed, opening the time and speed dialog. Compact keeps the\n * live readings (agents, sub-agent calls, speed).\n */\nexport const ActivityPill = memo(function ActivityPill({ useChat, useProjection, usePerformanceUsage, t }: StatPillProps) {\n  const mode = usePerformanceUsage(value => value)\n  const stats = useSessionStats(useChat, useProjection)\n  const speed = stats.decodeMs > 0 ? decodeSpeed(stats, t) : null\n  const activity = useProjection('agentActivity')\n  const agents = activity?.running ?? 0\n  const agentsText = agents > 0\n    ? t(agents === 1 ? 'stats.agentsRunning.one' : 'stats.agentsRunning.other', { count: agents })\n    : null\n  const called = activity?.called ?? 0\n  const calledText = called > 0 || agents > 0 ? t('stats.subagentsCalled', { count: called }) : null\n  const icon = <IconGaugeOutlineRegular />\n  if (mode === 'compact') {\n    const live = reading(agentsText, calledText, speed)\n    return live.text === '' ? null : <PlainPill stat=\"activity\" icon={icon} {...live} />\n  }\n  // Before the first step settles only the live readings show: the counts would say 0 turns 0 steps.\n  if (stats.steps === 0) {\n    const live = reading(agentsText, calledText)\n    return live.text === '' ? null : <PlainPill stat=\"activity\" icon={icon} {...live} />\n  }\n  const counts = t('stats.counts', { turns: stats.turns, steps: stats.steps })\n  const content: PillContent = { stat: 'activity', icon, ...reading(agentsText, calledText, counts, speed) }",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-chat",
+            "files": ["src/client/chat/ChatGroupSeat.tsx"],
+            "find": "  const detailed = usePresentation(policy => data?.closed === false && policy.liveProcessDetail)",
+            "replace": "  // Sub-agent activity keeps its reading visible in Compact too, so a child's\n  // call stays attributed while it runs without un-hiding every tool detail.\n  const detailed = usePresentation(policy => data?.closed === false\n    && (policy.liveProcessDetail || data.summary.running === 'subagents'))",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-chat",
+            "files": ["src/client/locale.ts"],
+            "find": "  'stats.agentsRunning.other': '{count} 个 agent 运行中',\n",
+            "replace": "  'stats.agentsRunning.other': '{count} 个 agent 运行中',\n  'stats.subagentsCalled': '已调用 {count} 次子agent',\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-chat",
+            "files": ["lib/client.js"],
+            "find": "\t\t\t\"stats.agentsRunning.other\": \"{count} 个 agent 运行中\",\n",
+            "replace": "\t\t\t\"stats.agentsRunning.other\": \"{count} 个 agent 运行中\",\n\t\t\t\"stats.subagentsCalled\": \"已调用 {count} 次子agent\",\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-chat",
+            "files": ["src/client/locale.ts"],
+            "find": "  'stats.agentsRunning.other': '{count} agents running',\n",
+            "replace": "  'stats.agentsRunning.other': '{count} agents running',\n  'stats.subagentsCalled': '{count} subagent calls',\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-chat",
+            "files": ["lib/client.js"],
+            "find": "\t\t\t\"stats.agentsRunning.other\": \"{count} agents running\",\n",
+            "replace": "\t\t\t\"stats.agentsRunning.other\": \"{count} agents running\",\n\t\t\t\"stats.subagentsCalled\": \"{count} subagent calls\",\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-chat",
+            "files": ["src/client/locale.ts"],
+            "find": "  'stats.agentsRunning.other': '{count} エージェントが実行中',\n",
+            "replace": "  'stats.agentsRunning.other': '{count} エージェントが実行中',\n  'stats.subagentsCalled': 'サブエージェント呼び出し {count} 回',\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-chat",
+            "files": ["lib/client.js"],
+            "find": "\t\t\t\"stats.agentsRunning.other\": \"{count} エージェントが実行中\",\n",
+            "replace": "\t\t\t\"stats.agentsRunning.other\": \"{count} エージェントが実行中\",\n\t\t\t\"stats.subagentsCalled\": \"サブエージェント呼び出し {count} 回\",\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-chat",
+            "files": ["src/client/locale.ts"],
+            "find": "  'stats.agentsRunning.other': '{count} agentes en ejecución',\n",
+            "replace": "  'stats.agentsRunning.other': '{count} agentes en ejecución',\n  'stats.subagentsCalled': '{count} llamadas a subagentes',\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-chat",
+            "files": ["lib/client.js"],
+            "find": "\t\t\t\"stats.agentsRunning.other\": \"{count} agentes en ejecución\",\n",
+            "replace": "\t\t\t\"stats.agentsRunning.other\": \"{count} agentes en ejecución\",\n\t\t\t\"stats.subagentsCalled\": \"{count} llamadas a subagentes\",\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-chat",
+            "files": ["src/client/locale.ts"],
+            "find": "  'stats.agentsRunning.other': '{count} agents en cours d’exécution',\n",
+            "replace": "  'stats.agentsRunning.other': '{count} agents en cours d’exécution',\n  'stats.subagentsCalled': '{count} appels de sous-agent',\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-chat",
+            "files": ["lib/client.js"],
+            "find": "\t\t\t\"stats.agentsRunning.other\": \"{count} agents en cours d’exécution\",\n",
+            "replace": "\t\t\t\"stats.agentsRunning.other\": \"{count} agents en cours d’exécution\",\n\t\t\t\"stats.subagentsCalled\": \"{count} appels de sous-agent\",\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-chat",
+            "files": ["src/client/locale.ts"],
+            "find": "  'stats.agentsRunning.other': '{count} Agenten laufen',\n",
+            "replace": "  'stats.agentsRunning.other': '{count} Agenten laufen',\n  'stats.subagentsCalled': '{count} Subagent-Aufrufe',\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-chat",
+            "files": ["lib/client.js"],
+            "find": "\t\t\t\"stats.agentsRunning.other\": \"{count} Agenten laufen\",\n",
+            "replace": "\t\t\t\"stats.agentsRunning.other\": \"{count} Agenten laufen\",\n\t\t\t\"stats.subagentsCalled\": \"{count} Subagent-Aufrufe\",\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-chat",
+            "files": ["src/client/locale.ts"],
+            "find": "  'stats.agentsRunning.other': 'Агентов работает: {count}',\n",
+            "replace": "  'stats.agentsRunning.other': 'Агентов работает: {count}',\n  'stats.subagentsCalled': 'Вызовов субагентов: {count}',\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-chat",
+            "files": ["lib/client.js"],
+            "find": "\t\t\t\"stats.agentsRunning.other\": \"Агентов работает: {count}\",\n",
+            "replace": "\t\t\t\"stats.agentsRunning.other\": \"Агентов работает: {count}\",\n\t\t\t\"stats.subagentsCalled\": \"Вызовов субагентов: {count}\",\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-chat",
+            "files": ["src/client/locale.ts"],
+            "find": "  'stats.agentsRunning.other': '{count} agentes em execução',\n",
+            "replace": "  'stats.agentsRunning.other': '{count} agentes em execução',\n  'stats.subagentsCalled': '{count} chamadas de subagente',\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-chat",
+            "files": ["lib/client.js"],
+            "find": "\t\t\t\"stats.agentsRunning.other\": \"{count} agentes em execução\",\n",
+            "replace": "\t\t\t\"stats.agentsRunning.other\": \"{count} agentes em execução\",\n\t\t\t\"stats.subagentsCalled\": \"{count} chamadas de subagente\",\n",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-chat",
+            "files": ["lib/client.js"],
+            "find": "\t\tconst ActivityPill = (0, react.memo)(function ActivityPill({ useChat, useProjection, usePerformanceUsage, t }) {\n\t\t\tconst mode = usePerformanceUsage((value) => value);\n\t\t\tconst stats = useSessionStats(useChat, useProjection);\n\t\t\tconst speed = stats.decodeMs > 0 ? decodeSpeed(stats, t) : null;\n\t\t\tconst agents = useProjection(\"agentActivity\")?.running ?? 0;\n\t\t\tconst agentsText = agents > 0 ? t(agents === 1 ? \"stats.agentsRunning.one\" : \"stats.agentsRunning.other\", { count: agents }) : null;\n\t\t\tconst icon = (0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.IconGaugeOutlineRegular, {});\n\t\t\tif (mode === \"compact\") {\n\t\t\t\tconst live = reading(agentsText, speed);\n\t\t\t\treturn live.text === \"\" ? null : (0, react_jsx_runtime.jsx)(PlainPill, {\n\t\t\t\t\tstat: \"activity\",\n\t\t\t\t\ticon,\n\t\t\t\t\t...live\n\t\t\t\t});\n\t\t\t}\n\t\t\t// Before the first step settles only the live count reads: the counts would say 0 turns 0 steps.\n\t\t\tif (stats.steps === 0) {\n\t\t\t\treturn agentsText === null ? null : (0, react_jsx_runtime.jsx)(PlainPill, {\n\t\t\t\t\tstat: \"activity\",\n\t\t\t\t\ticon,\n\t\t\t\t\t...reading(agentsText)\n\t\t\t\t});\n\t\t\t}\n\t\t\tconst counts = t(\"stats.counts\", {\n\t\t\t\tturns: stats.turns,\n\t\t\t\tsteps: stats.steps\n\t\t\t});\n\t\t\tconst content = {\n\t\t\t\tstat: \"activity\",\n\t\t\t\ticon,\n\t\t\t\t...reading(agentsText, counts, speed)\n\t\t\t};",
+            "replace": "\t\tconst ActivityPill = (0, react.memo)(function ActivityPill({ useChat, useProjection, usePerformanceUsage, t }) {\n\t\t\tconst mode = usePerformanceUsage((value) => value);\n\t\t\tconst stats = useSessionStats(useChat, useProjection);\n\t\t\tconst speed = stats.decodeMs > 0 ? decodeSpeed(stats, t) : null;\n\t\t\tconst activity = useProjection(\"agentActivity\");\n\t\t\tconst agents = activity?.running ?? 0;\n\t\t\tconst agentsText = agents > 0 ? t(agents === 1 ? \"stats.agentsRunning.one\" : \"stats.agentsRunning.other\", { count: agents }) : null;\n\t\t\tconst called = activity?.called ?? 0;\n\t\t\tconst calledText = called > 0 || agents > 0 ? t(\"stats.subagentsCalled\", { count: called }) : null;\n\t\t\tconst icon = (0, react_jsx_runtime.jsx)(_deepseek_ai_dsh_client_ui_primitives.IconGaugeOutlineRegular, {});\n\t\t\tif (mode === \"compact\") {\n\t\t\t\tconst live = reading(agentsText, calledText, speed);\n\t\t\t\treturn live.text === \"\" ? null : (0, react_jsx_runtime.jsx)(PlainPill, {\n\t\t\t\t\tstat: \"activity\",\n\t\t\t\t\ticon,\n\t\t\t\t\t...live\n\t\t\t\t});\n\t\t\t}\n\t\t\t// Before the first step settles only the live readings show: the counts would say 0 turns 0 steps.\n\t\t\tif (stats.steps === 0) {\n\t\t\t\tconst live = reading(agentsText, calledText);\n\t\t\t\treturn live.text === \"\" ? null : (0, react_jsx_runtime.jsx)(PlainPill, {\n\t\t\t\t\tstat: \"activity\",\n\t\t\t\t\ticon,\n\t\t\t\t\t...live\n\t\t\t\t});\n\t\t\t}\n\t\t\tconst counts = t(\"stats.counts\", {\n\t\t\t\tturns: stats.turns,\n\t\t\t\tsteps: stats.steps\n\t\t\t});\n\t\t\tconst content = {\n\t\t\t\tstat: \"activity\",\n\t\t\t\ticon,\n\t\t\t\t...reading(agentsText, calledText, counts, speed)\n\t\t\t};",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-chat",
+            "files": ["lib/client.js"],
+            "find": "\t\t\tconst detailed = usePresentation((policy) => data?.closed === false && policy.liveProcessDetail);",
+            "replace": "\t\t\tconst detailed = usePresentation((policy) => data?.closed === false && (policy.liveProcessDetail || data.summary.running === \"subagents\"));",
+        },
+    ]
+)
+
 def build_rewrites(checkout: Path) -> list[tuple[str, str]]:
     """The ordered (regex, replacement) table — most specific forms first."""
     return [

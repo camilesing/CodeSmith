@@ -2001,13 +2001,15 @@ fn running_children(children: &[Value]) -> usize {
 
 /// The `agentActivity` projection the composer's activity pill reads:
 /// `running` is the agent concurrency — the main agent while its turn is
-/// open plus the running sub-agents — and `subagents` the sub-agent share
-/// alone.
+/// open plus the running sub-agents — `subagents` the sub-agent share
+/// alone, and `called` every sub-agent this session has invoked (the whole
+/// direct-child catalog, terminal children included).
 fn agent_activity(children: &[Value], turn_open: bool) -> Value {
     let subagents = running_children(children);
     json!({
         "running": subagents + usize::from(turn_open),
         "subagents": subagents,
+        "called": children.len(),
     })
 }
 
@@ -2652,15 +2654,21 @@ mod tests {
         ];
         assert_eq!(
             agent_activity(&children, true),
-            json!({ "running": 3, "subagents": 2 })
+            json!({ "running": 3, "subagents": 2, "called": 4 })
         );
         // Background children outlive the turn: the main agent leaves, they stay.
         assert_eq!(
             agent_activity(&children, false),
-            json!({ "running": 2, "subagents": 2 })
+            json!({ "running": 2, "subagents": 2, "called": 4 })
         );
-        assert_eq!(agent_activity(&[], true), json!({ "running": 1, "subagents": 0 }));
-        assert_eq!(agent_activity(&[], false), json!({ "running": 0, "subagents": 0 }));
+        assert_eq!(
+            agent_activity(&[], true),
+            json!({ "running": 1, "subagents": 0, "called": 0 })
+        );
+        assert_eq!(
+            agent_activity(&[], false),
+            json!({ "running": 0, "subagents": 0, "called": 0 })
+        );
     }
 
     /// Only a settled agent-lifecycle tool call re-reads the count: the call's

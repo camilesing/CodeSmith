@@ -28,9 +28,10 @@ declare module '@codesmith/session-projection/types' {
     /**
      * The desktop bridge's live agent concurrency (CodeSmith-only, not an
      * upstream unit): `running` counts the main agent while its turn is open
-     * plus the running sub-agents, `subagents` the sub-agent share alone.
+     * plus the running sub-agents, `subagents` the sub-agent share alone,
+     * and `called` every sub-agent the session has invoked so far.
      */
-    agentActivity: { readonly running: number; readonly subagents: number }
+    agentActivity: { readonly running: number; readonly subagents: number; readonly called: number }
   }
 }
 
@@ -265,29 +266,34 @@ function DialogPill({ stat, icon, label, text, title, titleValue, children }: Pi
 
 /**
  * Live agent concurrency (the bridge's `agentActivity`: the main agent while
- * its turn is open plus the running sub-agents; absent at rest), turn and
- * step counts and whole-session speed, opening the time and speed dialog.
- * Compact keeps the live readings (agents, speed).
+ * its turn is open plus the running sub-agents; absent at rest) beside how
+ * many sub-agents the session has invoked, turn and step counts and
+ * whole-session speed, opening the time and speed dialog. Compact keeps the
+ * live readings (agents, sub-agent calls, speed).
  */
 export const ActivityPill = memo(function ActivityPill({ useChat, useProjection, usePerformanceUsage, t }: StatPillProps) {
   const mode = usePerformanceUsage(value => value)
   const stats = useSessionStats(useChat, useProjection)
   const speed = stats.decodeMs > 0 ? decodeSpeed(stats, t) : null
-  const agents = useProjection('agentActivity')?.running ?? 0
+  const activity = useProjection('agentActivity')
+  const agents = activity?.running ?? 0
   const agentsText = agents > 0
     ? t(agents === 1 ? 'stats.agentsRunning.one' : 'stats.agentsRunning.other', { count: agents })
     : null
+  const called = activity?.called ?? 0
+  const calledText = called > 0 || agents > 0 ? t('stats.subagentsCalled', { count: called }) : null
   const icon = <IconGaugeOutlineRegular />
   if (mode === 'compact') {
-    const live = reading(agentsText, speed)
+    const live = reading(agentsText, calledText, speed)
     return live.text === '' ? null : <PlainPill stat="activity" icon={icon} {...live} />
   }
-  // Before the first step settles only the live count reads: the counts would say 0 turns 0 steps.
+  // Before the first step settles only the live readings show: the counts would say 0 turns 0 steps.
   if (stats.steps === 0) {
-    return agentsText === null ? null : <PlainPill stat="activity" icon={icon} {...reading(agentsText)} />
+    const live = reading(agentsText, calledText)
+    return live.text === '' ? null : <PlainPill stat="activity" icon={icon} {...live} />
   }
   const counts = t('stats.counts', { turns: stats.turns, steps: stats.steps })
-  const content: PillContent = { stat: 'activity', icon, ...reading(agentsText, counts, speed) }
+  const content: PillContent = { stat: 'activity', icon, ...reading(agentsText, calledText, counts, speed) }
   // A window without one timed figure has no dialog rows to show, so the pill
   // stays a plain reading instead of a button opening an empty dialog.
   if (stats.llmMs <= 0 && stats.toolMs <= 0 && stats.ttftSteps <= 0 && speed === null) return <PlainPill {...content} />

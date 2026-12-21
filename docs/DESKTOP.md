@@ -960,7 +960,18 @@ Known limitations of the current implementation:
   keeps counting. The pill shows the reading while anything runs (Compact and
   Detailed alike) and nothing at rest. Known limitation: the catalog is the
   durable journal, so a child whose process died mid-turn reads `running`
-  until the restart marks it interrupted.
+  until the restart marks it interrupted. `called` is the whole direct-child
+  catalog — every sub-agent the session ever invoked, terminal ones included —
+  and the pill prints it beside the live reading ("{count} subagent calls" /
+  "已调用 {count} 次子agent") while an agent runs or once `called > 0`. A
+  sub-agent's own tool runs reach the parent only as `agent.progress` status
+  text: the bridge mirrors each `running tool '<name>'` / `finished tool
+  '<name>'` pair into a synthetic `subagent_call` tool row whose
+  `description` reads `<child name> · <tool>` (the name from the delegation
+  tool's result JSON, the agent id before that), live and on replay. The
+  vendored Chat group header keeps its live reading visible in Compact when
+  the running category is `subagents`, so a child's call stays attributed
+  without un-hiding every tool detail.
 - The usage pill's whole-log total and the context meter's prompt size read
   the saved session's per-turn usage ledger (`metadata.turn_usages` on
   `~/.codesmith/sessions/*.json`: one provider sample appended at every
