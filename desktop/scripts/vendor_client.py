@@ -207,9 +207,14 @@ VENDOR_PATCHES: list[dict[str, str]] = [
     # General current-version row) bake upstream's own build stamp into the
     # bundles. CodeSmith's desktop entry sets `__CODESMITH_CLIENT_VERSION__`
     # (the workspace version, baked by vite.config.ts) before boot, and these
-    # reads pick it up, so the badge shows the CLI version. The lib finds
-    # anchor on the stamped literals of the pinned upstream build; a rebuild
-    # changes the stamp and fails loud here (update the literals then).
+    # reads pick it up, so the badge shows the CLI version. The sidebar badge
+    # further suffixes the first 8 chars of `__CODESMITH_CLIENT_COMMIT_HASH__`
+    # — the running backend's build commit, which transport.ts publishes from
+    # the bridge's `/api/runtime.info` at boot (upstream's own commit read was
+    # a build-time env; a vite-baked hash would name the UI build, not the
+    # backend). The lib finds anchor on the stamped literals of the pinned
+    # upstream build; a rebuild changes the stamp and fails loud here (update
+    # the literals then).
     {
         "package": "@deepseek-ai/dsh-client-ui-sidebar",
         "files": ["src/client/SidebarRoot.tsx"],
@@ -218,9 +223,18 @@ VENDOR_PATCHES: list[dict[str, str]] = [
     },
     {
         "package": "@deepseek-ai/dsh-client-ui-sidebar",
+        "files": ["src/client/SidebarRoot.tsx"],
+        "find": "const commit = process.env.DSH_CLIENT_COMMIT_HASH",
+        "replace": "const commit = (globalThis as { __CODESMITH_CLIENT_COMMIT_HASH__?: string }).__CODESMITH_CLIENT_COMMIT_HASH__?.slice(0, 8)",
+    },
+    {
+        "package": "@deepseek-ai/dsh-client-ui-sidebar",
         "files": ["lib/client.js"],
         "find": 'return `0.2.2-alpha.3-8bd0733` + ({}.DSH_CLIENT_GIT_DIRTY === "true" ? "-dirty" : "");',
-        "replace": "return globalThis.__CODESMITH_CLIENT_VERSION__;",
+        "replace": (
+            "const commit = globalThis.__CODESMITH_CLIENT_COMMIT_HASH__;\n"
+            "\t\t\treturn globalThis.__CODESMITH_CLIENT_VERSION__ + (commit === void 0 ? \"\" : `-${commit.slice(0, 8)}`);"
+        ),
     },
     {
         "package": "@deepseek-ai/dsh-client-ui-settings-general",

@@ -382,9 +382,37 @@ export interface Carrier {
   streamBaseUrl?: string
 }
 
+/**
+ * Publish the running backend's build commit for the vendored sidebar brand
+ * badge, which reads `globalThis.__CODESMITH_CLIENT_COMMIT_HASH__` beside
+ * `__CODESMITH_CLIENT_VERSION__` (main.ts). The version is the UI bundle's;
+ * the commit is the backend's — only the backend knows it, so the bridge
+ * forwards `/v1/runtime/info`. Read once before the client mounts, so the
+ * badge's first render already carries it. A failed read leaves the badge at
+ * the bare version; it never holds up boot.
+ */
+async function publishRuntimeCommit(): Promise<void> {
+  try {
+    const probe = new AbortController()
+    const timer = setTimeout(() => probe.abort(), 2000)
+    const resp = await fetch(`${BRIDGE}/api/runtime.info`, { signal: probe.signal })
+    clearTimeout(timer)
+    if (!resp.ok) return
+    const info = (await resp.json()) as { commit?: unknown }
+    if (typeof info.commit === 'string' && info.commit.length > 0) {
+      ;(globalThis as { __CODESMITH_CLIENT_COMMIT_HASH__?: string }).__CODESMITH_CLIENT_COMMIT_HASH__ = info.commit
+    }
+  } catch {
+    // The badge falls back to the bare version.
+  }
+}
+
 /** Probe the bridge before the client boots; fall back to the stubs. */
 export async function initTransport(): Promise<Carrier> {
-  if (await bridgeReady()) return { rpc: bridgeRpc(BRIDGE), streamBaseUrl: `${BRIDGE}/` }
+  if (await bridgeReady()) {
+    await publishRuntimeCommit()
+    return { rpc: bridgeRpc(BRIDGE), streamBaseUrl: `${BRIDGE}/` }
+  }
   offlineBadge()
   return { rpc: fakeRpc }
 }

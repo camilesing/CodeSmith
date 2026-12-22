@@ -279,7 +279,8 @@ window.__ModuleLoader__.load({
 		const SCROLLBAR_LINGER_MS = 2e3;
 		/** Format complete-build metadata for the local brand badge. */
 		function localBuildVersion() {
-			return globalThis.__CODESMITH_CLIENT_VERSION__;
+			const commit = globalThis.__CODESMITH_CLIENT_COMMIT_HASH__;
+			return globalThis.__CODESMITH_CLIENT_VERSION__ + (commit === void 0 ? "" : `-${commit.slice(0, 8)}`);
 		}
 		/** Analytics category of an official panel; other panels are never reported. */
 		function officialEntry(id) {

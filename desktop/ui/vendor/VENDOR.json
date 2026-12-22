@@ -4369,7 +4369,7 @@
    "dir": "packages/client/ui-sidebar",
    "entry": "client.js",
    "files": {
-    "lib/client.js": "dc24b2d863ba4f672ab4fbc98f9935015816795e88449eae3f86fdd1fbdc8f29",
+    "lib/client.js": "128247058a1a746ba53ffc1a3210a66b137e31aaa7ceb97577981f7a283fc836",
     "lib/index.js": "be323c589cda4dbb7714df563ebb66f581a3d37ed2ab6859fed85fcebf970aea",
     "lib/types/client/HeaderLeadingControls.d.ts": "c6ad60839d5f7b54167e8da8e4f5ae41e031439135ca3aef80080b7ebb228b4a",
     "lib/types/client/HeaderLeadingControls.js": "d60da446bfba1904ca5869ee76cdb26dff9284d1bd3237d65351d5a7449d6766",
@@ -4402,7 +4402,7 @@
     "src/client/HeaderLeadingControls.tsx": "512f322a13b9ceff45755397757847a54fd86fd86cd82ea85c2baa68f61c565c",
     "src/client/PanelIcon.tsx": "40a64af9ac7194193b44046d5f5ff6d173db55572f2d46d4ca1e0944cc10a7a0",
     "src/client/SidebarRoot.module.css": "a51582c603b2bc4b28b1d9b69907592cefe4ddd9fd2e7317b7abec0797c2416a",
-    "src/client/SidebarRoot.tsx": "896a75f8959bd2a75ad81f232f23fb1e451626cdb7afe0be4773290edeb7bd93",
+    "src/client/SidebarRoot.tsx": "375ef4eb52a5bd47ece2dc235c4a5c9ba9b8d383c22cb63d59bb19d79e523c4f",
     "src/client/contract/slots.ts": "51d039f652bdd271589eb9a8267e8d77182fc34e20ec9d9b3ed5e0ab7f07b57b",
     "src/client/index.ts": "c15f3513634b10bde100617ba34df5027402f29faa6435a196625198acba0bf5",
     "src/client/locales.ts": "e8c5d98bd691cf45882e78be4b30624731dac7abf9331bd3a99328103ec92ed3",

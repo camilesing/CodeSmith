@@ -360,6 +360,10 @@ struct RuntimeInfoResponse {
     port: u16,
     auth_required: bool,
     version: &'static str,
+    /// Short SHA of the commit this binary was built from (build.rs), for
+    /// surfaces that show version and commit apart (the desktop brand
+    /// badge). `null` when no SHA resolved at build time.
+    commit: Option<&'static str>,
 }
 
 #[derive(Debug, Serialize)]
@@ -2268,6 +2272,7 @@ async fn runtime_info(State(state): State<RuntimeApiState>) -> Json<RuntimeInfoR
         port: state.bind_port,
         auth_required: state.auth_required,
         version: env!("CARGO_PKG_VERSION"),
+        commit: option_env!("CODESMITH_BUILD_SHA"),
     })
 }
 
@@ -6632,6 +6637,9 @@ mod tests {
         assert_eq!(info["bind_host"], "127.0.0.1");
         assert_eq!(info["auth_required"], false);
         assert!(info["version"].is_string());
+        // The desktop brand badge reads `commit`: the key is always present
+        // (null only when the build resolved no SHA).
+        assert!(info.get("commit").is_some(), "commit key present: {info}");
 
         handle.abort();
         Ok(())

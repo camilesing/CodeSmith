@@ -10,11 +10,21 @@ fn main() {
     configure_windows_stack();
 
     let package_version = env!("CARGO_PKG_VERSION");
-    let build_version = build_sha()
+    let build_sha = build_sha();
+    let build_version = build_sha
+        .as_deref()
         .map(|sha| format!("{package_version} ({sha})"))
         .unwrap_or_else(|| package_version.to_string());
 
     println!("cargo:rustc-env=CODESMITH_BUILD_VERSION={build_version}");
+    // The short SHA on its own, for surfaces that show version and commit
+    // apart (the desktop brand badge reads it through `/v1/runtime/info`).
+    // Not emitted when none resolved; consumers read it with `option_env!`.
+    // Cargo sets this on rustc's own environment, ahead of any CI-provided
+    // value of the same name the input read above saw.
+    if let Some(sha) = build_sha {
+        println!("cargo:rustc-env=CODESMITH_BUILD_SHA={sha}");
+    }
 }
 
 /// Tell Cargo to invalidate the cached build script output when `HEAD`

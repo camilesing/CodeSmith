@@ -1229,6 +1229,18 @@ async fn health() -> &'static str {
     "ok"
 }
 
+/// `GET /api/runtime.info` — the serving runtime's identity (`/v1/runtime/info`
+/// behind the bridge's bearer). The page's brand badge shows the version the
+/// UI bundle was built at plus the commit of the backend actually running,
+/// which only the backend knows; a failed forward answers the RPC error shape
+/// and the badge stays at the bare version.
+async fn runtime_info(State(host): State<SharedHost>) -> Response {
+    match host.backend.get::<Value>("/v1/runtime/info").await {
+        Ok(info) => Json(info).into_response(),
+        Err(err) => Json(rpc_error("gateway/internal", format!("runtime/info: {err:#}"))).into_response(),
+    }
+}
+
 /// Whether a `Host` header names the loopback interface (with or without a
 /// port).
 fn loopback_host(value: &HeaderValue) -> bool {
@@ -1300,6 +1312,9 @@ fn bridge_router(host: SharedHost) -> Router {
             get(changes::route::open).post(changes::route::open),
         )
         .route("/api/present.host", get(changes::route::present_host))
+        // The serving runtime's identity (host::runtime_info): the page's
+        // brand badge names the backend commit actually running.
+        .route("/api/runtime.info", get(runtime_info))
         .route(
             "/api/present.open",
             get(changes::route::present_open).post(changes::route::present_open),

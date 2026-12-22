@@ -49,7 +49,7 @@ const SCROLLBAR_LINGER_MS = 2000
 function localBuildVersion(): string | undefined {
   const version = (globalThis as { __CODESMITH_CLIENT_VERSION__?: string }).__CODESMITH_CLIENT_VERSION__
   if (version === undefined) return undefined
-  const commit = process.env.CODESMITH_CLIENT_COMMIT_HASH
+  const commit = (globalThis as { __CODESMITH_CLIENT_COMMIT_HASH__?: string }).__CODESMITH_CLIENT_COMMIT_HASH__?.slice(0, 8)
   return version
     + (commit === undefined ? '' : `-${commit}`)
     + (process.env.CODESMITH_CLIENT_GIT_DIRTY === 'true' ? '-dirty' : '')
