@@ -392,11 +392,13 @@ export interface Carrier {
  * the bare version; it never holds up boot.
  */
 async function publishRuntimeCommit(): Promise<void> {
+  // The abort has to span the body read too: clearing the timer on the
+  // headers alone left a stalled `resp.json()` pending forever, and boot
+  // with it — the one thing this probe promises not to do.
+  const probe = new AbortController()
+  const timer = setTimeout(() => probe.abort(), 2000)
   try {
-    const probe = new AbortController()
-    const timer = setTimeout(() => probe.abort(), 2000)
     const resp = await fetch(`${BRIDGE}/api/runtime.info`, { signal: probe.signal })
-    clearTimeout(timer)
     if (!resp.ok) return
     const info = (await resp.json()) as { commit?: unknown }
     if (typeof info.commit === 'string' && info.commit.length > 0) {
@@ -404,6 +406,8 @@ async function publishRuntimeCommit(): Promise<void> {
     }
   } catch {
     // The badge falls back to the bare version.
+  } finally {
+    clearTimeout(timer)
   }
 }
 
