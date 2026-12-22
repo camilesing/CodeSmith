@@ -93,6 +93,15 @@ every serve/build, so a version bump needs no re-vendor). The lib finds
 anchor on the stamped literals, so an upstream rebuild fails loud in
 VENDOR_PATCHES until they are updated.
 
+The sidebar badge further suffixes the first 8 chars of the running
+backend's build commit (`0.14.0-7a2f60ad`): the backend reports the short
+SHA `build.rs` embedded through `GET /v1/runtime/info`, the bridge forwards
+it as `GET /api/runtime.info`, and `transport.ts` publishes it as
+`globalThis.__CODESMITH_CLIENT_COMMIT_HASH__` before the client mounts. It
+tracks the backend actually running — rebuilding and restarting
+`codesmith` moves it even when the UI bundle does not change (a vite-baked
+hash would name the UI build instead).
+
 `desktop/scripts/gen_boot_graph.mjs` then generates the boot graph
 (`ui/src/boot-graph.generated.ts`) and stages the classic-script bundles —
 with their compiled `assets/` — under `ui/public/plugins/`; a bundle that
@@ -191,14 +200,15 @@ differences (`src-tauri/src/host/codesmith.rs`, `src-tauri/src/lib.rs`):
   with no `CODESMITH_DESKTOP_CODESMITH` set the backend is looked up on PATH
   and then at `$CARGO_HOME/bin/codesmith` (default `~/.cargo/bin/codesmith`),
   where `cargo install` puts it — still fail-loud when neither has it;
-- that PATH would reach the backend and every shell command the agent runs
-  (`-c`, not a login shell), hiding cargo, node and homebrew, so a process
-  whose PATH is exactly launchd's reads the login shell's PATH once
-  (`$SHELL -ilc`, 3s deadline) and hands it to the backend. Terminal
-  launches (`codes ui`, preset `all` from a shell) inherit the real PATH and
-  take neither path. Known limitation: PATH only — other login-shell variables
-  (an API key a provider reads from the environment) do not reach a
-  GUI-launched backend;
+- that environment would reach the backend and every shell command the agent
+  runs (`-c`, not a login shell) — a PATH without cargo, node or homebrew,
+  and none of what the rc files export (an API key a provider or a
+  web-search tool reads) — so a process whose PATH is exactly launchd's reads
+  the login shell's environment once (`$SHELL -ilc`, 3s deadline; the shell's
+  own `PWD`, `OLDPWD`, `SHLVL`, `_` left out, nothing logged) and hands it to
+  the backend. Terminal launches (`codes ui`, preset `all` from a shell)
+  inherit the real environment and take neither path. Known limitation: best
+  effort — a slow or broken rc leaves launchd's environment in place;
 - its working directory is `/` (launchd's cwd), which is no directory to
   default anything to: the bridge takes the home directory as its cwd, so a
   terminal panel's shells, a new thread's workspace, the implicit default

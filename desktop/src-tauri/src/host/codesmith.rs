@@ -8,14 +8,15 @@
 //! and its backend outlives it — closing that needs a parent watch inside
 //! the backend itself (kqueue `NOTE_EXIT` on macOS).
 //!
-//! A Finder/Dock launch (the installed app) arrives with launchd's PATH
-//! (`/usr/bin:/bin:/usr/sbin:/sbin`): the binary is then taken from the
-//! cargo install slot, and the backend receives the login shell's PATH so the
-//! agent's shell commands see cargo, node and homebrew. A terminal launch
-//! (`codes ui`, preset `all` from a shell) inherits the real PATH and takes
-//! neither path. Known limitation: the login-shell read carries PATH only —
-//! the rest of that environment (an API key a provider reads from it) does
-//! not reach a GUI-launched backend.
+//! A Finder/Dock launch (the installed app) arrives with launchd's
+//! environment: the binary is then taken from the cargo install slot (that
+//! PATH has no cargo bin dir), and the backend receives the login shell's
+//! environment in its place — PATH, so the agent's shell commands see cargo,
+//! node and homebrew, and what the rc files export (an API key a provider or
+//! a web-search tool reads). A terminal launch (`codes ui`, preset `all`
+//! from a shell) inherits the real environment and takes neither path. Known
+//! limitation: the read is best effort under a deadline — a slow or broken rc
+//! leaves launchd's environment in place.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -96,20 +97,31 @@ fn is_gui_launch_path(path: Option<&str>) -> bool {
     }
 }
 
-/// The login shell's PATH, read for the backend of a GUI launch: the agent's
-/// shell commands run `-c` under the backend's PATH, so launchd's would
-/// hide cargo, node and homebrew from every tool call. `$SHELL -ilc` (the rc
-/// files, not only the profile: PATH commonly lives in `.zshrc`) prints a
-/// marker, then `env`'s own PATH line — the external `env` keeps fish's
-/// list-valued PATH from being joined with spaces. Best effort under a
-/// deadline: a slow or broken rc leaves the inherited PATH.
-async fn login_shell_path(shell: &str, deadline: Duration) -> Option<OsString> {
+/// Variables the shell sets for itself rather than the user's configuration.
+#[cfg(unix)]
+const SHELL_OWN: &[&str] = &["PWD", "OLDPWD", "SHLVL", "_"];
+
+/// The login shell's environment, read for the backend of a GUI launch: the
+/// agent's shell commands run `-c` under the backend's PATH, so launchd's
+/// would hide cargo, node and homebrew from every tool call, and nothing the
+/// rc files export (an API key a provider or a web-search tool reads) would
+/// arrive at all. `$SHELL -ilc` (the rc files, not only the profile: PATH
+/// commonly lives in `.zshrc`) prints a marker, then `env -0` — the external
+/// `env` keeps fish's list-valued PATH from being joined with spaces, and NUL
+/// separators keep a value with newlines whole — then the marker again, so
+/// whatever an rc or logout hook prints around it is cut off. The shell's own
+/// bookkeeping ([`SHELL_OWN`]) is left out. Best effort under a deadline: a
+/// slow or broken rc leaves the inherited environment.
+#[cfg(unix)]
+async fn login_shell_env(shell: &str, deadline: Duration) -> Option<Vec<(OsString, OsString)>> {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
     use tokio::io::AsyncReadExt;
-    const MARK: &str = "__CODESMITH_PATH__";
+    const MARK: &str = "__CODESMITH_ENV__";
     let mut child = Command::new(shell)
         .args([
             "-ilc",
-            &format!("printf '%s' {MARK}; /usr/bin/env | /usr/bin/grep '^PATH='"),
+            &format!("printf '%s' {MARK}; /usr/bin/env -0; printf '%s' {MARK}"),
         ])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -125,12 +137,31 @@ async fn login_shell_path(shell: &str, deadline: Duration) -> Option<OsString> {
     let _ = child.start_kill();
     let _ = child.wait().await;
     read.ok()?.ok()?;
-    let printed = String::from_utf8(out).ok()?;
-    // Up to the marker is whatever an rc file printed; the first line after
-    // it is PATH (a logout hook may print more).
-    let line = printed.rsplit_once(MARK)?.1.lines().next()?;
-    let path = line.trim().strip_prefix("PATH=")?.trim();
-    (!path.is_empty()).then(|| OsString::from(path))
+    let mark = MARK.as_bytes();
+    let start = out.windows(mark.len()).position(|w| w == mark)? + mark.len();
+    let end = out[start..].windows(mark.len()).position(|w| w == mark)? + start;
+    Some(
+        out[start..end]
+            .split(|&b| b == 0)
+            .filter_map(|entry| {
+                let eq = entry.iter().position(|&b| b == b'=')?;
+                let (key, value) = (&entry[..eq], &entry[eq + 1..]);
+                (!key.is_empty() && !SHELL_OWN.iter().any(|own| key == own.as_bytes())).then(|| {
+                    (
+                        OsStr::from_bytes(key).to_owned(),
+                        OsStr::from_bytes(value).to_owned(),
+                    )
+                })
+            })
+            .collect(),
+    )
+}
+
+/// Windows has no login shell to read: the backend keeps the inherited
+/// environment.
+#[cfg(not(unix))]
+async fn login_shell_env(_shell: &str, _deadline: Duration) -> Option<Vec<(OsString, OsString)>> {
+    None
 }
 
 impl CodesmithProcess {
@@ -150,15 +181,17 @@ impl CodesmithProcess {
     /// bearer token, and wait for `/health`.
     pub async fn spawn(codesmith_path: Option<&PathBuf>) -> Result<Self> {
         let binary = resolve_binary(codesmith_path)?;
-        // A GUI launch's backend would run the agent's shell commands under
-        // launchd's PATH; the login shell's goes in its place instead.
-        let path = if is_gui_launch_path(std::env::var("PATH").ok().as_deref()) {
+        // A GUI launch's backend would inherit launchd's environment — a PATH
+        // without cargo, node or homebrew, and none of what the rc files
+        // export (an API key a provider or a web-search tool reads) — so the
+        // login shell's goes in its place instead.
+        let env = if is_gui_launch_path(std::env::var("PATH").ok().as_deref()) {
             let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
-            let path = login_shell_path(&shell, Duration::from_secs(3)).await;
-            if path.is_some() {
-                dlog!("codesmith desktop: backend PATH taken from the login shell");
+            let env = login_shell_env(&shell, Duration::from_secs(3)).await;
+            if env.is_some() {
+                dlog!("codesmith desktop: backend environment taken from the login shell");
             }
-            path
+            env
         } else {
             None
         };
@@ -167,8 +200,8 @@ impl CodesmithProcess {
             let port = pick_free_port()?;
             let token = uuid::Uuid::new_v4().to_string();
             let mut command = Command::new(&binary);
-            if let Some(path) = &path {
-                command.env("PATH", path);
+            if let Some(env) = &env {
+                command.envs(env.iter().cloned());
             }
             let child = command
                 .arg("serve")
@@ -527,6 +560,7 @@ impl CodesmithProcess {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsStr;
 
     /// Found in the desktop: a Finder-launched app (launchd's PATH) could not
     /// find the backend the error message itself says to `cargo install`.
@@ -574,34 +608,52 @@ mod tests {
         shell
     }
 
+    /// The rc files' exports arrive whole — PATH and an exported variable
+    /// with spaces alike — while whatever an rc printed before the marker and
+    /// the shell's own bookkeeping stay out.
     #[tokio::test]
-    async fn the_login_shell_path_is_the_path_line_after_the_marker() {
-        let root = std::env::temp_dir().join(format!("cds-login-path-{}", std::process::id()));
+    async fn the_login_shell_env_is_the_rc_files_exports_minus_the_shells_own() {
+        let root = std::env::temp_dir().join(format!("cds-login-env-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let shell = fake_shell(&root);
         let shell = shell.to_string_lossy().into_owned();
         std::fs::write(
             root.join("rc"),
-            "export PATH=/one/bin:/usr/bin:/bin\necho noisy rc\n",
+            "export PATH=/one/bin:/usr/bin:/bin\nexport CODESMITH_TEST_RC='two words'\necho noisy rc\n",
         )
         .unwrap();
+        let env = login_shell_env(&shell, Duration::from_secs(10))
+            .await
+            .expect("the login environment");
+        let get = |key: &str| {
+            env.iter()
+                .find(|(name, _)| name == key)
+                .map(|(_, value)| value.clone())
+        };
         assert_eq!(
-            login_shell_path(&shell, Duration::from_secs(10)).await,
-            Some(OsString::from("/one/bin:/usr/bin:/bin"))
+            get("PATH").as_deref(),
+            Some(OsStr::new("/one/bin:/usr/bin:/bin"))
         );
+        assert_eq!(
+            get("CODESMITH_TEST_RC").as_deref(),
+            Some(OsStr::new("two words"))
+        );
+        for own in SHELL_OWN {
+            assert!(get(own).is_none(), "{own} is the shell's own bookkeeping");
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 
     #[tokio::test]
-    async fn a_login_shell_that_hangs_yields_no_path() {
+    async fn a_login_shell_that_hangs_yields_nothing() {
         let root = std::env::temp_dir().join(format!("cds-login-hang-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let shell = fake_shell(&root);
         std::fs::write(root.join("rc"), "sleep 5\n").unwrap();
         assert!(
-            login_shell_path(&shell.to_string_lossy(), Duration::from_millis(300))
+            login_shell_env(&shell.to_string_lossy(), Duration::from_millis(300))
                 .await
                 .is_none()
         );

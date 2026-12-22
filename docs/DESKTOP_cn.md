@@ -79,6 +79,13 @@ CLI 与 serve 进程同时恢复同一对话时以最后写入者为准。
 升级无需重新 vendor）。lib 的 find 锚定在固化的字面量上，上游重新构建
 后会在 VENDOR_PATCHES 处 fail-loud，需要随之更新。
 
+侧栏徽标再在版本后缀上运行中后端的构建 commit 前 8 位（如
+`0.14.0-7a2f60ad`）：后端经 `GET /v1/runtime/info` 报告 `build.rs` 嵌入
+的短 SHA，bridge 以 `GET /api/runtime.info` 转发，`transport.ts` 在客户端
+挂载前把它发布为 `globalThis.__CODESMITH_CLIENT_COMMIT_HASH__`。它跟随
+实际运行的后端——重编并重启 `codesmith` 后即更新，即使 UI bundle 未变
+（若用 vite 烘焙哈希，显示的只会是 UI 构建的 commit）。
+
 随后 `desktop/scripts/gen_boot_graph.mjs` 生成 boot 图
 （`ui/src/boot-graph.generated.ts`）并把 classic-script bundle（连同其编译产物
 `assets/`）暂存到 `ui/public/plugins/`；bundle 引用了未暂存的资源时直接失败。
@@ -164,12 +171,14 @@ Finder/Dock 启动不是终端启动，壳处理了其中三点差异
   未设置 `CODESMITH_DESKTOP_CODESMITH` 时，后端先按 PATH 查找，再查
   `$CARGO_HOME/bin/codesmith`（默认 `~/.cargo/bin/codesmith`，即
   `cargo install` 的落点）——两处都没有仍然 fail-loud；
-- 该 PATH 会传给后端、进而传给 agent 跑的每条 shell 命令（`-c`，不是
-  login shell），cargo、node、homebrew 都会被藏起来，所以进程 PATH 恰为
-  launchd 值时读一次 login shell 的 PATH（`$SHELL -ilc`，3 秒时限）交给
-  后端。终端启动（`codes ui`、从 shell 走 preset `all`）继承真实 PATH，
-  两条路都不走。已知限制：只带 PATH——login shell 的其它变量（某个
-  provider 从环境读的 API key）到不了 GUI 启动的后端；
+- 该环境会传给后端、进而传给 agent 跑的每条 shell 命令（`-c`，不是
+  login shell）——PATH 里没有 cargo、node、homebrew，rc 文件 export 的变量
+  （某个 provider 或搜索工具从环境读的 API key）也一个都到不了——所以
+  进程 PATH 恰为 launchd 值时读一次 login shell 的环境（`$SHELL -ilc`，
+  3 秒时限；剔除 shell 自身的 `PWD`、`OLDPWD`、`SHLVL`、`_`，不记日志）
+  交给后端。终端启动（`codes ui`、从 shell 走 preset `all`）继承真实环境，
+  两条路都不走。已知限制：尽力而为——rc 文件慢或坏掉时后端沿用 launchd
+  的环境；
 - 它的工作目录是 `/`（launchd 的 cwd），不适合作为任何默认目录：桥改以
   home 目录为 cwd，终端面板的 shell、新线程的工作区、隐式默认工作区与
   客户端的 `home` 都落在那里，与 macOS 应用的惯例一致（`codes ui` 仍用
