@@ -140,10 +140,11 @@ mod 侧也可在运行期用 `disable_command(name)` 达到同样效果——两
   `git worktree add` 隔离），并逐单元汇报连同验证命令。
 - **从 `full` 起，扇出是默认做法。** `subagent_fanout` 功能开关（`simple` 关闭，
   `full` 和 `experiment` 打开）让提示词提倡把工作拆分给子代理，并让调研性的文件
-  读取走只读 `explore` 子代理、而不是主 agent 自己批量读取（批量读取的结果会在
-  模型看到之前被 micro-compaction 清掉）。系统提示带有 `## Sub-Agent Fan-Out`
-  段落，并且在 Agent 与 Yolo 模式下，一轮对话自己做了六次只读调用却没有开启
-  任何子代理时会收到一条运行时提醒。`codesmith --disable subagent_fanout`
+  读取优先走只读 `explore` 子代理——而不是先自己批量读、等结果被 micro-compaction
+  清掉后再切换——同时覆盖「一轮里读多个文件」的基础启发式，并把混合形态（为一个
+  领域开了子代理、又为另一个领域自己批量读）也明确定性为 sweep。系统提示带有
+  `## Sub-Agent Fan-Out` 段落，并且在 Agent 与 Yolo 模式下，一轮对话自己做了六次
+  只读调用时会收到一条运行时提醒，即便它也开过子代理。`codesmith --disable subagent_fanout`
   （或 `[features] subagent_fanout = false`）可关闭；见
   [CONFIGURATION_cn.md](CONFIGURATION_cn.md#功能开关)。
 - **`/pr <number|url>`** 通过 `gh` 把 GitHub PR —— 标题、正文、分支与截断后的

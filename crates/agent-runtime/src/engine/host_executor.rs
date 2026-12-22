@@ -1226,9 +1226,9 @@ pub struct HostAgentExecutor {
 
     /// The `subagent_fanout` feature flag: with it on, a turn that has made
     /// `FANOUT_SWEEP_THRESHOLD` read-only calls of its own since the user's
-    /// last message — with no spawn — is nudged once to split the work (see
-    /// `plan_reminder::note_fanout_reminder`). `false` by default (embeds,
-    /// tests, children): no nudge.
+    /// last message is nudged once to split the work, whether or not it also
+    /// opened a child (see `plan_reminder::note_fanout_reminder`). `false` by
+    /// default (embeds, tests, children): no nudge.
     pub(crate) fanout_nudge: bool,
 
     /// The host-built request catalog (`TurnDispatchPlan::tools`), when the

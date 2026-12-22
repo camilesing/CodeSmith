@@ -1671,12 +1671,14 @@ default to off and gate preview functionality: `vision_model` (the
 
 A fifth off-by-default flag, `subagent_fanout`, makes the prompt advocate
 splitting work across sub-agents and routing investigative file reads through
-read-only `explore` children instead of the parent's own batch reads (which
-micro-compaction can clear before the model sees them). It adds the
+read-only `explore` children first — not after the parent's own batch comes
+back cleared by micro-compaction — overriding the base "read several files in
+one turn" heuristic and naming the hybrid (one child for an area plus the
+parent's own batch for another) as a sweep too. It adds the
 `## Sub-Agent Fan-Out` section to the system prompt and, in Agent and Yolo
 mode, pushes a runtime note when a turn has made six read-only calls of its
-own without opening a child. The presets spell it out: off in `simple`, on in
-`full` and `experiment`.
+own, even when it also opened a child. The presets spell it out: off in
+`simple`, on in `full` and `experiment`.
 
 `file_freshness` (default on) makes editing tools reject files that were
 never read in the session or that changed on disk since their last read —

@@ -266,19 +266,15 @@ pub const FANOUT_SWEEP_THRESHOLD: usize = 6;
 /// evidence of an un-split investigation.
 const SWEEP_TOOLS: &[&str] = &["read_file", "grep_files", "file_search", "list_dir"];
 
-/// The tools that count as having delegated — any one of them in the window
-/// means the model is already fanning out.
-const SPAWN_TOOLS: &[&str] = &[
-    AGENT_OPEN_TOOL_NAME,
-    "agent_run",
-    "agent_spawn",
-    "tool_agent",
-];
-
 /// How many read-only calls the current turn has made on its own, and
 /// whether it is still eligible for the nudge: `Some(reads)` when the user's
-/// last message is followed by neither a spawn nor an earlier nudge, `None`
-/// otherwise. Statelessly derived, like [`plan_reminder_due`].
+/// last message is followed by no earlier nudge, `None` otherwise. A spawn
+/// does not retire the turn: the hybrid — one child for an area, and the
+/// parent's own batch of reads for the rest — is the field failure this
+/// nudge exists for (an `agent_open` + 3 `read_file` + 2 `grep_files`
+/// message, 43 KB swept before the model saw any of it, and no nudge because
+/// the spawn had retired the window). Statelessly derived, like
+/// [`plan_reminder_due`].
 fn fanout_sweep(messages: &[Message]) -> Option<usize> {
     let start = messages
         .iter()
@@ -295,9 +291,6 @@ fn fanout_sweep(messages: &[Message]) -> Option<usize> {
                     return None;
                 }
                 ContentBlock::ToolUse { name, .. } if message.role == "assistant" => {
-                    if SPAWN_TOOLS.contains(&name.as_str()) {
-                        return None;
-                    }
                     if SWEEP_TOOLS.contains(&name.as_str()) {
                         reads += 1;
                     }
@@ -316,8 +309,9 @@ fn fanout_sweep(messages: &[Message]) -> Option<usize> {
 /// contract (plan mode has its own reminder, and its sheet mandates Phase-1
 /// fan-out) and outside coordinator mode (the Router delegates by design).
 /// There, a turn that has made [`FANOUT_SWEEP_THRESHOLD`] read-only calls of
-/// its own since the user's last message — and spawned nothing — is owed one
-/// nudge. Whether the turn *can* fan out is the caller's check: the note is
+/// its own since the user's last message is owed one nudge, whether or not it
+/// also opened a child — a child for one area does not cover its own batch
+/// for another. Whether the turn *can* fan out is the caller's check: the note is
 /// only ever pushed with a cap, which the executor only holds when the
 /// request surface carries `agent_open`.
 #[must_use]
@@ -335,14 +329,15 @@ pub fn fanout_nudge_owed(messages: &[Message], mode: AppMode, plan_active: bool)
 pub fn fanout_reminder_body(reads: usize, subagent_cap: usize) -> String {
     format!(
         "## Sub-Agent Fan-Out\n\n\
-         You have made {reads} read-only calls in this turn without delegating. Up to \
+         You have made {reads} read-only calls of your own in this turn. Up to \
          {subagent_cap} sub-agents can run at once here. If the remaining work has \
          independent pieces, split it now: one child per area or per leaf task, and \
          every `agent_open` in ONE message — opening them one per turn serializes the \
          fan-out. Reading files to understand them is the children's job — ask an \
          `explore` child for the signatures and snippets you need; your own batch of \
-         reads can be cleared for context economy before you see it. Keep a single \
-         small read, or a step that needs another step's output, local."
+         reads can be cleared for context economy before you see it, and a child \
+         opened for one area does not cover the files you keep reading for another. \
+         Keep a single small read, or a step that needs another step's output, local."
     )
 }
 
@@ -363,8 +358,8 @@ pub fn fanout_reminder_runtime_message(reads: usize, subagent_cap: usize) -> Mes
 }
 
 /// Push the fan-out nudge when one is owed. No-op outside Agent/Yolo, under
-/// the plan contract, or in a turn that already delegated or was already
-/// nudged — once per turn is the whole cadence. `subagent_cap` follows
+/// the plan contract, or in a turn that was already nudged — once per turn is
+/// the whole cadence. `subagent_cap` follows
 /// [`note_plan_reminder`]'s contract, except the caller has already settled
 /// the `agent_open` filter (a nudge always needs the tool).
 pub(crate) fn note_fanout_reminder(
@@ -563,6 +558,23 @@ mod tests {
         }
     }
 
+    /// An assistant message that made several tool calls at once — the batch
+    /// shape the field failure arrived in.
+    fn tool_calls(names: &[&str]) -> Message {
+        Message {
+            role: "assistant".to_string(),
+            content: names
+                .iter()
+                .map(|name| ContentBlock::ToolUse {
+                    id: format!("call-{name}"),
+                    name: (*name).to_string(),
+                    input: serde_json::json!({}),
+                    caller: None,
+                })
+                .collect(),
+        }
+    }
+
     /// An assistant message that made one tool call — the shape the fan-out
     /// nudge reads.
     fn tool_call(name: &str) -> Message {
@@ -672,8 +684,8 @@ mod tests {
         let shell = sweep("ship it", "exec_shell", FANOUT_SWEEP_THRESHOLD);
         assert_eq!(fanout_nudge_owed(&shell, AppMode::Agent, false), None);
 
-        // A turn that delegated is already fanning out.
-        let mut delegated = sweep("map the repo", "read_file", FANOUT_SWEEP_THRESHOLD);
+        // A turn that delegated and is not sweeping on its own is left alone.
+        let mut delegated = sweep("map the repo", "read_file", FANOUT_SWEEP_THRESHOLD - 1);
         delegated.push(tool_call(AGENT_OPEN_TOOL_NAME));
         assert_eq!(fanout_nudge_owed(&delegated, AppMode::Agent, false), None);
 
@@ -681,6 +693,31 @@ mod tests {
         let mut next = sweep("map the repo", "read_file", FANOUT_SWEEP_THRESHOLD);
         next.push(wrapped_user("and now the tests"));
         assert_eq!(fanout_nudge_owed(&next, AppMode::Agent, false), None);
+    }
+
+    /// The field failure the spawn exemption missed (thr_640a6a6e): one child
+    /// for an area, and in the same message the parent's own batch of reads
+    /// for the rest — swept before the model saw any of it, with no nudge
+    /// because the spawn had retired the window. A spawn no longer retires it.
+    #[test]
+    fn fanout_nudge_is_owed_for_a_hybrid_turn() {
+        let mut turn = vec![user("work the plan")];
+        turn.push(tool_calls(&["grep_files", "list_dir"]));
+        turn.push(tool_result());
+        turn.push(tool_calls(&[
+            AGENT_OPEN_TOOL_NAME,
+            "read_file",
+            "read_file",
+            "read_file",
+            "grep_files",
+            "grep_files",
+        ]));
+        turn.push(tool_result());
+        assert_eq!(
+            fanout_nudge_owed(&turn, AppMode::Yolo, false),
+            Some(2 + 5),
+            "a child for one area does not retire the parent's own sweep"
+        );
     }
 
     /// The nudge is a durable runtime event carrying the read count and the
@@ -705,7 +742,8 @@ mod tests {
         let text = first_text(nudges[0]).expect("text block");
         assert!(text.starts_with(RUNTIME_EVENT_PREFIX));
         assert!(text.contains(&format!("kind=\"{FANOUT_REMINDER_KIND}\"")));
-        assert!(text.contains("6 read-only calls in this turn"));
+        assert!(text.contains("6 read-only calls of your own in this turn"));
+        assert!(text.contains("does not cover the files you keep reading"));
         assert!(text.contains("Up to 32 sub-agents can run at once"));
         assert!(text.ends_with("</codesmith:runtime_event>"));
     }
