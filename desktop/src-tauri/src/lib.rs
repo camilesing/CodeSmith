@@ -20,6 +20,21 @@ use tauri::Manager;
 use host::log::dlog;
 use host::{serve_bridge, HostState, SharedHost};
 
+/// The bridge's working directory: the directory the shell was started from,
+/// which every default reads — a terminal panel's shells, a new thread's
+/// workspace, the implicit default workspace, the client's `home`. A
+/// Finder/Dock launch starts at `/` (launchd's cwd), which is no directory to
+/// default anything to, so the home directory stands in, as any macOS app's
+/// current folder does; the filesystem root is never the answer (`codes ui`
+/// from `/` included — `host::files::openable_roots` drops it from the fence
+/// regardless).
+fn bridge_cwd(cwd: PathBuf, home: Option<PathBuf>) -> PathBuf {
+    if cwd.parent().is_some() {
+        return cwd;
+    }
+    home.unwrap_or(cwd)
+}
+
 /// The live backend, published by the setup task once it is healthy and read
 /// by the exit hook below. The bridge task owns its own `Arc<HostState>`, so
 /// the hook reaches the child through managed state instead — Tauri ends
@@ -166,7 +181,10 @@ pub fn run() {
                         let host = Arc::new(HostState {
                             backend,
                             app_handle: Some(app_handle),
-                            cwd: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+                            cwd: bridge_cwd(
+                                std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+                                dirs::home_dir(),
+                            ),
                             event_sinks: Default::default(),
                             live_sinks: Default::default(),
                             pending_inputs: Default::default(),
@@ -234,6 +252,26 @@ mod tests {
         for bad in ["1421x", "1421 ", "", "0", "70000"] {
             assert!(bridge_port(Some(bad)).is_err(), "{bad:?}");
         }
+    }
+
+    /// Found in the desktop: a Finder launch's cwd is `/`, and every default
+    /// that reads the bridge cwd — a terminal's shell, a new thread's
+    /// workspace, the implicit default workspace, the client's `home` —
+    /// pointed at the filesystem root.
+    #[test]
+    fn the_filesystem_root_cwd_gives_way_to_home() {
+        let home = Some(PathBuf::from("/Users/someone"));
+        assert_eq!(
+            bridge_cwd(PathBuf::from("/"), home.clone()),
+            PathBuf::from("/Users/someone")
+        );
+        // No home to stand in: the cwd stands, and the fence drops it.
+        assert_eq!(bridge_cwd(PathBuf::from("/"), None), PathBuf::from("/"));
+        // A real launch directory is kept as-is.
+        assert_eq!(
+            bridge_cwd(PathBuf::from("/repo"), home),
+            PathBuf::from("/repo")
+        );
     }
 
     #[test]

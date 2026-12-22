@@ -157,8 +157,8 @@ bundle 只含壳与 UI：后端是每次启动时解析到的 `codesmith`，所�
 时 `cargo build --release` 后重新打开即可（Cmd+Q 退出——壳会带着后端一起
 退出）；改壳或 UI 才需要重跑脚本。
 
-Finder/Dock 启动不是终端启动，壳处理了其中两点差异
-（`src-tauri/src/host/codesmith.rs`）：
+Finder/Dock 启动不是终端启动，壳处理了其中三点差异
+（`src-tauri/src/host/codesmith.rs`、`src-tauri/src/lib.rs`）：
 
 - launchd 的 PATH（`/usr/bin:/bin:/usr/sbin:/sbin`）没有 `~/.cargo/bin`，
   未设置 `CODESMITH_DESKTOP_CODESMITH` 时，后端先按 PATH 查找，再查
@@ -169,7 +169,11 @@ Finder/Dock 启动不是终端启动，壳处理了其中两点差异
   launchd 值时读一次 login shell 的 PATH（`$SHELL -ilc`，3 秒时限）交给
   后端。终端启动（`codes ui`、从 shell 走 preset `all`）继承真实 PATH，
   两条路都不走。已知限制：只带 PATH——login shell 的其它变量（某个
-  provider 从环境读的 API key）到不了 GUI 启动的后端。
+  provider 从环境读的 API key）到不了 GUI 启动的后端；
+- 它的工作目录是 `/`（launchd 的 cwd），不适合作为任何默认目录：桥改以
+  home 目录为 cwd，终端面板的 shell、新线程的工作区、隐式默认工作区与
+  客户端的 `home` 都落在那里，与 macOS 应用的惯例一致（`codes ui` 仍用
+  启动它的目录）。
 
 bundle 内的可执行文件是 `Contents/MacOS/codesmith-desktop`（cargo bin
 名；Finder 名称、Dock 与活动监视器显示的都是 CodeSmith）。已安装应用
@@ -290,9 +294,9 @@ fail-loud 并附构建指引；`[desktop] enabled = false` 显式退出。被拉
   “定位”；`session/openWorkspacePath` 规范化后只放行 bridge cwd、已注册
   工作区或已导入线程工作区内的路径（符号链接逃逸为
   `workspace-file/outside-workspace`，文件不存在为
-  `workspace-file/not-found`）。文件系统根永远不算根：Finder 启动的 cwd 是
-  `/`，一个包含所有路径的根等于没有栅栏；注册表缺失时由该 cwd 合成的
-  隐式默认工作区同样被剔除。宿主还服务 open-in-app 目录与启动路由
+  `workspace-file/not-found`）。文件系统根永远不算根，不论它从哪条路来——
+  从 `/` 启动的壳，或注册表缺失时由该 cwd 合成的隐式默认工作区：一个
+  包含所有路径的根等于没有栅栏。宿主还服务 open-in-app 目录与启动路由
   （`GET /open-in-app/apps`、`POST /open-in-app/open`）：目录即 vendored
   控件能标注的应用 id——操作系统文件管理器（`finder` / `explorer` /
   `filemanager`）加上按常规位置发现的编辑器、IDE、Git GUI 与终端

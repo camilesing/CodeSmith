@@ -619,9 +619,9 @@ enum OpenFailure {
 /// Every directory a session may open a path inside: the bridge cwd, the
 /// registered workspaces, and every imported thread's workspace (an
 /// ungrouped session still owns its directory). The filesystem root is none
-/// of them: a Finder/Dock launch starts at `/` — and a missing registry
-/// seeds its implicit default workspace from that cwd — while a root that
-/// contains every path fences nothing.
+/// of them, whichever way it arrives — a shell started from `/`, or the
+/// implicit default workspace a missing registry seeds from that cwd: a root
+/// that contains every path fences nothing.
 pub(super) async fn openable_roots(host: &HostState) -> Vec<PathBuf> {
     #[derive(serde::Deserialize)]
     struct ThreadWorkspace {

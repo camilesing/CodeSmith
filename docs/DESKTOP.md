@@ -184,8 +184,8 @@ once. The bundle is the shell and the UI only: the backend is whatever
 `cargo build --release` and a relaunch (quit with Cmd+Q — the shell takes its
 backend down with it); rerun the script for shell or UI changes.
 
-A Finder/Dock launch is not a terminal launch, and the shell accounts for two
-differences (`src-tauri/src/host/codesmith.rs`):
+A Finder/Dock launch is not a terminal launch, and the shell accounts for three
+differences (`src-tauri/src/host/codesmith.rs`, `src-tauri/src/lib.rs`):
 
 - launchd's PATH (`/usr/bin:/bin:/usr/sbin:/sbin`) has no `~/.cargo/bin`, so
   with no `CODESMITH_DESKTOP_CODESMITH` set the backend is looked up on PATH
@@ -198,7 +198,12 @@ differences (`src-tauri/src/host/codesmith.rs`):
   launches (`codes ui`, preset `all` from a shell) inherit the real PATH and
   take neither path. Known limitation: PATH only — other login-shell variables
   (an API key a provider reads from the environment) do not reach a
-  GUI-launched backend.
+  GUI-launched backend;
+- its working directory is `/` (launchd's cwd), which is no directory to
+  default anything to: the bridge takes the home directory as its cwd, so a
+  terminal panel's shells, a new thread's workspace, the implicit default
+  workspace and the client's `home` land there, as in any macOS app
+  (`codes ui` keeps the directory it was run from).
 
 The executable inside the bundle is `Contents/MacOS/codesmith-desktop` (the
 cargo bin name; Finder, the Dock and Activity Monitor show CodeSmith). The
@@ -351,9 +356,9 @@ Known limitations of the current implementation:
   so the control falls back to Reveal; `session/openWorkspacePath`
   canonicalizes the path and only admits a target inside the bridge cwd, a
   registered workspace, or an imported thread workspace. The filesystem root
-  is never a root: a Finder launch's cwd is `/`, a root holding every path
-  would fence nothing, and the implicit default workspace a missing registry
-  seeds from that cwd is dropped the same way. The host also serves the
+  is never a root, whichever way it arrives — a shell started from `/`, or
+  the implicit default workspace a missing registry seeds from that cwd: a
+  root holding every path would fence nothing. The host also serves the
   open-in-app catalog and launch routes
   (`GET /open-in-app/apps`, `POST /open-in-app/open`): the catalog is the
   application ids the vendored control can label — the OS file manager
