@@ -8326,6 +8326,68 @@ mod tests {
         );
     }
 
+    /// Reasoning that re-emits its own tail is a loop (seen live: a GLM-5.4
+    /// reasoning block burned the whole 131K-token output cap on one passage
+    /// 25 times). The guard aborts the stream as soon as the tail recurs,
+    /// so the turn ends on that error — no retry, the looped tokens were
+    /// billed — long before the output budget is gone.
+    #[tokio::test]
+    async fn reasoning_loop_aborts_the_stream_before_the_output_cap() {
+        let tools = Arc::new(ToolSet::new());
+        let mut sess = fresh_session();
+        let mut history = SessionChatHistory::new(&mut sess);
+        let (tx, mut rx) = mpsc::channel(256);
+        let callback: Arc<dyn Callback> = Arc::new(codesmith_agent::callback::NoopCallback);
+
+        // One passage re-emitted twenty times (~20 KB), then — never
+        // reached — a text answer and a clean end.
+        let passage =
+            "Let me check the signature first; let me confirm the runAs signature before editing. "
+                .repeat(10);
+        let mut round = thinking_block(0, &passage.repeat(20));
+        round.extend(text_block(1, "never reached"));
+        round.extend(finish("end_turn"));
+        let mock = Arc::new(MockLlm::with_rounds(vec![MockRound::Events(round)]));
+
+        let executor = HostAgentExecutor::new(
+            mock.clone(),
+            tools,
+            callback,
+            AgentExecutorConfig::default(),
+            Some(tx),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+
+        let err = executor
+            .run(&mut history, "go".to_string())
+            .await
+            .expect_err("a looping reasoning block ends the turn on the error");
+        assert!(
+            err.to_string().contains("reasoning repetition loop"),
+            "the error should name the loop: {err}"
+        );
+        assert_eq!(
+            mock.requests().len(),
+            1,
+            "no retry — the looped tokens were billed"
+        );
+        assert_eq!(history.len(), 1, "nothing sendable to persist: [user] only");
+        let msgs = statuses(&drain(&mut rx));
+        assert!(
+            msgs.iter().any(|m| m.contains(
+                "Stream interrupted before any answer or tool call (reasoning repetition loop"
+            )),
+            "expected the loop status, got: {msgs:?}"
+        );
+    }
+
     /// Budget exhaustion on repeated stalls surfaces the stall error (with
     /// the classifier-matching "timeout" wording), not a hang.
     #[tokio::test]

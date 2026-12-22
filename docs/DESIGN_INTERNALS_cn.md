@@ -232,7 +232,9 @@ Invariants"（被推翻的假设与不变量）小节 —— 模型从自身失�
 **transparent-retry 的已知取舍（设计如此）：** 生产内联流归约器
 （`HostAgentExecutor::reduce_stream`）在流于可发送内容（正文或工具调用）
 到达之后死亡时会交付部分内容（`Partial`），只产出 reasoning 时以流错误结束
-回合，仅在毫无提交时（`Empty`）重试；CORE 参考执行器的
+回合，仅在毫无提交时（`Empty`）重试；反复重发自身尾部的 reasoning（最后
+256 字节在 64 KiB 内复现 8 次以上）会在烧光输出预算之前沿同一错误路径中止
+——正文输出刻意不纳入，因为代码和表格天然会重复；CORE 参考执行器的
 `accumulate_stream`（位于 `codesmith-agent`）仍会在第一个出错的流条目处
 放弃并丢弃部分块 —— 这是框架嵌入方的缺口，而非生产缺口。
 

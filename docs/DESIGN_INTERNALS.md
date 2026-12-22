@@ -249,7 +249,11 @@ message pushes; UI surfacing deferred to the wire-in step).
 stream reducer (`HostAgentExecutor::reduce_stream`) surfaces partial content
 when the stream dies after sendable content (text or a tool call) was
 received (`Partial`), ends the turn on the stream error when only reasoning
-came out, and retries only when nothing committed (`Empty`); the CORE reference executor's
+came out, and retries only when nothing committed (`Empty`); a reasoning
+block that re-emits its own tail (the last 256 bytes recurring 8+ times
+within 64 KiB) is aborted into that error path before it burns the output
+budget — text is deliberately out of scope, since code and tables
+legitimately recur; the CORE reference executor's
 `accumulate_stream` (in `codesmith-agent`) still bails on the first erroring
 stream item and drops partial blocks — a framework-embedder gap, not a
 production one. Pre-stream connection errors (`create_message_stream`

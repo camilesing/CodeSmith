@@ -1,4 +1,4 @@
-//! Pure-data guardrails for repeated tool-call loops.
+//! Pure-data guardrails for repeated tool-call loops and looping reasoning.
 
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
@@ -82,6 +82,78 @@ impl LoopGuard {
     }
 }
 
+/// Streaming-reasoning repetition guard (pure data, one per stream). A
+/// model stuck in a loop re-emits the same passage over and over — seen live
+/// on GLM-5.4: one reasoning block ran to the whole 131K-token output cap
+/// with a 60-char passage 25 times and the entire reasoning twice; a later
+/// one repeated its full reasoning at 8 bytes per second before stalling.
+///
+/// Fed reasoning deltas only. Prose never legitimately recurs that densely,
+/// while text output (code, tables, JSON, diffs) can — so text is
+/// deliberately out of scope (known limitation), as is a cycle longer than
+/// the window and a non-empty `ContentBlockStart` thinking payload (never
+/// fed; the Anthropic shape starts empty).
+///
+/// Detection: every [`Self::CHECK_EVERY`] bytes received, the tail of the
+/// rolling window (its last [`Self::NEEDLE_BYTES`] bytes, back to a char
+/// boundary) is searched in the window; the stream is looping once that tail
+/// occurs [`Self::REPEAT_THRESHOLD`] times in total. The needle is the *end*
+/// of the buffer, so every other occurrence is a re-emission of what is
+/// being emitted now. A passage repeated fewer times and then left behind
+/// (a sentence muttered six times inside an otherwise productive stream, also
+/// seen live) stays under the threshold.
+#[derive(Debug, Default)]
+pub(crate) struct ReasoningRepetitionGuard {
+    window: String,
+    since_check: usize,
+}
+
+impl ReasoningRepetitionGuard {
+    const WINDOW_BYTES: usize = 64 * 1024;
+    const NEEDLE_BYTES: usize = 256;
+    const CHECK_EVERY: usize = 1024;
+    const REPEAT_THRESHOLD: usize = 8;
+
+    /// Feed one reasoning delta; `true` once the stream is looping.
+    pub(crate) fn push(&mut self, delta: &str) -> bool {
+        self.window.push_str(delta);
+        self.since_check += delta.len();
+        if self.since_check < Self::CHECK_EVERY {
+            return false;
+        }
+        self.since_check = 0;
+        // Below this size the needle cannot recur often enough to count.
+        if self.window.len() < Self::NEEDLE_BYTES * Self::REPEAT_THRESHOLD {
+            return false;
+        }
+        // Keep the window bounded; cut on a char boundary so the search never
+        // sees a partial character.
+        if self.window.len() > Self::WINDOW_BYTES {
+            let mut cut = self.window.len() - Self::WINDOW_BYTES / 2;
+            while !self.window.is_char_boundary(cut) {
+                cut += 1;
+            }
+            self.window.drain(..cut);
+        }
+        let mut start = self.window.len() - Self::NEEDLE_BYTES;
+        while !self.window.is_char_boundary(start) {
+            start -= 1;
+        }
+        let needle = &self.window[start..];
+        self.window.match_indices(needle).count() >= Self::REPEAT_THRESHOLD
+    }
+
+    /// The stream error for a detected loop, with the numbers that fired.
+    pub(crate) fn error(&self) -> String {
+        format!(
+            "reasoning repetition loop: the last {} bytes of reasoning recurred {}+ times within {} KiB; aborting the stream",
+            Self::NEEDLE_BYTES,
+            Self::REPEAT_THRESHOLD,
+            Self::WINDOW_BYTES / 1024
+        )
+    }
+}
+
 fn hash_args(args: &Value) -> u64 {
     let mut canonical = String::new();
     write_canonical_json(args, &mut canonical);
@@ -131,6 +203,71 @@ fn write_canonical_json(value: &Value, out: &mut String) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// A passage re-emitted until the tail recurs `REPEAT_THRESHOLD` times
+    /// is a loop; the push that completes the threshold reports it.
+    #[test]
+    fn reasoning_guard_catches_a_passage_loop() {
+        let mut guard = ReasoningRepetitionGuard::default();
+        // ~1 KiB per push and non-periodic (each line carries its index), so
+        // every push runs a check and the tail recurs exactly once per copy.
+        let passage: String = (0..12)
+            .map(|i| {
+                format!(
+                    "Step {i}: consider option {i} and its consequences for the caller before editing. "
+                )
+            })
+            .collect();
+        let mut looping = false;
+        for _ in 0..ReasoningRepetitionGuard::REPEAT_THRESHOLD - 1 {
+            looping |= guard.push(&passage);
+        }
+        assert!(
+            !looping,
+            "seven copies of the passage stay under the threshold"
+        );
+        assert!(
+            guard.push(&passage),
+            "the threshold-th recurrence of the same tail is a loop"
+        );
+        assert!(
+            guard.error().contains("recurred 8+ times"),
+            "{}",
+            guard.error()
+        );
+    }
+
+    /// Distinct reasoning never trips the guard, across window trims.
+    #[test]
+    fn reasoning_guard_ignores_distinct_reasoning() {
+        let mut guard = ReasoningRepetitionGuard::default();
+        for i in 0..3000 {
+            assert!(
+                !guard.push(&format!(
+                    "Step {i}: consider option {i} and its consequences for the caller. "
+                )),
+                "distinct text at step {i} must not read as a loop"
+            );
+        }
+        assert!(
+            guard.window.len() <= ReasoningRepetitionGuard::WINDOW_BYTES,
+            "window stays bounded: {}",
+            guard.window.len()
+        );
+    }
+
+    /// A sentence muttered six times and then left behind (seen live in a
+    /// stream that went on to make a correct tool call) stays under the
+    /// threshold.
+    #[test]
+    fn reasoning_guard_tolerates_a_sixfold_muttering() {
+        let mut guard = ReasoningRepetitionGuard::default();
+        let sentence = "`runAs(OID, () => s.suggest(1))`——service 在 `runAs` 内跑，断言的 `tr()` 在外。修法：把期望 reason 也放进同一个 `runAs` 里算。读测试体精确编辑。";
+        for _ in 0..6 {
+            assert!(!guard.push(sentence), "six repeats are not a loop");
+        }
+        assert!(!guard.push("Confirmed. Now editing the spec with edit_file."));
+    }
 
     #[test]
     fn third_identical_tool_call_is_blocked() {

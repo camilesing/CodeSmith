@@ -133,6 +133,7 @@ use crate::engine::context::{
     MAX_CONTEXT_RECOVERY_ATTEMPTS, context_input_budget_for_window, is_context_length_error_message,
 };
 use crate::engine::host_executor::HostAgentExecutor;
+use crate::engine::loop_guard::ReasoningRepetitionGuard;
 use crate::engine::streaming::MAX_TRANSPARENT_STREAM_RETRIES;
 use crate::engine::streaming::{FAKE_WRAPPER_NOTICE, ToolCallDeltaFilter};
 use crate::engine::summarize_text;
@@ -671,6 +672,9 @@ impl HostAgentExecutor {
         // by kind so the stall error can say what kept the socket busy.
         let mut last_output_at: Option<tokio::time::Instant> = None;
         let mut silent_frames = SilentFrames::default();
+        // Reasoning that re-emits its own tail is a loop — aborted into the
+        // `Partial` path before it burns the output budget (see the guard).
+        let mut repetition = ReasoningRepetitionGuard::default();
 
         loop {
             let next_event = async {
@@ -971,12 +975,27 @@ impl HostAgentExecutor {
                                     any_content_received = true;
                                 }
                                 buf.push_str(&thinking);
+                                // The delta still reaches the UI (the user
+                                // sees what tripped the guard), then a loop
+                                // aborts into the `Partial` path — reasoning
+                                // only, so the turn ends on the error.
+                                let looping = repetition.push(&thinking);
                                 self.callback
                                     .on_stream_delta(&StreamDelta::Thinking {
                                         index: index as usize,
                                         content: thinking,
                                     })
                                     .await;
+                                if looping {
+                                    flush_text_carry(&mut blocks, &mut text_filter);
+                                    let content = finalize_blocks(std::mem::take(&mut blocks));
+                                    return StreamReduceOutcome::Partial {
+                                        content,
+                                        stop_reason,
+                                        error: repetition.error(),
+                                        usage,
+                                    };
+                                }
                             }
                             (
                                 BlockBuild::ToolUse { input_buf, .. },
