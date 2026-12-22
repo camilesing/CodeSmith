@@ -141,11 +141,72 @@ impl ProviderFactory for DeepSeekFactory {
         let adapter = RigLlmClient::new(
             client,
             default_model,
-            GenericShaper::new("deepseek"),
+            // A known non-beta host opted out of the beta-only strict feature
+            // (PROVIDERS.md); the engine may still mark tools strict, so the
+            // shaper drops the flag there instead of sending it.
+            GenericShaper::new("deepseek").with_strict_tools(strict_tools_for_base_url(resolved)),
             resolved_base_url,
             Some(cfg.api_key.clone()),
             Some(http),
         );
         Ok(Arc::new(adapter.with_headers(header_pairs(&cfg.http_headers))) as LlmClientHandle)
+    }
+}
+
+/// How a configured DeepSeek base URL relates to the beta-only strict
+/// function-calling feature. `PROVIDERS.md`: the default `/beta` hosts carry
+/// it; the known non-beta hosts opt out of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeepSeekBaseUrlKind {
+    Beta,
+    NonBeta,
+}
+
+/// `Some(Beta)` for the `/beta` hosts, `Some(NonBeta)` for the known
+/// non-beta hosts (with or without `/v1`), `None` for any other endpoint.
+/// The one classification both `codesmith doctor` reports and the factory
+/// builds its shaper from, so the two cannot disagree.
+pub fn known_deepseek_base_url_kind(base_url: &str) -> Option<DeepSeekBaseUrlKind> {
+    match base_url.trim_end_matches('/').to_ascii_lowercase().as_str() {
+        "https://api.deepseek.com/beta" | "https://api.deepseeki.com/beta" => {
+            Some(DeepSeekBaseUrlKind::Beta)
+        }
+        "https://api.deepseek.com"
+        | "https://api.deepseek.com/v1"
+        | "https://api.deepseeki.com"
+        | "https://api.deepseeki.com/v1" => Some(DeepSeekBaseUrlKind::NonBeta),
+        _ => None,
+    }
+}
+
+/// Whether a DeepSeek base URL honours `function.strict`: a known non-beta
+/// host opted out of it; the beta hosts and a custom endpoint carry it.
+pub fn strict_tools_for_base_url(base_url: &str) -> bool {
+    known_deepseek_base_url_kind(base_url) != Some(DeepSeekBaseUrlKind::NonBeta)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The doctor's `fallback_non_beta` promise (`function_strict_sent:
+    /// false`) is this table: only the known non-beta hosts drop
+    /// `function.strict`; the beta default and a custom endpoint keep it.
+    #[test]
+    fn strict_tools_follow_the_beta_opt_out() {
+        for base in [
+            "https://api.deepseek.com",
+            "https://api.deepseek.com/v1",
+            "https://api.deepseeki.com/",
+        ] {
+            assert!(!strict_tools_for_base_url(base), "{base}");
+        }
+        for base in [
+            "https://api.deepseek.com/beta",
+            "https://api.deepseeki.com/beta",
+            "http://localhost:8000/v1",
+        ] {
+            assert!(strict_tools_for_base_url(base), "{base}");
+        }
     }
 }

@@ -3917,7 +3917,12 @@ pub(crate) fn doctor_api_target(config: &Config) -> DoctorApiTarget {
     }
 }
 
+/// The verdict mirrors what the DeepSeek factory sends: both classify the
+/// base URL through `known_deepseek_base_url_kind`, so `function_strict_sent`
+/// is the shaper's `strict_tools` decision, not a second opinion.
 pub(crate) fn doctor_strict_tool_mode_status(config: &Config) -> DoctorStrictToolModeStatus {
+    use codesmith_providers::deepseek::{DeepSeekBaseUrlKind, known_deepseek_base_url_kind};
+
     if !config.strict_tool_mode.unwrap_or(false) {
         return DoctorStrictToolModeStatus {
             enabled: false,
@@ -3956,25 +3961,6 @@ pub(crate) fn doctor_strict_tool_mode_status(config: &Config) -> DoctorStrictToo
             message: "enabled; function.strict will be sent to this custom endpoint".to_string(),
             recommended_base_url: None,
         },
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DeepSeekBaseUrlKind {
-    Beta,
-    NonBeta,
-}
-
-pub(crate) fn known_deepseek_base_url_kind(base_url: &str) -> Option<DeepSeekBaseUrlKind> {
-    match base_url.trim_end_matches('/').to_ascii_lowercase().as_str() {
-        "https://api.deepseek.com/beta" | "https://api.deepseeki.com/beta" => {
-            Some(DeepSeekBaseUrlKind::Beta)
-        }
-        "https://api.deepseek.com"
-        | "https://api.deepseek.com/v1"
-        | "https://api.deepseeki.com"
-        | "https://api.deepseeki.com/v1" => Some(DeepSeekBaseUrlKind::NonBeta),
-        _ => None,
     }
 }
 

@@ -65,10 +65,8 @@ cargo publish --dry-run --locked --allow-dirty -p codesmith-cli
 
 Linux 工作区测试和 Linux npm 包装器冒烟由 GitHub Actions 承载
 （`.github/workflows/ci.yml` 中的 `test` 与 `npm-wrapper-smoke`，
-在 `ubuntu-latest` 上与 macOS、Windows 一同运行）。此前它们在
-Linux 上被跳过，指向一条并不运行的 CNB 镜像车道——见下文
-"CNB Cool 镜像"一节。Linux 的 clippy 和 fmt 有独立的 GitHub
-承载方：`lint` 作业在 `ubuntu-latest` 上运行。
+在 `ubuntu-latest` 上与 macOS、Windows 一同运行）。Linux 的 clippy 和
+fmt 有独立的 GitHub 承载方：`lint` 作业在 `ubuntu-latest` 上运行。
 
 所有 CI 车道都用 `rust-toolchain.toml` 钉住的工具链构建：
 `dtolnay/rust-toolchain` 步骤只提供 rustup，后续每个 cargo/rustc
@@ -228,18 +226,6 @@ npm publish --access public
 ### 如果之后修复了 token
 
 要重新启用自动发布：配置一个启用了"Bypass 2FA for token authentication"的 npm 自动化 token（或通过 OIDC 设置 npm Trusted Publishing），将相应的 secret 存储到仓库中，并向 `release.yml`（或一个专用工作流）重新添加 `publish-npm` 作业，同时撤销本节的"手动"表述。
-
-## CNB Cool 镜像
-
-没有 `Sync to CNB` 工作流：`CNB_GIT_TOKEN` secret 未配置，
-镜像推送无法运行。`cnb.cool/codesmith.net/codesmith` 上的副本
-可能缺失或已过期——从它安装不会看到新的发布，
-发布 tag 之后也没有镜像可供验证。如需手动更新，或者将来恢复镜像：
-
-```bash
-git remote add cnb https://cnb.cool/codesmith.net/codesmith.git
-git push cnb <ref>   # 例如 main 或 vX.Y.Z
-```
 
 ## 恢复与回滚
 

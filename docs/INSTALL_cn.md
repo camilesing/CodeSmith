@@ -153,15 +153,14 @@ registry = "sparse+https://mirrors.tuna.tsinghua.edu.cn/crates.io-index/"
 
 对于可以通过手机控制的常驻工作区，请使用腾讯原生路径，而不是把安装当作笔记本电脑上的一次性步骤：
 
-- 源仓库：`https://github.com/camilesing/CodeSmith`（权威来源）。CNB 镜像
-  `https://cnb.cool/codesmith.net/codesmith.git` 目前没有接收同步——其副本可能缺失或过期，未经核实不要依赖它（手动更新镜像的方法见 [RELEASE_RUNBOOK.md](RELEASE_RUNBOOK.md)）
+- 源仓库：`https://github.com/camilesing/CodeSmith`（权威来源）
 - 腾讯云轻量应用服务器（香港）：`/opt/codesmith-workspace` 远程工作区（runtime 的工作目录；源码 checkout 在 `/opt/codesmith-workspace/codesmith`）
 - 飞书/Lark：长连接手机桥接
 - EdgeOne：可选的公共 HTTPS 边缘，用于文档/状态/webhook 面
 
-CNB 部署模板见 [deploy/tencent-lighthouse/cnb](../deploy/tencent-lighthouse/cnb/README.md)，飞书/Lark 手机桥接见 [integrations/feishu-bridge](../integrations/feishu-bridge/README.md)。
+腾讯云轻量应用服务器的目录布局和迁移步骤见 [deploy/tencent-lighthouse](../deploy/tencent-lighthouse/README.md)，飞书/Lark 手机桥接见 [integrations/feishu-bridge](../integrations/feishu-bridge/README.md)。
 
-早期位于 `/opt/whalebro` 根目录的现有部署按以下方式迁移到 `/opt/codesmith-workspace`：停掉两个服务，移动目录，把 `/etc/codesmith/feishu-bridge.env` 里的 `CODESMITH_WORKSPACE` 指向新路径，在移动后的 checkout 里重新运行 `scripts/tencent-lighthouse/install-services.sh` 以重装 `codesmith-runtime.service`，然后重启——具体步骤见上面链接的 CNB README。移动之后，记录的 cwd 位于 `/opt/whalebro` 下的会话会指向一个已不存在的目录；在旧根目录下注册过的 worktree 需要在移动后的 checkout 里运行 `git worktree repair` 才能重新进入。
+早期位于 `/opt/whalebro` 根目录的现有部署按以下方式迁移到 `/opt/codesmith-workspace`：停掉两个服务，移动目录，把 `/etc/codesmith/feishu-bridge.env` 里的 `CODESMITH_WORKSPACE` 指向新路径，在移动后的 checkout 里重新运行 `scripts/tencent-lighthouse/install-services.sh` 以重装 `codesmith-runtime.service`，然后重启——具体步骤见上面链接的 Lighthouse README。移动之后，记录的 cwd 位于 `/opt/whalebro` 下的会话会指向一个已不存在的目录；在旧根目录下注册过的 worktree 需要在移动后的 checkout 里运行 `git worktree repair` 才能重新进入。
 
 ---
 
@@ -403,8 +402,6 @@ cargo install codesmith-cli --locked
 ```
 
 - 或者让 `codesmith update` 使用镜像的 release 资产目录，方法见下文。
-
-不要从 CNB 源镜像（`https://cnb.cool/codesmith.net/codesmith.git`）安装：它未同步，副本可能缺失或过期。
 
 如果你运营二进制资产镜像，`codesmith update` 可以直接使用它：
 

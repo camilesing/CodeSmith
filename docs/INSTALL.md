@@ -199,19 +199,15 @@ is fastest from your network.
 For an always-on workspace that can be controlled from a phone, use the
 Tencent-native path instead of treating install as a single laptop step:
 
-- Source repo: `https://github.com/camilesing/CodeSmith` (canonical). The CNB
-  mirror `https://cnb.cool/codesmith.net/codesmith.git` is not currently
-  receiving syncs — its copy may be missing or stale, so do not rely on it
-  without verifying (see [RELEASE_RUNBOOK.md](RELEASE_RUNBOOK.md) for manual
-  mirror updates)
+- Source repo: `https://github.com/camilesing/CodeSmith` (canonical)
 - Tencent Lighthouse HK: `/opt/codesmith-workspace` remote workspace (the
   runtime's working directory; the source checkout is
   `/opt/codesmith-workspace/codesmith`)
 - Feishu/Lark: long-connection phone bridge
 - EdgeOne: optional public HTTPS edge for docs/status/webhook surfaces
 
-CNB deploy templates live in
-[deploy/tencent-lighthouse/cnb](../deploy/tencent-lighthouse/cnb/README.md); the
+The Tencent Lighthouse server layout and migration steps live in
+[deploy/tencent-lighthouse](../deploy/tencent-lighthouse/README.md); the
 Feishu/Lark phone bridge lives in
 [integrations/feishu-bridge](../integrations/feishu-bridge/README.md).
 
@@ -220,7 +216,7 @@ An existing deployment under the earlier `/opt/whalebro` root migrates to
 point `CODESMITH_WORKSPACE` in `/etc/codesmith/feishu-bridge.env` at the new
 path, re-run `scripts/tencent-lighthouse/install-services.sh` from the moved
 checkout to reinstall `codesmith-runtime.service`, then restart — the exact
-steps are in the CNB README linked above. After the move, sessions whose
+steps are in the Lighthouse README linked above. After the move, sessions whose
 recorded cwd sits under `/opt/whalebro` name a directory that no longer
 exists, and worktrees registered under the old root need
 `git worktree repair` in the moved checkout.
@@ -512,10 +508,6 @@ cargo install codesmith-cli --locked
 
 - Or point `codesmith update` at a mirrored release-asset directory, as
   shown below.
-
-Do not install from the CNB source mirror
-(`https://cnb.cool/codesmith.net/codesmith.git`): it is unsynced and its
-copy may be missing or stale.
 
 If you operate a binary asset mirror, `codesmith update` can use it directly:
 
