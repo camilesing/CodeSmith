@@ -5576,6 +5576,9 @@ mod tests {
     ///   `StreamReduceOutcome::Complete`.
     enum MockRound {
         Events(Vec<StreamEvent>),
+        /// A hand-built stream (timed frames, counters) — for stalls the
+        /// canned shapes below cannot express.
+        Stream(StreamEventBox),
         StreamErr(String),
         EventsThenErr(Vec<StreamEvent>, String),
         StreamOpenErr(String),
@@ -5798,6 +5801,7 @@ mod tests {
                     MockRound::Events(events) => Ok(Box::pin(futures_util::stream::iter(
                         events.into_iter().map(Ok),
                     )) as StreamEventBox),
+                    MockRound::Stream(stream) => Ok(stream),
                     MockRound::StreamErr(msg) => Ok(Box::pin(futures_util::stream::iter(vec![Err(
                         anyhow::anyhow!(msg),
                     )])) as StreamEventBox),
@@ -8161,6 +8165,102 @@ mod tests {
             msgs.iter()
                 .any(|m| m.contains("Stream interrupted after partial content")),
             "expected a partial-surfacing status, got: {msgs:?}"
+        );
+    }
+
+    /// Keepalive frames do not feed the watchdog (regression, seen live on a
+    /// GLM-5.4 stream: 40 minutes of frames after the last delta and the
+    /// per-event deadline never fired). Once output has landed the window is
+    /// measured from the last billed delta, so usage frames trickling every
+    /// 20 ms are cut off at `idle` after the text — and named in the error.
+    #[tokio::test]
+    async fn idle_watchdog_is_not_fed_by_keepalive_frames() {
+        use futures_util::StreamExt as _;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let tools = Arc::new(ToolSet::new());
+        let mut sess = fresh_session();
+        let mut history = SessionChatHistory::new(&mut sess);
+        let (tx, mut rx) = mpsc::channel(256);
+        let callback: Arc<dyn Callback> = Arc::new(codesmith_agent::callback::NoopCallback);
+
+        // Text lands, then 30 usage frames 20 ms apart (the socket never goes
+        // quiet), then silence. `delivered` counts the frames the reducer
+        // consumed before the abort: with a 100 ms window after the text it
+        // must stop long before the trickle ends.
+        let delivered = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&delivered);
+        let frame = || -> Result<StreamEvent> {
+            Ok(StreamEvent::MessageDelta {
+                delta: MessageDelta {
+                    stop_reason: None,
+                    stop_sequence: None,
+                },
+                usage: None,
+            })
+        };
+        let keepalives = futures_util::stream::iter(std::iter::repeat_with(frame).take(30))
+            .then(move |item| {
+                let counter = Arc::clone(&counter);
+                async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    item
+                }
+            })
+            .chain(futures_util::stream::pending());
+        let stream = futures_util::stream::iter(
+            text_block(0, "half an answer")
+                .into_iter()
+                .map(Ok as fn(StreamEvent) -> Result<StreamEvent>),
+        )
+        .chain(keepalives);
+
+        let mock = Arc::new(MockLlm::with_rounds(vec![MockRound::Stream(Box::pin(
+            stream,
+        ))]));
+
+        let executor = HostAgentExecutor::new(
+            mock.clone(),
+            tools,
+            callback,
+            AgentExecutorConfig::default(),
+            Some(tx),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .with_stream_idle_timeout(Some(std::time::Duration::from_millis(100)));
+
+        let reason = executor
+            .run(&mut history, "go".to_string())
+            .await
+            .expect("run should surface the partial content");
+        assert_eq!(reason, StopReason::NoToolCalls);
+        assert_eq!(mock.requests().len(), 1, "partial content is not retried");
+
+        let consumed = delivered.load(Ordering::SeqCst);
+        assert!(
+            consumed < 30,
+            "the watchdog must fire during the trickle, but the reducer consumed all {consumed} frames"
+        );
+        let msgs = statuses(&drain(&mut rx));
+        let stall = msgs
+            .iter()
+            .find(|m| m.contains("Stream interrupted after partial content"))
+            .unwrap_or_else(|| panic!("expected a partial-surfacing status, got: {msgs:?}"));
+        assert!(
+            stall.contains("no content for 0.1s while"),
+            "status should name the content gap: {stall}"
+        );
+        assert!(
+            stall.contains("usage"),
+            "status should name the frame kind that kept the socket busy: {stall}"
         );
     }
 

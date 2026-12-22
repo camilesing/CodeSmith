@@ -1102,10 +1102,13 @@ and the capacity controller remains disabled unless configured.
   never silently skipped. The built-in default being absent enforces nothing.
 - `max_subagents` (int, optional): defaults to `10` and is clamped to `1..=32`.
 - `stream_idle_timeout_secs` (int, optional, default `120`): streaming idle
-  watchdog — the maximum silence between two consecutive stream events
-  before the stream is declared silently stalled and aborted into the
-  transparent-retry path. `0` disables the watchdog; other values are
-  clamped to `10..=3600`.
+  watchdog — before the first output, the maximum wait for the next stream
+  event; once output has started, the maximum silence since the model's last
+  billed output (text, thinking or tool-input delta). Ping, usage and
+  block-lifecycle frames do not extend the window, and a stall names the
+  frames that arrived in the gap. A stall with nothing received aborts into
+  the transparent-retry path; one after content surfaces the partial content.
+  `0` disables the watchdog; other values are clamped to `10..=3600`.
 - `stream_idle_retry_increment_secs` (int, optional, default `30`): per-retry
   widening of the watchdog window, so a provider silence gap longer than
   the base window does not kill every retry in the same silent stretch.

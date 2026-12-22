@@ -338,7 +338,7 @@
       ]
     },
     "stream_idle_timeout_secs": {
-      "description": "Idle watchdog for streaming responses, in seconds: the maximum\nsilence between two consecutive stream events before the stream is\ndeclared silently stalled and aborted into the transparent-retry path\n(P0-1). Default 120; `0` disables the watchdog; clamped to\n`[MIN_STREAM_IDLE_TIMEOUT_SECS, MAX_STREAM_IDLE_TIMEOUT_SECS]`\n(10..=3600) otherwise.",
+      "description": "Idle watchdog for streaming responses, in seconds: before the first\noutput, the maximum wait for the next stream event; after it, the\nmaximum silence since the model's last billed output (ping, usage and\nblock-lifecycle frames do not extend the window). A stall is aborted\ninto the transparent-retry path or surfaces the partial content\n(P0-1). Default 120; `0` disables the watchdog; clamped to\n`[MIN_STREAM_IDLE_TIMEOUT_SECS, MAX_STREAM_IDLE_TIMEOUT_SECS]`\n(10..=3600) otherwise.",
       "type": [
         "integer",
         "null"
@@ -3300,7 +3300,7 @@
           ]
         },
         "stream_idle_timeout_secs": {
-          "description": "Idle watchdog for streaming responses, in seconds: the maximum\nsilence between two consecutive stream events before the stream is\ndeclared silently stalled and aborted into the transparent-retry path\n(P0-1). Default 120; `0` disables the watchdog; clamped to\n`[MIN_STREAM_IDLE_TIMEOUT_SECS, MAX_STREAM_IDLE_TIMEOUT_SECS]`\n(10..=3600) otherwise.",
+          "description": "Idle watchdog for streaming responses, in seconds: before the first\noutput, the maximum wait for the next stream event; after it, the\nmaximum silence since the model's last billed output (ping, usage and\nblock-lifecycle frames do not extend the window). A stall is aborted\ninto the transparent-retry path or surfaces the partial content\n(P0-1). Default 120; `0` disables the watchdog; clamped to\n`[MIN_STREAM_IDLE_TIMEOUT_SECS, MAX_STREAM_IDLE_TIMEOUT_SECS]`\n(10..=3600) otherwise.",
           "type": [
             "integer",
             "null"

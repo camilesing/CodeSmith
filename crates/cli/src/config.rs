@@ -967,9 +967,11 @@ pub struct Config {
     pub requirements_path: Option<String>,
     pub max_subagents: Option<usize>,
     pub retry: Option<RetryConfig>,
-    /// Idle watchdog for streaming responses, in seconds: the maximum
-    /// silence between two consecutive stream events before the stream is
-    /// declared silently stalled and aborted into the transparent-retry path
+    /// Idle watchdog for streaming responses, in seconds: before the first
+    /// output, the maximum wait for the next stream event; after it, the
+    /// maximum silence since the model's last billed output (ping, usage and
+    /// block-lifecycle frames do not extend the window). A stall is aborted
+    /// into the transparent-retry path or surfaces the partial content
     /// (P0-1). Default 120; `0` disables the watchdog; clamped to
     /// `[MIN_STREAM_IDLE_TIMEOUT_SECS, MAX_STREAM_IDLE_TIMEOUT_SECS]`
     /// (10..=3600) otherwise.

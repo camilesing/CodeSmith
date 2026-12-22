@@ -187,6 +187,111 @@ fn effective_stream_idle_timeout(
     base.map(|base| base.saturating_add(increment.saturating_mul(retry_attempts)))
 }
 
+/// What a stream event means to the idle watchdog: billed output (restarts
+/// the window — the boundary `any_content_received` commits on) or a frame
+/// that only proves the socket is alive. Judged before the reducer's match,
+/// so a `continue` inside it (a fully suppressed text delta) still counts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EventProgress {
+    Output,
+    Frame(SilentFrame),
+}
+
+/// The non-content frames a provider may keep a stream "alive" with. Named
+/// in the stall error so a trickle is diagnosable from the status line alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SilentFrame {
+    Ping,
+    Usage,
+    Block,
+    EmptyDelta,
+    Other,
+}
+
+impl SilentFrame {
+    const ALL: [Self; 5] = [
+        Self::Ping,
+        Self::Usage,
+        Self::Block,
+        Self::EmptyDelta,
+        Self::Other,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Ping => "ping",
+            Self::Usage => "usage",
+            Self::Block => "block lifecycle",
+            Self::EmptyDelta => "empty delta",
+            Self::Other => "other",
+        }
+    }
+}
+
+/// Per-kind count of the non-content frames since the last billed output.
+#[derive(Debug, Default, Clone, Copy)]
+struct SilentFrames {
+    counts: [u32; SilentFrame::ALL.len()],
+}
+
+impl SilentFrames {
+    fn record(&mut self, kind: SilentFrame) {
+        self.counts[kind as usize] = self.counts[kind as usize].saturating_add(1);
+    }
+
+    fn total(self) -> u32 {
+        self.counts.iter().sum()
+    }
+
+    /// `"ping 12, usage 7"` — non-zero kinds only, fixed order.
+    fn describe(self) -> String {
+        let mut out = String::new();
+        for (kind, count) in SilentFrame::ALL.iter().zip(self.counts) {
+            if count > 0 {
+                if !out.is_empty() {
+                    out.push_str(", ");
+                }
+                use std::fmt::Write as _;
+                let _ = write!(out, "{} {}", kind.label(), count);
+            }
+        }
+        out
+    }
+}
+
+/// Classify a stream event for the watchdog window. Output is a non-empty
+/// text / thinking / tool-input delta or a text / thinking start payload —
+/// the tokens the provider bills and the user (or the tool block) receives.
+/// Everything else — empty deltas, block lifecycle, usage frames, pings —
+/// leaves the window where the last output put it.
+fn event_progress(event: &StreamEvent) -> EventProgress {
+    match event {
+        StreamEvent::ContentBlockDelta { delta, .. } => match delta {
+            Delta::TextDelta { text } if !text.is_empty() => EventProgress::Output,
+            Delta::ThinkingDelta { thinking } if !thinking.is_empty() => EventProgress::Output,
+            Delta::InputJsonDelta { partial_json } if !partial_json.is_empty() => {
+                EventProgress::Output
+            }
+            Delta::TextDelta { .. }
+            | Delta::ThinkingDelta { .. }
+            | Delta::InputJsonDelta { .. } => EventProgress::Frame(SilentFrame::EmptyDelta),
+        },
+        StreamEvent::ContentBlockStart { content_block, .. } => match content_block {
+            ContentBlockStart::Text { text } if !text.is_empty() => EventProgress::Output,
+            ContentBlockStart::Thinking { thinking } if !thinking.is_empty() => {
+                EventProgress::Output
+            }
+            _ => EventProgress::Frame(SilentFrame::Block),
+        },
+        StreamEvent::ContentBlockStop { .. } => EventProgress::Frame(SilentFrame::Block),
+        StreamEvent::MessageDelta { .. } => EventProgress::Frame(SilentFrame::Usage),
+        StreamEvent::MessageStart { .. } | StreamEvent::MessageStop => {
+            EventProgress::Frame(SilentFrame::Other)
+        }
+        StreamEvent::Ping => EventProgress::Frame(SilentFrame::Ping),
+    }
+}
+
 /// Whether a tool is a safe candidate for **early speculative dispatch**
 /// (early-tool-start, §E): the read-only, parallel-safe, no-approval, no-side-
 /// effect tools whose results can be pre-computed during streaming and reused
@@ -529,16 +634,25 @@ impl HostAgentExecutor {
             ..Usage::default()
         };
 
-        // Idle watchdog (P0-1): per-event deadline on `stream.next()`. A
-        // silent stall — connection open, data flow stopped — is the one
-        // stream failure no per-request timeout catches (SDK timeouts cover
-        // connection setup, not the stream body). The deadline applies only
-        // to the wait for the *next* event, so a steadily-producing stream of
-        // any length stays live while a silent gap of `idle` aborts. The
-        // abort reuses the mid-flight-error outcomes: `Empty` (nothing
-        // received → transparent retry) or `Partial` (content received →
-        // surface it), so recovery flows through the existing
-        // transparent-retry machinery in `stream_with_transparent_retry`.
+        // Idle watchdog (P0-1): a deadline on `stream.next()`. A silent
+        // stall — connection open, data flow stopped — is the one stream
+        // failure no per-request timeout catches (SDK timeouts cover
+        // connection setup, not the stream body). Before the first output
+        // the deadline is per event (the TTFB wait: any event proves the
+        // connection works). Once billed output has landed — a non-empty
+        // text / thinking / tool-input delta or start, the same boundary as
+        // `any_content_received` — the window is measured from the LAST
+        // output, not from the last event: a provider that keeps the socket
+        // alive with ping / usage / block-lifecycle frames while emitting
+        // nothing would otherwise reset a per-event deadline forever (seen
+        // live: a GLM-5.4 stream trickled frames for 40 minutes after its
+        // last delta and the watchdog never fired). A steadily-producing
+        // stream of any length stays live; a gap of `idle` without output
+        // aborts. The abort reuses the mid-flight-error outcomes: `Empty`
+        // (nothing received → transparent retry) or `Partial` (content
+        // received → surface it), so recovery flows through the existing
+        // transparent-retry machinery in `stream_with_transparent_retry`,
+        // and the error names the frames that arrived in the gap.
         // `StreamExt::next` is cancellation-safe, and the stream is dropped
         // on abort (never polled again), so the cancelled poll is harmless.
         // The window is caller-supplied rather than read from
@@ -552,13 +666,24 @@ impl HostAgentExecutor {
         // closes and the provider stops generating — and what was assembled
         // so far goes back as `Cancelled` for the host to commit.
         let cancel_token = self.cancel_token.clone();
+        // Watchdog bookkeeping: when the last billed output landed (`None`
+        // before any), and the non-content frames received since — counted
+        // by kind so the stall error can say what kept the socket busy.
+        let mut last_output_at: Option<tokio::time::Instant> = None;
+        let mut silent_frames = SilentFrames::default();
 
         loop {
             let next_event = async {
                 match idle_timeout {
-                    Some(idle) => tokio::time::timeout(idle, stream.next())
-                        .await
-                        .map_err(|_elapsed| idle),
+                    Some(idle) => {
+                        let deadline = match last_output_at {
+                            Some(at) => at + idle,
+                            None => tokio::time::Instant::now() + idle,
+                        };
+                        tokio::time::timeout_at(deadline, stream.next())
+                            .await
+                            .map_err(|_elapsed| idle)
+                    }
                     None => Ok(stream.next().await),
                 }
             };
@@ -578,10 +703,27 @@ impl HostAgentExecutor {
             let item = match polled {
                 Ok(item) => item,
                 Err(idle) => {
-                    let error = format!(
-                        "stream idle timeout: no events for {:.1}s, connection may have silently stalled",
-                        idle.as_secs_f64()
-                    );
+                    let error = match last_output_at {
+                        None => format!(
+                            "stream idle timeout: no events for {:.1}s, connection may have silently stalled",
+                            idle.as_secs_f64()
+                        ),
+                        Some(_) => {
+                            let frames = silent_frames.total();
+                            if frames == 0 {
+                                format!(
+                                    "stream idle timeout: no events for {:.1}s after the last output, connection may have silently stalled",
+                                    idle.as_secs_f64()
+                                )
+                            } else {
+                                format!(
+                                    "stream idle timeout: no content for {:.1}s while {frames} non-content events arrived ({}) — connection live, model stopped producing output",
+                                    idle.as_secs_f64(),
+                                    silent_frames.describe()
+                                )
+                            }
+                        }
+                    };
                     if any_content_received {
                         flush_text_carry(&mut blocks, &mut text_filter);
                         let content = finalize_blocks(std::mem::take(&mut blocks));
@@ -642,6 +784,16 @@ impl HostAgentExecutor {
                     return StreamReduceOutcome::Empty { error };
                 }
             };
+            // Watchdog bookkeeping (see the deadline comment above): billed
+            // output restarts the window; any other event is a frame that
+            // keeps the socket busy without producing content.
+            match event_progress(&event) {
+                EventProgress::Output => {
+                    last_output_at = Some(tokio::time::Instant::now());
+                    silent_frames = SilentFrames::default();
+                }
+                EventProgress::Frame(kind) => silent_frames.record(kind),
+            }
 
             // Mid-stream steer buffer (mirrors `handle_deepseek_turn`): drain
             // any steers that arrived while the stream was producing. These are
@@ -1617,7 +1769,10 @@ impl HostAgentExecutor {
 
 #[cfg(test)]
 mod tests {
-    use super::{early_start_safe, effective_stream_idle_timeout};
+    use super::{
+        EventProgress, SilentFrame, SilentFrames, early_start_safe, effective_stream_idle_timeout,
+        event_progress,
+    };
     use codesmith_agent::tools::ToolCapability;
     use std::time::Duration;
 
@@ -1672,6 +1827,70 @@ mod tests {
             effective_stream_idle_timeout(Some(Duration::from_secs(120)), Duration::MAX, 2),
             Some(Duration::MAX)
         );
+    }
+
+    /// Only billed output restarts the watchdog window; the frames a provider
+    /// trickles to keep a socket alive are classified (and named) as such.
+    #[test]
+    fn event_progress_counts_only_billed_output_as_output() {
+        let delta = |d: Delta| StreamEvent::ContentBlockDelta { index: 0, delta: d };
+        assert_eq!(
+            event_progress(&delta(Delta::TextDelta { text: "hi".into() })),
+            EventProgress::Output
+        );
+        assert_eq!(
+            event_progress(&delta(Delta::ThinkingDelta {
+                thinking: "hmm".into()
+            })),
+            EventProgress::Output
+        );
+        assert_eq!(
+            event_progress(&delta(Delta::InputJsonDelta {
+                partial_json: "{".into()
+            })),
+            EventProgress::Output
+        );
+        assert_eq!(
+            event_progress(&delta(Delta::TextDelta {
+                text: String::new()
+            })),
+            EventProgress::Frame(SilentFrame::EmptyDelta)
+        );
+        assert_eq!(
+            event_progress(&StreamEvent::ContentBlockStart {
+                index: 0,
+                content_block: ContentBlockStart::Text {
+                    text: String::new(),
+                },
+            }),
+            EventProgress::Frame(SilentFrame::Block)
+        );
+        assert_eq!(
+            event_progress(&StreamEvent::Ping),
+            EventProgress::Frame(SilentFrame::Ping)
+        );
+        assert_eq!(
+            event_progress(&StreamEvent::MessageDelta {
+                delta: MessageDelta {
+                    stop_reason: None,
+                    stop_sequence: None,
+                },
+                usage: None,
+            }),
+            EventProgress::Frame(SilentFrame::Usage)
+        );
+    }
+
+    #[test]
+    fn silent_frames_describe_lists_nonzero_kinds_in_order() {
+        let mut frames = SilentFrames::default();
+        assert_eq!(frames.total(), 0);
+        assert_eq!(frames.describe(), "");
+        frames.record(SilentFrame::Usage);
+        frames.record(SilentFrame::Ping);
+        frames.record(SilentFrame::Usage);
+        assert_eq!(frames.total(), 3);
+        assert_eq!(frames.describe(), "ping 1, usage 2");
     }
 
     #[test]
