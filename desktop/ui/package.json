@@ -10,8 +10,8 @@
     "build": "pnpm run stage && vite build"
   },
   "devDependencies": {
-    "typescript": "^5.6.0",
-    "vite": "^6.0.0"
+    "typescript": "^7.1.2",
+    "vite": "^8.4.4"
   },
   "dependencies": {
     "@codesmith/client-web": "workspace:*"
