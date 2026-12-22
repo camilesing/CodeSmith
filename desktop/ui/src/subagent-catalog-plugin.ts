@@ -7,7 +7,9 @@
  * through `uiWorkspace.openSession(address)` — the vendored controller then
  * follows the child's own journal. A one-shot child's composer is read-only
  * by the vendored input gate; a continuable child routes `subagents/prompt`
- * to the bridge (which maps it to `agent_send_input`).
+ * to the bridge (which maps it to `agent_send_input`). Each row's dot renders
+ * the child's run `status` (the child journal's), never its `mode`: a
+ * continuable child that finished is still continuable, and must read as done.
  *
  * The coordinator ticket board stays a separate header action: it is a
  * durable work board, not a conversation index, and the upstream catalog
@@ -60,8 +62,12 @@ interface CatalogEntry {
   id: string
   createdAt: number
   mode: 'one-shot' | 'continuable' | 'external' | 'unknown'
+  /** The child journal's run state; `unknown` when the record carries none. */
+  status?: 'running' | 'completed' | 'cancelled' | 'interrupted' | 'failed' | 'unknown'
   label?: string
 }
+
+type DotState = 'ongoing' | 'done' | 'error' | 'idle'
 
 interface CatalogProps {
   sessionId: string
@@ -191,6 +197,20 @@ export function create(load: Load): { inject: string[]; apply: (ctx: PluginConte
         return t(`mode.${entry.mode}`)
       }
 
+      /** Progress is the run status; a stopped or unrecorded child is at rest, not failed. */
+      function dotState(entry: CatalogEntry): DotState {
+        switch (entry.status) {
+          case 'running':
+            return 'ongoing'
+          case 'completed':
+            return 'done'
+          case 'failed':
+            return 'error'
+          default:
+            return 'idle'
+        }
+      }
+
       function Catalog(props: CatalogProps) {
         const catalog = (props.useProjection('subagentCatalog') as CatalogEntry[] | undefined) ?? []
         const entries = React.useMemo(
@@ -298,7 +318,7 @@ export function create(load: Load): { inject: string[]; apply: (ctx: PluginConte
                         },
                       },
                       React.createElement(StateDot, {
-                        state: entry.mode === 'continuable' ? 'ongoing' : 'done',
+                        state: dotState(entry),
                         size: 10,
                       }),
                       React.createElement(

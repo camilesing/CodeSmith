@@ -2013,11 +2013,14 @@ fn agent_activity(children: &[Value], turn_open: bool) -> Value {
     })
 }
 
-/// Push one session's refreshed `agentActivity` to every open
-/// `session/control` stream — the REPL status line's 🤖 count, re-read from
-/// the record at the same points the REPL re-reads it: a spawn, a completion,
-/// an agent-lifecycle tool settling, the turn boundary (a child cancelled with
-/// the turn never fires its completion, so counting events would drift).
+/// Push one session's refreshed `agentActivity` (the REPL status line's 🤖
+/// count) and `subagentCatalog` to every open `session/control` stream, both
+/// re-read from the record at the same points the REPL re-reads the count: a
+/// spawn, a completion, an agent-lifecycle tool settling, the turn boundary (a
+/// child cancelled with the turn never fires its completion, so counting
+/// events would drift). The catalog rides the same frame because its
+/// per-child `status` is what the header switcher's dot renders: a child
+/// finishing mid-turn must dim right then, not at the next full refresh.
 /// Known limitation: the catalog is the durable journal, so a child whose
 /// process died mid-turn reads `running` until the restart marks it
 /// interrupted.
@@ -2025,8 +2028,10 @@ async fn push_agent_activity(host: &HostState, session_id: &str, turn_open: bool
     let Some(children) = subagent_catalog(host, session_id).await else {
         return;
     };
+    let activity = agent_activity(&children, turn_open);
+    let catalog = catalog_entries(children);
     let seq = host.next_projection_seq();
-    let values = json!({ "agentActivity": agent_activity(&children, turn_open) });
+    let values = json!({ "agentActivity": activity, "subagentCatalog": catalog });
     host.push_live("session/control", projection_update(session_id, seq, &values))
         .await;
 }
@@ -2049,11 +2054,22 @@ fn is_agent_lifecycle_item(envelope: &Value) -> bool {
             .is_some_and(|summary| summary.starts_with("agent_"))
 }
 
+/// The vendored client's `subagentCatalog` shape, projected from the
+/// runtime's `SubagentSummary`: `mode` is how the child may be driven
+/// (one-shot / continuable), `status` is the child journal's run state
+/// (`running` | `completed` | `cancelled` | `failed` | `interrupted`).
+/// The two are independent — a continuable child that finished is still
+/// continuable — so consumers render progress from `status`, never `mode`.
 fn catalog_entries(children: Vec<Value>) -> Value {
     let entries: Vec<Value> = children
         .into_iter()
         .map(|child| {
             let id = child.get("id").cloned().unwrap_or(Value::Null);
+            let status = child
+                .get("status")
+                .and_then(Value::as_str)
+                .filter(|status| !status.trim().is_empty())
+                .unwrap_or("unknown");
             let mode = match child.get("mode").and_then(Value::as_str) {
                 Some("one-shot") => "one-shot",
                 Some("continuable") => "continuable",
@@ -2075,6 +2091,7 @@ fn catalog_entries(children: Vec<Value>) -> Value {
                     .unwrap_or_default(),
                 "mode": mode,
                 "label": label,
+                "status": status,
             })
         })
         .collect();
@@ -2935,20 +2952,42 @@ mod tests {
 
     #[test]
     fn subagent_catalog_entries_carry_the_vendor_shape() {
-        let entries = catalog_entries(vec![json!({
-            "id": "agent_child",
-            "name": "explore-auth",
-            "mode": "continuable",
-            "created_at": "2026-11-12T10:00:00Z",
-        })]);
+        let entries = catalog_entries(vec![
+            json!({
+                "id": "agent_child",
+                "name": "explore-auth",
+                "mode": "continuable",
+                "status": "completed",
+                "created_at": "2026-11-12T10:00:00Z",
+            }),
+            // A finished continuable child keeps its mode: progress is the
+            // status, so the catalog carries both, and a record without one
+            // says so rather than borrowing its mode.
+            json!({
+                "id": "agent_bare",
+                "name": "",
+                "mode": "one-shot",
+                "created_at": "2026-11-12T10:00:00Z",
+            }),
+        ]);
         assert_eq!(
             entries,
-            json!([{
-                "id": "agent_child",
-                "createdAt": 1_794_477_600_000i64,
-                "mode": "continuable",
-                "label": "explore-auth",
-            }])
+            json!([
+                {
+                    "id": "agent_child",
+                    "createdAt": 1_794_477_600_000i64,
+                    "mode": "continuable",
+                    "label": "explore-auth",
+                    "status": "completed",
+                },
+                {
+                    "id": "agent_bare",
+                    "createdAt": 1_794_477_600_000i64,
+                    "mode": "one-shot",
+                    "label": "agent_bare",
+                    "status": "unknown",
+                }
+            ])
         );
     }
 
