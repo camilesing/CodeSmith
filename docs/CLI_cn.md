@@ -247,7 +247,10 @@ CodeSmith 用 `/provider` 与 `codesmith login` 配置 provider）、
 桌面应用后退出——应用自管后端（自行 spawn `codesmith serve --http`，
 默认使用拉起它的同一个 `codesmith` 二进制）。其他 preset 保持终端
 REPL。找不到应用时启动 fail-loud，错误信息带构建指引（在 `desktop/`
-下 `cargo tauri build`，详见 [DESKTOP_cn.md](DESKTOP_cn.md)）。
+下 `cargo tauri build`，详见 [DESKTOP_cn.md](DESKTOP_cn.md)）。已安装的应用
+（macOS：`/Applications/CodeSmith.app`，由 `desktop/scripts/install_app.sh`
+构建并安装）也可以像普通应用一样从 Finder 或 Dock 打开——preset 只是
+终端侧的入口。
 
 `all` 选中的开关与 `full` 完全相同（见
 [PRESETS_cn.md](PRESETS_cn.md)）；它不是弃用写法——它继续作为桌面入口，

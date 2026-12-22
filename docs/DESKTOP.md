@@ -163,9 +163,47 @@ CODESMITH_DESKTOP_CODESMITH=<repo>/target/debug/codesmith \
 #     that makes Tauri embed frontendDist instead of loading devUrl
 CODESMITH_DESKTOP_CODESMITH=<repo>/target/debug/codesmith \
   cargo run --release --manifest-path desktop/src-tauri/Cargo.toml --features tauri/custom-protocol
-# release bundle (what preset=all looks for)
-cargo tauri build --manifest-path desktop/src-tauri/Cargo.toml
+# release bundle (what preset=all looks for; desktop/scripts/install_app.sh
+# builds it and installs /Applications/CodeSmith.app in one go). Run from
+# desktop/: the tauri CLI locates src-tauri and the frontend from the cwd
+# and takes no --manifest-path
+cd desktop && cargo tauri build --bundles app
 ```
+
+### Installed app (macOS)
+
+`desktop/scripts/install_app.sh` builds the bundle (`cargo tauri build
+--bundles app`: the `.app` alone, no DMG; `beforeBuildCommand` rebuilds
+`desktop/ui/dist`, so the bundle embeds the current UI) and installs it as
+`/Applications/CodeSmith.app` — the slot the CLI's preset `all` looks in —
+by copying beside the installed app and renaming it into place. Open it from
+Finder, Spotlight or the Dock like any app; `--no-build` reinstalls the
+bundle already in `target/`. Requirements: `cargo install tauri-cli --locked`
+once. The bundle is the shell and the UI only: the backend is whatever
+`codesmith` resolves to at each launch, so a backend-only change needs just
+`cargo build --release` and a relaunch (quit with Cmd+Q — the shell takes its
+backend down with it); rerun the script for shell or UI changes.
+
+A Finder/Dock launch is not a terminal launch, and the shell accounts for two
+differences (`src-tauri/src/host/codesmith.rs`):
+
+- launchd's PATH (`/usr/bin:/bin:/usr/sbin:/sbin`) has no `~/.cargo/bin`, so
+  with no `CODESMITH_DESKTOP_CODESMITH` set the backend is looked up on PATH
+  and then at `$CARGO_HOME/bin/codesmith` (default `~/.cargo/bin/codesmith`),
+  where `cargo install` puts it — still fail-loud when neither has it;
+- that PATH would reach the backend and every shell command the agent runs
+  (`-c`, not a login shell), hiding cargo, node and homebrew, so a process
+  whose PATH is exactly launchd's reads the login shell's PATH once
+  (`$SHELL -ilc`, 3s deadline) and hands it to the backend. Terminal
+  launches (`codes ui`, preset `all` from a shell) inherit the real PATH and
+  take neither path. Known limitation: PATH only — other login-shell variables
+  (an API key a provider reads from the environment) do not reach a
+  GUI-launched backend.
+
+The executable inside the bundle is `Contents/MacOS/codesmith-desktop` (the
+cargo bin name; Finder, the Dock and Activity Monitor show CodeSmith). The
+installed app takes no `ui.lock`: it still collides with a running `codes ui`
+on the :1421 bridge port.
 
 Env knobs: `CODESMITH_DESKTOP_CODESMITH` (backend binary),
 `CODESMITH_DESKTOP_BRIDGE_PORT` (bridge port), `CODESMITH_DESKTOP_APP`
@@ -212,7 +250,8 @@ across a bridge restart).
 `--preset all` (or `preset = "all"`) replaces the REPL entry with the desktop
 launch (`crates/cli/src/desktop.rs`): the app is looked up in
 `[desktop] app_path` → `$CODESMITH_HOME/desktop/codesmith-desktop` → the
-platform install location; a missing app fails loud with build guidance;
+platform install location (`/Applications/CodeSmith.app/Contents/MacOS/codesmith-desktop`
+on macOS); a missing app fails loud with build guidance;
 `[desktop] enabled = false` opts out. The launched app receives
 `CODESMITH_DESKTOP_CODESMITH` pointing at the launching binary.
 

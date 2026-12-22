@@ -10,7 +10,9 @@ vendor/rebrand pipeline (`scripts/vendor_client.py`, `scripts/check_brand.py`),
 build & run commands, and known limitations.
 
 Quick start (the vendored tree is committed — start at `pnpm dev` unless
-re-vendoring):
+re-vendoring). For a clickable app instead of `codes ui`, macOS:
+`scripts/install_app.sh` builds and installs `/Applications/CodeSmith.app`
+(see the DESKTOP guide's "Installed app" section).
 
 ```sh
 # Re-vendoring only: the upstream checkout must be BUILT first, with the full

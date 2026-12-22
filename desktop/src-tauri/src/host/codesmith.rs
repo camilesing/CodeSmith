@@ -7,7 +7,17 @@
 //! killed outright (Force Quit, SIGKILL, an unhandled SIGTERM) runs neither,
 //! and its backend outlives it — closing that needs a parent watch inside
 //! the backend itself (kqueue `NOTE_EXIT` on macOS).
+//!
+//! A Finder/Dock launch (the installed app) arrives with launchd's PATH
+//! (`/usr/bin:/bin:/usr/sbin:/sbin`): the binary is then taken from the
+//! cargo install slot, and the backend receives the login shell's PATH so the
+//! agent's shell commands see cargo, node and homebrew. A terminal launch
+//! (`codes ui`, preset `all` from a shell) inherits the real PATH and takes
+//! neither path. Known limitation: the login-shell read carries PATH only —
+//! the rest of that environment (an API key a provider reads from it) does
+//! not reach a GUI-launched backend.
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Mutex as StdMutex;
@@ -46,11 +56,81 @@ fn resolve_binary(configured: Option<&PathBuf>) -> Result<PathBuf> {
             path.display()
         );
     }
-    let from_path = which::which("codesmith").context(
-        "codesmith binary not found for the desktop backend: install it \
-         (cargo install --path crates/cli) or set desktop.codesmith_path",
-    )?;
+    let from_path = which::which("codesmith").or_else(|err| {
+        cargo_install_bin(std::env::var_os("CARGO_HOME"))
+            .ok_or(err)
+            .with_context(|| {
+                "codesmith binary not found for the desktop backend: install it \
+                 (cargo install --path crates/cli) or set desktop.codesmith_path"
+            })
+    })?;
     Ok(from_path)
+}
+
+/// `$CARGO_HOME/bin/codesmith` (default `~/.cargo/bin/codesmith`): where
+/// `cargo install` puts it, and the one place a Finder-launched app can
+/// still find it — launchd's PATH has no cargo bin dir.
+fn cargo_install_bin(cargo_home: Option<OsString>) -> Option<PathBuf> {
+    let home = cargo_home
+        .map(PathBuf::from)
+        .or_else(|| dirs::home_dir().map(|home| home.join(".cargo")))?;
+    let bin = home.join("bin").join("codesmith");
+    bin.is_file().then_some(bin)
+}
+
+/// The PATH launchd hands a Finder/Dock launch: no cargo bin, no homebrew.
+#[cfg(target_os = "macos")]
+const LAUNCHD_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
+
+/// Whether `path` is the GUI-launch PATH — the one the backend must not
+/// inherit. Only macOS fixes that value; elsewhere the inherited PATH stands.
+fn is_gui_launch_path(path: Option<&str>) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        path == Some(LAUNCHD_PATH)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+/// The login shell's PATH, read for the backend of a GUI launch: the agent's
+/// shell commands run `-c` under the backend's PATH, so launchd's would
+/// hide cargo, node and homebrew from every tool call. `$SHELL -ilc` (the rc
+/// files, not only the profile: PATH commonly lives in `.zshrc`) prints a
+/// marker, then `env`'s own PATH line — the external `env` keeps fish's
+/// list-valued PATH from being joined with spaces. Best effort under a
+/// deadline: a slow or broken rc leaves the inherited PATH.
+async fn login_shell_path(shell: &str, deadline: Duration) -> Option<OsString> {
+    use tokio::io::AsyncReadExt;
+    const MARK: &str = "__CODESMITH_PATH__";
+    let mut child = Command::new(shell)
+        .args([
+            "-ilc",
+            &format!("printf '%s' {MARK}; /usr/bin/env | /usr/bin/grep '^PATH='"),
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .ok()?;
+    let mut stdout = child.stdout.take()?;
+    let mut out = Vec::new();
+    // Read to end under the deadline: a hung rc file must not hold the
+    // app's start, and a chatty one must not stall on a full pipe.
+    let read = tokio::time::timeout(deadline, stdout.read_to_end(&mut out)).await;
+    let _ = child.start_kill();
+    let _ = child.wait().await;
+    read.ok()?.ok()?;
+    let printed = String::from_utf8(out).ok()?;
+    // Up to the marker is whatever an rc file printed; the first line after
+    // it is PATH (a logout hook may print more).
+    let line = printed.rsplit_once(MARK)?.1.lines().next()?;
+    let path = line.trim().strip_prefix("PATH=")?.trim();
+    (!path.is_empty()).then(|| OsString::from(path))
 }
 
 impl CodesmithProcess {
@@ -70,11 +150,27 @@ impl CodesmithProcess {
     /// bearer token, and wait for `/health`.
     pub async fn spawn(codesmith_path: Option<&PathBuf>) -> Result<Self> {
         let binary = resolve_binary(codesmith_path)?;
+        // A GUI launch's backend would run the agent's shell commands under
+        // launchd's PATH; the login shell's goes in its place instead.
+        let path = if is_gui_launch_path(std::env::var("PATH").ok().as_deref()) {
+            let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/zsh".into());
+            let path = login_shell_path(&shell, Duration::from_secs(3)).await;
+            if path.is_some() {
+                dlog!("codesmith desktop: backend PATH taken from the login shell");
+            }
+            path
+        } else {
+            None
+        };
         let mut last_err = None;
         for _ in 0..2 {
             let port = pick_free_port()?;
             let token = uuid::Uuid::new_v4().to_string();
-            let child = Command::new(&binary)
+            let mut command = Command::new(&binary);
+            if let Some(path) = &path {
+                command.env("PATH", path);
+            }
+            let child = command
                 .arg("serve")
                 .arg("--http")
                 .arg("--port")
@@ -425,5 +521,90 @@ impl CodesmithProcess {
                     .map_err(err)
             })
             .boxed())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Found in the desktop: a Finder-launched app (launchd's PATH) could not
+    /// find the backend the error message itself says to `cargo install`.
+    #[test]
+    fn the_cargo_install_slot_is_found_without_a_path() {
+        let root = std::env::temp_dir().join(format!("cds-cargo-home-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let home = root.as_os_str().to_owned();
+        assert_eq!(cargo_install_bin(Some(home.clone())), None);
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        std::fs::write(root.join("bin").join("codesmith"), b"").unwrap();
+        assert_eq!(
+            cargo_install_bin(Some(home)),
+            Some(root.join("bin").join("codesmith"))
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Only the GUI-launch PATH reads as one: a terminal's PATH (homebrew
+    /// prepended, say) must keep the backend on the inherited environment.
+    #[test]
+    fn only_the_launchd_path_reads_as_a_gui_launch() {
+        if cfg!(target_os = "macos") {
+            assert!(is_gui_launch_path(Some(LAUNCHD_PATH)));
+            assert!(!is_gui_launch_path(Some("/usr/bin:/bin")));
+        }
+        assert!(!is_gui_launch_path(Some("/opt/homebrew/bin:/usr/bin:/bin")));
+        assert!(!is_gui_launch_path(None));
+    }
+
+    /// A stand-in login shell: prints whatever `rc` holds (what a chatty rc
+    /// file leaves on stdout), then runs the `-ilc` script.
+    fn fake_shell(root: &PathBuf) -> PathBuf {
+        let shell = root.join("shell");
+        std::fs::write(
+            &shell,
+            format!(
+                "#!/bin/sh\n. {}\nshift\nexec /bin/sh -c \"$1\"\n",
+                root.join("rc").display()
+            ),
+        )
+        .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+        shell
+    }
+
+    #[tokio::test]
+    async fn the_login_shell_path_is_the_path_line_after_the_marker() {
+        let root = std::env::temp_dir().join(format!("cds-login-path-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let shell = fake_shell(&root);
+        let shell = shell.to_string_lossy().into_owned();
+        std::fs::write(
+            root.join("rc"),
+            "export PATH=/one/bin:/usr/bin:/bin\necho noisy rc\n",
+        )
+        .unwrap();
+        assert_eq!(
+            login_shell_path(&shell, Duration::from_secs(10)).await,
+            Some(OsString::from("/one/bin:/usr/bin:/bin"))
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn a_login_shell_that_hangs_yields_no_path() {
+        let root = std::env::temp_dir().join(format!("cds-login-hang-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let shell = fake_shell(&root);
+        std::fs::write(root.join("rc"), "sleep 5\n").unwrap();
+        assert!(
+            login_shell_path(&shell.to_string_lossy(), Duration::from_millis(300))
+                .await
+                .is_none()
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

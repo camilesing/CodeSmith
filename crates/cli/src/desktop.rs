@@ -44,9 +44,11 @@ use anyhow::{Context, Result, anyhow, bail};
 
 use crate::config::Config;
 
-/// macOS app-bundle binary path for an installed desktop app.
+/// macOS app-bundle binary path for an installed desktop app. The bundle's
+/// executable keeps the cargo bin name (tauri's `mainBinaryName` is unset);
+/// the Finder name and Dock label come from `productName`.
 #[cfg(target_os = "macos")]
-const INSTALLED_APP: &str = "/Applications/CodeSmith.app/Contents/MacOS/CodeSmith";
+const INSTALLED_APP: &str = "/Applications/CodeSmith.app/Contents/MacOS/codesmith-desktop";
 #[cfg(not(target_os = "macos"))]
 const INSTALLED_APP: &str = "/usr/local/bin/codesmith-desktop";
 

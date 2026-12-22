@@ -312,7 +312,10 @@ the CodeSmith desktop app instead and exits — the app owns its backend (it
 spawns `codesmith serve --http` itself, by default the same `codesmith` binary
 that launched it). Any other preset keeps the terminal REPL. If no app is
 found, startup fails loud with the build instructions (`cargo tauri build` in
-`desktop/`, see [DESKTOP.md](DESKTOP.md)).
+`desktop/`, see [DESKTOP.md](DESKTOP.md)). An installed app (macOS:
+`/Applications/CodeSmith.app`, built and installed by
+`desktop/scripts/install_app.sh`) also opens from Finder or the Dock like any
+app — the preset is only the terminal's way in.
 
 `all` selects the same switches as `full` (see
 [PRESETS.md](PRESETS.md)); it is not a deprecated spelling — it stays the

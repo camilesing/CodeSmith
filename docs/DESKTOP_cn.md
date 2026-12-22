@@ -139,9 +139,41 @@ CODESMITH_DESKTOP_CODESMITH=<repo>/target/debug/codesmith \
 #     这条）；\`tauri/custom-protocol\` 是让 Tauri 改嵌 frontendDist、不再加载 devUrl 的开关
 CODESMITH_DESKTOP_CODESMITH=<repo>/target/debug/codesmith \
   cargo run --release --manifest-path desktop/src-tauri/Cargo.toml --features tauri/custom-protocol
-# 发布包（preset=all 查找的目标）
-cargo tauri build --manifest-path desktop/src-tauri/Cargo.toml
+# 发布包（preset=all 查找的目标；desktop/scripts/install_app.sh 一条命令完成
+# 构建并安装 /Applications/CodeSmith.app）。必须在 desktop/ 下运行：tauri CLI
+# 以 cwd 定位 src-tauri 与前端目录，不认 --manifest-path
+cd desktop && cargo tauri build --bundles app
 ```
+
+### 安装为应用（macOS）
+
+`desktop/scripts/install_app.sh` 构建 bundle（`cargo tauri build --bundles
+app`：只出 `.app`、不打 DMG；`beforeBuildCommand` 会重建 `desktop/ui/dist`，
+bundle 内嵌当前 UI）并安装为 `/Applications/CodeSmith.app`——正是 CLI
+preset `all` 查找的位置——安装方式是先拷到旁边再改名就位。之后可像普通
+应用一样从 Finder、Spotlight 或 Dock 打开；`--no-build` 只重装 `target/`
+里已有的 bundle。前置条件：装一次 `cargo install tauri-cli --locked`。
+bundle 只含壳与 UI：后端是每次启动时解析到的 `codesmith`，所以只改后端
+时 `cargo build --release` 后重新打开即可（Cmd+Q 退出——壳会带着后端一起
+退出）；改壳或 UI 才需要重跑脚本。
+
+Finder/Dock 启动不是终端启动，壳处理了其中两点差异
+（`src-tauri/src/host/codesmith.rs`）：
+
+- launchd 的 PATH（`/usr/bin:/bin:/usr/sbin:/sbin`）没有 `~/.cargo/bin`，
+  未设置 `CODESMITH_DESKTOP_CODESMITH` 时，后端先按 PATH 查找，再查
+  `$CARGO_HOME/bin/codesmith`（默认 `~/.cargo/bin/codesmith`，即
+  `cargo install` 的落点）——两处都没有仍然 fail-loud；
+- 该 PATH 会传给后端、进而传给 agent 跑的每条 shell 命令（`-c`，不是
+  login shell），cargo、node、homebrew 都会被藏起来，所以进程 PATH 恰为
+  launchd 值时读一次 login shell 的 PATH（`$SHELL -ilc`，3 秒时限）交给
+  后端。终端启动（`codes ui`、从 shell 走 preset `all`）继承真实 PATH，
+  两条路都不走。已知限制：只带 PATH——login shell 的其它变量（某个
+  provider 从环境读的 API key）到不了 GUI 启动的后端。
+
+bundle 内的可执行文件是 `Contents/MacOS/codesmith-desktop`（cargo bin
+名；Finder 名称、Dock 与活动监视器显示的都是 CodeSmith）。已安装应用
+不拿 `ui.lock`：它与运行中的 `codes ui` 仍会在 :1421 桥端口上相撞。
 
 环境变量：`CODESMITH_DESKTOP_CODESMITH`（后端二进制）、
 `CODESMITH_DESKTOP_BRIDGE_PORT`（桥端口）、`CODESMITH_DESKTOP_APP`
@@ -180,7 +212,8 @@ open-in-app 越界栅栏、fork/search、schedule）；真后端主链路车道
 
 `--preset all`（或 `preset = "all"`）把 REPL 入口替换为桌面拉起
 （`crates/cli/src/desktop.rs`）：应用查找顺序为 `[desktop] app_path` →
-`$CODESMITH_HOME/desktop/codesmith-desktop` → 平台安装位置；缺失即
+`$CODESMITH_HOME/desktop/codesmith-desktop` → 平台安装位置（macOS 为
+`/Applications/CodeSmith.app/Contents/MacOS/codesmith-desktop`）；缺失即
 fail-loud 并附构建指引；`[desktop] enabled = false` 显式退出。被拉起的
 应用收到指向拉起二进制的 `CODESMITH_DESKTOP_CODESMITH`。
 
