@@ -8264,6 +8264,68 @@ mod tests {
         );
     }
 
+    /// A stream that dies with only reasoning has nothing to surface: the
+    /// turn ends on the stream error (recorded as failed by the host), not as
+    /// a clean `NoToolCalls` completion (regression: a GLM-5.4 turn whose
+    /// reasoning stream died was recorded `completed` with zero output). No
+    /// retry — the reasoning was billed — and nothing lands in the history.
+    #[tokio::test]
+    async fn reasoning_only_partial_ends_the_turn_on_the_error() {
+        let tools = Arc::new(ToolSet::new());
+        let mut sess = fresh_session();
+        let mut history = SessionChatHistory::new(&mut sess);
+        let (tx, mut rx) = mpsc::channel(256);
+        let callback: Arc<dyn Callback> = Arc::new(codesmith_agent::callback::NoopCallback);
+
+        let mock = Arc::new(MockLlm::with_rounds(vec![MockRound::StallAfter(
+            thinking_block(0, "thinking, thinking, thinking"),
+        )]));
+
+        let executor = HostAgentExecutor::new(
+            mock.clone(),
+            tools,
+            callback,
+            AgentExecutorConfig::default(),
+            Some(tx),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .with_stream_idle_timeout(Some(std::time::Duration::from_millis(50)));
+
+        let err = executor
+            .run(&mut history, "go".to_string())
+            .await
+            .expect_err("a reasoning-only death ends the turn on the error");
+        assert!(
+            err.to_string().contains("stream idle timeout"),
+            "the error should carry the stream failure: {err}"
+        );
+        assert_eq!(
+            mock.requests().len(),
+            1,
+            "no retry — the reasoning was billed"
+        );
+        assert_eq!(history.len(), 1, "nothing sendable to persist: [user] only");
+        let msgs = statuses(&drain(&mut rx));
+        assert!(
+            msgs.iter()
+                .any(|m| m.contains("Stream interrupted before any answer or tool call")),
+            "expected the no-output status, got: {msgs:?}"
+        );
+        assert!(
+            !msgs
+                .iter()
+                .any(|m| m.contains("Model returned reasoning but no answer")),
+            "the thinking-only tail must not also fire: {msgs:?}"
+        );
+    }
+
     /// Budget exhaustion on repeated stalls surfaces the stall error (with
     /// the classifier-matching "timeout" wording), not a hang.
     #[tokio::test]

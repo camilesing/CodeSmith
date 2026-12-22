@@ -230,8 +230,9 @@ Invariants"（被推翻的假设与不变量）小节 —— 模型从自身失�
 `emit_session_updated`（与执行器其他消息推送一致；UI 呈现已推迟）。
 
 **transparent-retry 的已知取舍（设计如此）：** 生产内联流归约器
-（`HostAgentExecutor::reduce_stream`）在流于内容到达之后死亡时会交付
-部分内容（`Partial`），仅在毫无提交时（`Empty`）重试；CORE 参考执行器的
+（`HostAgentExecutor::reduce_stream`）在流于可发送内容（正文或工具调用）
+到达之后死亡时会交付部分内容（`Partial`），只产出 reasoning 时以流错误结束
+回合，仅在毫无提交时（`Empty`）重试；CORE 参考执行器的
 `accumulate_stream`（位于 `codesmith-agent`）仍会在第一个出错的流条目处
 放弃并丢弃部分块 —— 这是框架嵌入方的缺口，而非生产缺口。
 

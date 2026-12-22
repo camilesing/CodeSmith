@@ -1426,15 +1426,40 @@ impl HostAgentExecutor {
                         crate::retry_status::succeeded();
                     }
                     *stream_retry_attempts = 0;
+                    // What came out decides how it ends. Sendable content
+                    // (text or a tool call) is surfaced below and the turn
+                    // continues from it. A stream that died with only
+                    // reasoning — or nothing — has nothing to surface, and
+                    // ending on `NoToolCalls` would record the turn as a
+                    // clean completion (seen live: a GLM-5.4 turn whose
+                    // reasoning stream died read `completed` with zero
+                    // output). The reasoning already streamed to the UI stays
+                    // visible; the turn ends on the error instead. Still no
+                    // retry — the provider billed the reasoning — and its
+                    // usage counts.
+                    let sendable = content.iter().any(|block| {
+                        matches!(
+                            block,
+                            ContentBlock::Text { .. } | ContentBlock::ToolUse { .. }
+                        )
+                    });
+                    if sendable {
+                        self.emit_status(format!(
+                            "Stream interrupted after partial content; surfacing what was received: {error}"
+                        ))
+                        .await;
+                        return Ok(StreamRoundOutcome::Content {
+                            content,
+                            stop_reason,
+                            usage,
+                        });
+                    }
+                    self.accumulate_usage_external(&usage);
                     self.emit_status(format!(
-                        "Stream interrupted after partial content; surfacing what was received: {error}"
+                        "Stream interrupted before any answer or tool call ({error}); ending the turn — send a follow-up to retry"
                     ))
                     .await;
-                    return Ok(StreamRoundOutcome::Content {
-                        content,
-                        stop_reason,
-                        usage,
-                    });
+                    return Err(anyhow::anyhow!(error));
                 }
                 StreamReduceOutcome::Empty { error } => {
                     // Checkpoint C — transparent-retry `!cancelled` guard

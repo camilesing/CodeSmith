@@ -247,8 +247,9 @@ message pushes; UI surfacing deferred to the wire-in step).
 
 **Known tradeoffs in transparent-retry (by design):** the production inline
 stream reducer (`HostAgentExecutor::reduce_stream`) surfaces partial content
-when the stream dies after content was received (`Partial`) and retries only
-when nothing committed (`Empty`); the CORE reference executor's
+when the stream dies after sendable content (text or a tool call) was
+received (`Partial`), ends the turn on the stream error when only reasoning
+came out, and retries only when nothing committed (`Empty`); the CORE reference executor's
 `accumulate_stream` (in `codesmith-agent`) still bails on the first erroring
 stream item and drops partial blocks — a framework-embedder gap, not a
 production one. Pre-stream connection errors (`create_message_stream`
