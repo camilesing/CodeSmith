@@ -31,6 +31,11 @@ else
     echo "install_app: cargo tauri missing — cargo install tauri-cli --locked" >&2
     exit 1
   }
+  # beforeBuildCommand runs `pnpm build` in desktop/ui: a fresh clone or a
+  # worktree has no node_modules yet, and pnpm's store makes the install cheap.
+  if [[ ! -x "$repo/desktop/ui/node_modules/.bin/vite" ]]; then
+    pnpm --dir "$repo/desktop/ui" install --frozen-lockfile --prefer-offline
+  fi
   # `--bundles app`: the .app alone — the default `all` also assembles a DMG
   # a local install never opens. beforeBuildCommand rebuilds desktop/ui/dist,
   # so the bundle embeds the current UI. From desktop/: the tauri CLI locates
