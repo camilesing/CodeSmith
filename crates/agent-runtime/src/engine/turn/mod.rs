@@ -45,4 +45,7 @@ pub(crate) use postprocess::{
     completion_runtime_message, should_emit_thinking_only_status, should_hold_turn_for_subagents,
 };
 pub(crate) use stream::{EarlyToolTask, StreamRoundOutcome};
-pub(crate) use truncation::stop_reason_indicates_output_truncation;
+pub(crate) use truncation::{
+    MAX_OUTPUT_CUT_CONTINUATIONS, OUTPUT_CUT_CONTINUE_PROMPT,
+    stop_reason_indicates_output_truncation,
+};

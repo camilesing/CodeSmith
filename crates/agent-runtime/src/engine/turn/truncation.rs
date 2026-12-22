@@ -26,8 +26,12 @@
 //!
 //! A second reader sits at the no-tool-calls tail of
 //! `HostAgentExecutor::run_inner`: a response this predicate classes as cut
-//! that carries no tool call ends the turn on a message the model never
-//! finished, so the tail emits a status instead of a silent completion.
+//! and carries no tool call is a message the model never finished. The tail
+//! resumes the turn instead of ending on it: a hidden user message
+//! ([`OUTPUT_CUT_CONTINUE_PROMPT`]) asks the model to pick up where the cut
+//! landed, up to [`MAX_OUTPUT_CUT_CONTINUATIONS`] times per chain of cuts (a
+//! round that did not hit the cap clears the chain); only an exhausted chain
+//! ends the turn, on a status instead of a silent completion.
 
 /// Stop-reason values (normalized to lowercase) that mean "the provider hit
 /// its output token limit and stopped emitting". `length` is the OpenAI /
@@ -42,6 +46,26 @@ const OUTPUT_LIMIT_STOP_REASONS: &[&str] = &["length", "max_tokens"];
 /// Deliberately empty until a concrete offender is confirmed in the wild —
 /// add the `provider_name()` string (lowercase) here when one is.
 const PROVIDERS_REPORTING_LENGTH_AT_NORMAL_COMPLETION: &[&str] = &[];
+
+/// Automatic continuations granted to one chain of output-limit cuts: a cut
+/// response with no tool call, followed by another cut on the resumed
+/// request. The fourth cut in a row ends the turn on `MaxTokens`. A round
+/// that did not hit the cap clears the chain, and `max_steps` still bounds
+/// the turn as a whole. Client-side recovery for the same `length` /
+/// `max_tokens` stop reason other agent runtimes apply silently; without it
+/// a turn that merely ran long ends looking like a failure.
+pub(crate) const MAX_OUTPUT_CUT_CONTINUATIONS: u8 = 3;
+
+/// The model-visible continuation, appended as a plain `user`-role message
+/// behind the cut response (the `TurnStopping` steer's shape: model-visible,
+/// so session-recorded; append-only, so the prefix cache is untouched). The
+/// last sentence names the failure seen live — GLM-5.4 spent a 128K-token
+/// reasoning block drafting a whole file in prose and never reached the tool
+/// call it had announced.
+pub(crate) const OUTPUT_CUT_CONTINUE_PROMPT: &str = "Your previous response was cut off by the \
+     output token limit before it finished. Resume directly from where the cut happened — no \
+     apology, no recap. If the remaining work is a file or another long output, write it through \
+     a tool call in smaller pieces instead of drafting it in prose.";
 
 /// Does this stop reason mean the turn was cut off by the output token
 /// limit — i.e. tool-call arguments that failed to parse were truncated,

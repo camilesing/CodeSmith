@@ -461,7 +461,7 @@ UI 决策通道；不存在 `ask()` 控制值，脚本永远产生不了 `Ask` �
 | `SessionStart { reason }` | `engine/mod.rs` op-loop 之前 | emit | — |
 | `SessionShutdown` | `engine/mod.rs` MCP 关闭之后 | emit | — |
 | `TurnStart` | `host_executor` 轮入口 | emit | — |
-| `TurnEnd` | `host_executor` 轮退出（被中断 + 无工具调用；输出上限截断报告 `MaxTokens`，即字符串 `max-tokens`） | emit | — |
+| `TurnEnd` | `host_executor` 轮退出（被中断 + 无工具调用；输出上限截断先自动续写最多 3 次，仅在该链耗尽后报告 `MaxTokens`，即字符串 `max-tokens`） | emit | — |
 | `TurnStopping(TurnStoppingEvent)` | `host_executor` 无工具调用分支 —— 在 steer 冲刷 + 子代理回收的续轮分支之后、终态路径之前 | **Cancel** | 通用 Agent turn-stopping 串行 steer：轮即将以 `NoToolCalls` 结束时先问扩展；`Continue`（或无 handler）弃权 —— 默认停止；首个 `Cancel { reason }` steer —— `reason` 原样追加为 `user` 角色消息（模型可见 ⇒ 会话天然记录；只追加，前缀缓存不动），轮在新步上继续。steer 每轮上限 3 次（loop guard）—— 到顶的 steer 被丢弃（`tracing` warn，不追加提示），轮照常结束。`reason` 是轮即将结束的原因（唯一 emit 位点处为 `no-tool-calls`）；`MaxSteps`/`Interrupted`/`Error` 终态路径不询问 |
 | `Input(InputEvent)` | 每个用户输入入口（`engine::input_through_extensions`）：`Engine::handle_send_message` 组装 turn 时（提交的 turn 文本——早于 `BeforeAgentStart` / `AgentStart`）、每条 turn 中途的 steer（`HostAgentExecutor::push_steer_message`：请求前排空、子代理等待、流中缓冲冲刷），以及执行器自己写入种子时的 `host_executor::run_inner`（嵌入场景） | **Transform** | 在输入被记录与发送之前重写 `text`；被改写成空白的 steer 会被丢弃。引擎以空种子运行执行器，所以主 turn 的文本在组装时经过该接缝——绝不会经过两次 |
 | `BeforeAgentStart(AgentStartEvent)` | `host_executor::run_inner` 顶部 | **Transform** | 注入 `inject_message`（history push）+ 若设置了 `system_prompt` 则覆盖 |

@@ -621,9 +621,9 @@ use super::loop_guard::LoopGuard;
 use super::summarize_text;
 use super::turn::seams::steer_preview;
 use super::turn::{
-    EarlyToolTask, StreamRoundOutcome, approval_intent_summary, completion_runtime_message,
-    should_emit_thinking_only_status, should_hold_turn_for_subagents,
-    stop_reason_indicates_output_truncation,
+    EarlyToolTask, MAX_OUTPUT_CUT_CONTINUATIONS, OUTPUT_CUT_CONTINUE_PROMPT, StreamRoundOutcome,
+    approval_intent_summary, completion_runtime_message, should_emit_thinking_only_status,
+    should_hold_turn_for_subagents, stop_reason_indicates_output_truncation,
 };
 use super::{CapacityDecision, GuardrailAction, ReplayOutcome, SteerInput, TargetedRefreshOutcome};
 use crate::compaction::circuit_breaker::CompactionCircuitBreaker;
@@ -3880,6 +3880,12 @@ impl HostAgentExecutor {
         // `step_error_count` / `step_error_categories` are per-step (reset each
         // step) and declared inside the loop.
         let mut consecutive_tool_error_steps: u32 = 0;
+        // Output-limit cut continuations (the no-tool-calls tail): how many
+        // hidden continuation prompts the current chain of cuts has consumed.
+        // A round that did not hit the cap clears it (at the persist site), so
+        // one turn may recover from several cuts separated by progress; bounded
+        // by `MAX_OUTPUT_CUT_CONTINUATIONS` per chain and by `max_steps` overall.
+        let mut output_cut_continuations: u8 = 0;
         // NOTE: the steer stale-drain (`drain_stale_steers`) is a host-side
         // concern — production runs it in `handle_send_message` BEFORE
         // the retired turn handler. Calling it inside `run_inner` would discard
@@ -4444,6 +4450,17 @@ impl HostAgentExecutor {
                 )
             });
             let thinking_only = !has_sendable_assistant_content;
+            // Output-limit cut (P0-2 predicate), read once per round here —
+            // before any resume branch — so a round that did NOT hit the cap
+            // clears the continuation chain, and the no-tool-calls tail below
+            // decides on this reading instead of re-deriving it.
+            let output_truncated = stop_reason_indicates_output_truncation(
+                stop_reason.as_deref(),
+                Some(self.client.provider_name()),
+            );
+            if !output_truncated {
+                output_cut_continuations = 0;
+            }
 
             // Persist the assistant turn (only when sendable — see above).
             if has_sendable_assistant_content {
@@ -4799,12 +4816,8 @@ impl HostAgentExecutor {
                 // `flush_pending_steers` → empty; no sub-agent hold → we didn't
                 // `continue`/`return`); the one live check is cancellation (the
                 // cancel status already covers it). Mirrors the retired
-                // the retired turn handler. An output-limit cut gets its own
-                // status below instead — the more specific of the two.
-                let output_truncated = stop_reason_indicates_output_truncation(
-                    stop_reason.as_deref(),
-                    Some(self.client.provider_name()),
-                );
+                // the retired turn handler. An output-limit cut takes the
+                // continuation branch below instead — the more specific of the two.
                 if thinking_only
                     && !output_truncated
                     && should_emit_thinking_only_status(
@@ -4823,24 +4836,48 @@ impl HostAgentExecutor {
                     .await;
                 }
                 // Output-limit tail: the provider stopped on its output cap
-                // before this response carried a tool call, so the turn ends
-                // on a message the model never finished — a final answer cut
-                // mid-sentence, or a repetition loop that never reached the
-                // tool call it announced. The P0-2 gate covers only tool-call
-                // arguments cut by that cap; without this notice the turn is
-                // indistinguishable from a completed one. Known limitation: it
-                // reports the cut and ends the turn — it does not resume it,
-                // and the stream still runs to the provider cap first.
+                // before this response carried a tool call — a final answer cut
+                // mid-sentence, or a repetition loop that never reached the tool
+                // call it announced. The P0-2 gate covers only tool-call
+                // arguments cut by that cap; here the cut response itself is
+                // resumed rather than ended on: its content is already in
+                // `history`, a hidden continuation prompt goes in behind it
+                // (model-visible ⇒ session-recorded; append-only, so the prefix
+                // cache is untouched) and the turn re-enters the loop on a
+                // fresh step, up to `MAX_OUTPUT_CUT_CONTINUATIONS` times per
+                // chain. An exhausted chain ends the turn on the cut notice —
+                // without it the turn would be indistinguishable from a
+                // completed one. Known limitation: the stream still runs to the
+                // provider cap before any of this, and a model that ignores the
+                // prompt's "write it through a tool call" burns the whole budget.
                 let output_cut = output_truncated && !self.is_cancelled();
                 if output_cut {
-                    self.emit_status(
+                    output_cut_continuations += 1;
+                    if output_cut_continuations <= MAX_OUTPUT_CUT_CONTINUATIONS {
+                        history.push(Message {
+                            role: "user".to_string(),
+                            content: vec![ContentBlock::Text {
+                                text: OUTPUT_CUT_CONTINUE_PROMPT.to_string(),
+                                cache_control: None,
+                            }],
+                        });
+                        self.emit_status(format!(
+                            "Output token limit hit ({output_cut_continuations}/\
+                             {MAX_OUTPUT_CUT_CONTINUATIONS}); continuing automatically."
+                        ))
+                        .await;
+                        step += 1;
+                        continue 'step;
+                    }
+                    self.emit_status(format!(
                         "Model output was cut off by the output token limit before it made a \
-                         tool call; the turn ended mid-response. Send a follow-up to continue."
-                            .to_string(),
-                    )
+                         tool call, and {MAX_OUTPUT_CUT_CONTINUATIONS} automatic \
+                         continuation(s) later it still had not finished; the turn ended \
+                         mid-response. Send a follow-up to continue."
+                    ))
                     .await;
                 }
-                // The cut is its own stop reason: a host reading only
+                // An exhausted cut is its own stop reason: a host reading only
                 // `Completed` would show a finished turn (the desktop maps
                 // `MaxTokens` to the client's `max-tokens` turn end).
                 let stop = if output_cut {
@@ -11747,9 +11784,12 @@ mod tests {
     /// A response the provider cut at its output cap with no tool call is a
     /// message the model never finished — seen live as a repetition loop that
     /// ran to `max_tokens` and ended the turn looking complete, the announced
-    /// tool call never made. The tail must say what happened.
+    /// tool call never made. The tail resumes it: a hidden continuation
+    /// prompt lands behind the cut assistant and the request goes out again —
+    /// a model that then finishes ends the turn on its own completion, with
+    /// the recovery visible as a status and no cut notice.
     #[tokio::test]
-    async fn output_truncated_text_only_turn_emits_status() {
+    async fn output_truncated_turn_resumes_on_a_hidden_continuation() {
         let tools = Arc::new(ToolSet::new());
         let mut sess = fresh_session();
         let mut history = SessionChatHistory::new(&mut sess);
@@ -11760,13 +11800,104 @@ mod tests {
             HookContext::new(),
         ));
 
-        // Text runs to the cap mid-sentence; the stop reason says so.
-        let mut call = text_block(0, "now update the six assertions. now update the six a");
-        call.extend(finish("max_tokens"));
-        let mock = Arc::new(MockLlm::new(vec![call]));
+        // Round 1: text runs to the cap mid-sentence. Round 2: the model picks
+        // up where the cut landed and finishes.
+        let mut cut = text_block(0, "now update the six assertions. now update the six a");
+        cut.extend(finish("max_tokens"));
+        let mut done = text_block(0, "ssertions in the parity table; done.");
+        done.extend(finish("end_turn"));
+        let mock = Arc::new(MockLlm::new(vec![cut, done]));
 
         let executor = HostAgentExecutor::new(
-            mock,
+            mock.clone(),
+            tools,
+            callback,
+            AgentExecutorConfig::default(),
+            Some(tx),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+
+        let reason = executor
+            .run(&mut history, "go".to_string())
+            .await
+            .expect("run");
+        assert_eq!(
+            reason,
+            StopReason::NoToolCalls,
+            "a resumed turn ends on its own completion, not on the cut"
+        );
+        // Record: [user, cut assistant, continuation, finished assistant].
+        assert_eq!(history.len(), 4, "{:?}", sess.messages);
+        assert_eq!(history.messages()[2].role, "user");
+        // The model saw the continuation as the last message of request 2.
+        let requests = mock.requests();
+        assert_eq!(requests.len(), 2);
+        let last = requests[1].last().expect("request 2 is non-empty");
+        assert_eq!(last.role, "user");
+        match &last.content[..] {
+            [ContentBlock::Text { text, .. }] => assert!(
+                text.contains("cut off by the output token limit"),
+                "continuation prompt expected, got {text:?}"
+            ),
+            other => panic!("plain text user message expected, got {other:?}"),
+        }
+
+        let events = drain(&mut rx);
+        let resumed = events.iter().find_map(|e| match e {
+            Event::Status { message } if message.contains("Output token limit hit (1/3)") => {
+                Some(message.clone())
+            }
+            _ => None,
+        });
+        assert!(
+            resumed.is_some(),
+            "expected a continuation status, got: {events:?}"
+        );
+        assert!(resumed.unwrap().contains("continuing automatically"));
+        assert!(
+            !events.iter().any(|e| matches!(e,
+                Event::Status { message } if message.contains("Send a follow-up to continue"))),
+            "a recovered turn must not report an ended cut: {events:?}"
+        );
+    }
+
+    /// The chain is bounded: a model that runs to the cap again on every
+    /// resumed request burns the budget, and the fourth cut in a row ends the
+    /// turn on `MaxTokens` with the cut notice — one status per continuation,
+    /// one prompt per resumed request, and no fifth request.
+    #[tokio::test]
+    async fn output_truncated_chain_exhausts_to_max_tokens() {
+        let tools = Arc::new(ToolSet::new());
+        let mut sess = fresh_session();
+        let mut history = SessionChatHistory::new(&mut sess);
+        let (tx, mut rx) = mpsc::channel(256);
+        let callback: Arc<dyn Callback> = Arc::new(CallbackBridge::new(
+            Some(tx.clone()),
+            None,
+            HookContext::new(),
+        ));
+
+        let cut_round = || {
+            let mut call = text_block(0, "now update the six assertions. now update the six a");
+            call.extend(finish("max_tokens"));
+            call
+        };
+        let mock = Arc::new(MockLlm::new(vec![
+            cut_round(),
+            cut_round(),
+            cut_round(),
+            cut_round(),
+        ]));
+
+        let executor = HostAgentExecutor::new(
+            mock.clone(),
             tools,
             callback,
             AgentExecutorConfig::default(),
@@ -11788,29 +11919,49 @@ mod tests {
         assert_eq!(
             reason,
             StopReason::MaxTokens,
-            "an output-limit cut is its own stop reason, not a clean NoToolCalls"
+            "an exhausted chain is its own stop reason, not a clean NoToolCalls"
         );
-        // What the user saw is still the record: [user, assistant].
-        assert_eq!(history.len(), 2);
+        // [user, cut, cont, cut, cont, cut, cont, cut].
+        assert_eq!(history.len(), 8, "{:?}", sess.messages);
+        assert_eq!(
+            mock.requests().len(),
+            4,
+            "three continuations beyond the first request — no fifth"
+        );
 
         let events = drain(&mut rx);
         let cut_status = events.iter().find_map(|e| match e {
-            Event::Status { message } if message.contains("output token limit") => {
+            Event::Status { message }
+                if message.contains("output token limit before it made a tool call") =>
+            {
                 Some(message.clone())
             }
             _ => None,
         });
+        let cut_status = cut_status.expect("expected the exhausted-cut status");
         assert!(
-            cut_status.is_some(),
-            "expected an output-limit status, got: {events:?}"
+            cut_status.contains("3 automatic continuation(s)"),
+            "{cut_status}"
         );
-        assert!(cut_status.unwrap().contains("Send a follow-up to continue"));
+        assert!(cut_status.contains("Send a follow-up to continue"));
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e,
+                    Event::Status { message } if message.contains("continuing automatically")))
+                .count(),
+            3,
+            "one status per continuation: {events:?}"
+        );
     }
 
-    /// The cut notice is the more specific one: a thinking-only response that
-    /// hit the cap gets it alone, not a second "reasoning but no answer".
+    /// The live case: a thinking-only response that ran to the cap (GLM-5.4
+    /// drafting a whole file inside its reasoning, the announced tool call
+    /// never made). The thinking is still not persisted (DeepSeek rejects a
+    /// thinking-only assistant), the continuation still goes out, and the cut
+    /// takes the continuation branch — no "reasoning but no answer" notice.
     #[tokio::test]
-    async fn output_truncated_thinking_only_turn_emits_only_the_cut_status() {
+    async fn output_truncated_thinking_only_turn_resumes_without_persisting_the_thinking() {
         let tools = Arc::new(ToolSet::new());
         let mut sess = fresh_session();
         let mut history = SessionChatHistory::new(&mut sess);
@@ -11821,12 +11972,14 @@ mod tests {
             HookContext::new(),
         ));
 
-        let mut call = thinking_block(0, "pondering the request");
-        call.extend(finish("max_tokens"));
-        let mock = Arc::new(MockLlm::new(vec![call]));
+        let mut cut = thinking_block(0, "pondering the request");
+        cut.extend(finish("max_tokens"));
+        let mut done = text_block(0, "done after resuming");
+        done.extend(finish("end_turn"));
+        let mock = Arc::new(MockLlm::new(vec![cut, done]));
 
         let executor = HostAgentExecutor::new(
-            mock,
+            mock.clone(),
             tools,
             callback,
             AgentExecutorConfig::default(),
@@ -11845,24 +11998,24 @@ mod tests {
             .run(&mut history, "go".to_string())
             .await
             .expect("run");
-        assert_eq!(reason, StopReason::MaxTokens);
-        assert_eq!(
-            history.len(),
-            1,
-            "thinking-only assistant must not be persisted: {:?}",
-            sess.messages
-        );
+        assert_eq!(reason, StopReason::NoToolCalls);
+        // [user, continuation, finished assistant] — the thinking-only cut is
+        // not persisted, so the resumed request goes out as [user, user] (the
+        // wire sweep merges adjacent user messages).
+        assert_eq!(history.len(), 3, "{:?}", sess.messages);
+        assert_eq!(history.messages()[2].role, "assistant");
+        assert_eq!(mock.requests()[1].len(), 2);
 
         let events = drain(&mut rx);
         assert!(
             events.iter().any(|e| matches!(e,
-                Event::Status { message } if message.contains("output token limit"))),
-            "expected an output-limit status, got: {events:?}"
+                Event::Status { message } if message.contains("Output token limit hit (1/3)"))),
+            "expected a continuation status, got: {events:?}"
         );
         assert!(
             !events.iter().any(|e| matches!(e,
                 Event::Status { message } if message.contains("reasoning but no answer"))),
-            "the cut notice replaces the thinking-only one: {events:?}"
+            "the continuation replaces the thinking-only notice: {events:?}"
         );
     }
 

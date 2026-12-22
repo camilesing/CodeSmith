@@ -487,8 +487,11 @@ The runtime uses a durable Thread/Turn/Item lifecycle.
 - **TurnRecord** — `id`, `thread_id`, `status` (`queued|in_progress|completed|
   failed|interrupted|canceled`), timestamps, duration, usage, error summary,
   `end_reason` (`max_tokens`: the provider stopped on the output token limit
-  before the response carried a tool call — the desktop renders its
-  `max-tokens` turn end; absent on ordinary completions)
+  before the response carried a tool call and the runtime's automatic
+  continuations — up to 3 hidden continuation prompts per chain of cuts, each
+  announced by a status — were exhausted; a cut the model recovers from ends
+  the turn normally; the desktop renders `max_tokens` as its `max-tokens` turn
+  end; absent on ordinary completions)
 - **TurnItemRecord** — `id`, `turn_id`, `kind` (`user_message|agent_message|
   tool_call|file_change|command_execution|context_compaction|status|error`),
   lifecycle `status`, `metadata`
