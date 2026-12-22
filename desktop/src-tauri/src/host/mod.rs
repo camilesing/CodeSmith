@@ -1864,6 +1864,32 @@ mod tests {
         })
     }
 
+    /// Found in the desktop: a Finder launch's cwd is `/`, and as an openable
+    /// root it admitted every directory to `session/openWorkspacePath` — also
+    /// through the implicit default workspace a missing registry seeds from
+    /// the cwd.
+    #[tokio::test]
+    async fn the_filesystem_root_is_no_openable_root() {
+        let home = test_home("openable-root");
+        let workspace = home.path.join("workspace");
+        std::fs::create_dir_all(&workspace).expect("workspace");
+        let workspace = std::fs::canonicalize(&workspace).expect("canonical workspace");
+        let host = test_host(
+            fake_runtime(workspace.clone()).await,
+            std::path::PathBuf::from("/"),
+        );
+
+        let roots = files::openable_roots(&host).await;
+        assert!(
+            !roots.contains(&std::path::PathBuf::from("/")),
+            "the filesystem root must not be a root: {roots:?}"
+        );
+        assert!(
+            roots.contains(&workspace),
+            "an imported thread workspace stays a root: {roots:?}"
+        );
+    }
+
     /// The picker's E2E shape at the bridge: a failed/cancelled native pick
     /// registers nothing, one successful pick adopts exactly one directory,
     /// and the adoption reaches every open `workspace/follow` stream as the

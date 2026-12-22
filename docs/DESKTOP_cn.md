@@ -290,7 +290,9 @@ fail-loud 并附构建指引；`[desktop] enabled = false` 显式退出。被拉
   “定位”；`session/openWorkspacePath` 规范化后只放行 bridge cwd、已注册
   工作区或已导入线程工作区内的路径（符号链接逃逸为
   `workspace-file/outside-workspace`，文件不存在为
-  `workspace-file/not-found`）。宿主还服务 open-in-app 目录与启动路由
+  `workspace-file/not-found`）。文件系统根永远不算根：Finder 启动的 cwd 是
+  `/`，一个包含所有路径的根等于没有栅栏；注册表缺失时由该 cwd 合成的
+  隐式默认工作区同样被剔除。宿主还服务 open-in-app 目录与启动路由
   （`GET /open-in-app/apps`、`POST /open-in-app/open`）：目录即 vendored
   控件能标注的应用 id——操作系统文件管理器（`finder` / `explorer` /
   `filemanager`）加上按常规位置发现的编辑器、IDE、Git GUI 与终端

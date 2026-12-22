@@ -350,8 +350,11 @@ Known limitations of the current implementation:
   answers true and `session/workspacePathApplications` an empty catalogue,
   so the control falls back to Reveal; `session/openWorkspacePath`
   canonicalizes the path and only admits a target inside the bridge cwd, a
-  registered workspace, or an imported thread workspace. The host also
-  serves the open-in-app catalog and launch routes
+  registered workspace, or an imported thread workspace. The filesystem root
+  is never a root: a Finder launch's cwd is `/`, a root holding every path
+  would fence nothing, and the implicit default workspace a missing registry
+  seeds from that cwd is dropped the same way. The host also serves the
+  open-in-app catalog and launch routes
   (`GET /open-in-app/apps`, `POST /open-in-app/open`): the catalog is the
   application ids the vendored control can label — the OS file manager
   (`finder` / `explorer` / `filemanager`) plus editors, IDEs, Git GUIs and
