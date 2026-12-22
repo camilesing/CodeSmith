@@ -339,7 +339,10 @@ pub fn fanout_reminder_body(reads: usize, subagent_cap: usize) -> String {
          {subagent_cap} sub-agents can run at once here. If the remaining work has \
          independent pieces, split it now: one child per area or per leaf task, and \
          every `agent_open` in ONE message — opening them one per turn serializes the \
-         fan-out. Keep a single read, or a step that needs another step's output, local."
+         fan-out. Reading files to understand them is the children's job — ask an \
+         `explore` child for the signatures and snippets you need; your own batch of \
+         reads can be cleared for context economy before you see it. Keep a single \
+         small read, or a step that needs another step's output, local."
     )
 }
 

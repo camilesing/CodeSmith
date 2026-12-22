@@ -139,11 +139,13 @@ mod 侧也可在运行期用 `disable_command(name)` 达到同样效果——两
   为每个单元开一个后台子代理（`agent_open`，对会碰到同一批文件的单元用
   `git worktree add` 隔离），并逐单元汇报连同验证命令。
 - **从 `full` 起，扇出是默认做法。** `subagent_fanout` 功能开关（`simple` 关闭，
-  `full` 和 `experiment` 打开）让提示词提倡把工作拆分给子代理：系统提示带有
-  `## Sub-Agent Fan-Out` 段落，并且在 Agent 与 Yolo 模式下，一轮对话自己做了
-  六次只读调用却没有开启任何子代理时会收到一条运行时提醒。
-  `codesmith --disable subagent_fanout`（或 `[features] subagent_fanout = false`）
-  可关闭；见 [CONFIGURATION_cn.md](CONFIGURATION_cn.md#功能开关)。
+  `full` 和 `experiment` 打开）让提示词提倡把工作拆分给子代理，并让调研性的文件
+  读取走只读 `explore` 子代理、而不是主 agent 自己批量读取（批量读取的结果会在
+  模型看到之前被 micro-compaction 清掉）。系统提示带有 `## Sub-Agent Fan-Out`
+  段落，并且在 Agent 与 Yolo 模式下，一轮对话自己做了六次只读调用却没有开启
+  任何子代理时会收到一条运行时提醒。`codesmith --disable subagent_fanout`
+  （或 `[features] subagent_fanout = false`）可关闭；见
+  [CONFIGURATION_cn.md](CONFIGURATION_cn.md#功能开关)。
 - **`/pr <number|url>`** 通过 `gh` 把 GitHub PR —— 标题、正文、分支与截断后的
   diff —— 取回成提示行里的可编辑草稿，于是在你已有的会话与工作区里审阅。
   `--checkout` 会先执行 `gh pr checkout`；`--repo owner/name` 读别的仓库。

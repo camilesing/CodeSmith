@@ -1667,10 +1667,13 @@ default to off and gate preview functionality: `vision_model` (the
 `coordinator_mode`.
 
 A fifth off-by-default flag, `subagent_fanout`, makes the prompt advocate
-splitting work across sub-agents. It adds the `## Sub-Agent Fan-Out` section
-to the system prompt and, in Agent and Yolo mode, pushes a runtime note when a
-turn has made six read-only calls of its own without opening a child. The
-presets spell it out: off in `simple`, on in `full` and `experiment`.
+splitting work across sub-agents and routing investigative file reads through
+read-only `explore` children instead of the parent's own batch reads (which
+micro-compaction can clear before the model sees them). It adds the
+`## Sub-Agent Fan-Out` section to the system prompt and, in Agent and Yolo
+mode, pushes a runtime note when a turn has made six read-only calls of its
+own without opening a child. The presets spell it out: off in `simple`, on in
+`full` and `experiment`.
 
 `file_freshness` (default on) makes editing tools reject files that were
 never read in the session or that changed on disk since their last read —

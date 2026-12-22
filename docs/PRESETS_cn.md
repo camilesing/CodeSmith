@@ -74,7 +74,7 @@ Plan 是应用模式而非预设：用 `/plan` 或 `/mode plan` 进入（见[应
 | `[sandbox].enabled` | 关 | 开 | 开 |
 | `strict_tool_mode` | 关 | 关 | 开 |
 | 特性：`subagents` / `web_search` / `mcp` | 关 | 开 | 开 |
-| 特性：`subagent_fanout`（任务拆分提示词与提醒） | 关 | 开 | 开 |
+| 特性：`subagent_fanout`（任务拆分与读取下放的提示词、提醒） | 关 | 开 | 开 |
 | 特性：`vision_model` / `knowledge_on_demand` / `agent_teams` / `coordinator_mode` | 关 | 关 | 开 |
 
 任何档位都不会治理：安全键（`yolo`、`approval_policy`、`sandbox_mode`）、

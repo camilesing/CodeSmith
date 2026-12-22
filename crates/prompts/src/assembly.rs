@@ -469,7 +469,11 @@ pub const SIMPLE_CONVERSATION_STYLE: &str = include_str!("assets/styles/simple.m
 
 /// The task-splitting advocacy the `subagent_fanout` flag adds to the system
 /// prompt (`PromptSessionContext::subagent_fanout`). It states the positive
-/// default — split, then open every child in one message — and leaves the
+/// default — split, then open every child in one message — routes the parent's
+/// investigative file reads to `explore` children (its own batch reads are what
+/// the micro-compaction sweep clears, so the asset deliberately overrides
+/// `base.md`'s "reading 3 files → 3 `read_file` calls" heuristic, which
+/// `simple` — no sub-agent tools — still needs), and leaves the rest of the
 /// "when not to" boundaries to `base.md`'s Sub-Agent Strategy, which every
 /// preset carries. The session's numeric cap is deliberately not in here: it
 /// is configuration, so the runtime note that nudges a serial sweep states it.

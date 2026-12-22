@@ -1460,10 +1460,12 @@ exec_policy = true
 `knowledge_on_demand`（经 `[memory].kod_enabled` 启用的目录式记忆）、
 `agent_teams` 和 `coordinator_mode`。
 
-第五个默认关闭的开关 `subagent_fanout` 让提示词提倡把工作拆分给子代理：
-它向系统提示加入 `## Sub-Agent Fan-Out` 段落，并在 Agent 与 Yolo 模式下，
-当一轮对话自己做了六次只读调用却没有开启任何子代理时，注入一条运行时
-提醒。预设会显式写出它：`simple` 关闭，`full` 和 `experiment` 打开。
+第五个默认关闭的开关 `subagent_fanout` 让提示词提倡把工作拆分给子代理，并让
+调研性的文件读取走只读 `explore` 子代理而不是主 agent 自己批量读取（批量读取
+的结果会在模型看到之前被 micro-compaction 清掉）：它向系统提示加入
+`## Sub-Agent Fan-Out` 段落，并在 Agent 与 Yolo 模式下，当一轮对话自己做了
+六次只读调用却没有开启任何子代理时，注入一条运行时提醒。预设会显式写出它：
+`simple` 关闭，`full` 和 `experiment` 打开。
 
 `file_freshness`（默认开启）使编辑工具拒绝会话中从未读取过、或自上次
 读取后在磁盘上发生变化的文件——错误信息会提示模型先 `read_file`。

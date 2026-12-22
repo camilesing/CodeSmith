@@ -662,7 +662,8 @@ exec_policy = true
 #                        # their last read. Correctness guard (not a security control);
 #                        # applies in all modes including Yolo.
 # subagent_fanout = true          # task-splitting advocacy: a fan-out section in
-#                        # the system prompt plus a runtime nudge when a turn
+#                        # the system prompt (investigative file reads go to
+#                        # read-only children) plus a runtime nudge when a turn
 #                        # reads serially. Presets spell it out: off in `simple`,
 #                        # on from `full` up.
 
