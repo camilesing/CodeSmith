@@ -302,10 +302,44 @@ impl ReplaySpec {
     }
 }
 
-/// Map a reqwest transport error into rig's `http_client::Error` the same way
-/// rig's own reqwest backend does.
+/// A transport error boxed for rig's `HttpError::Instance` whose `Display`
+/// walks the whole `source()` chain. reqwest's own `Display` stops at the
+/// category ("error decoding response body") and rig renders the box with
+/// `{0}`, so without this the cause of a stream failure (timed out /
+/// connection reset / incomplete chunked body) never reaches the status line
+/// — seen live: a 40-minute GLM-5.4 stream stall read only "Http client
+/// error: error decoding response body". Depth-capped so a pathological
+/// chain cannot flood the status line.
+struct ChainedError(Box<dyn std::error::Error + Send + Sync + 'static>);
+
+const MAX_ERROR_CHAIN: usize = 4;
+
+impl std::fmt::Display for ChainedError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)?;
+        let mut source = self.0.source();
+        for _ in 0..MAX_ERROR_CHAIN {
+            let Some(err) = source else { break };
+            write!(f, ": {err}")?;
+            source = err.source();
+        }
+        Ok(())
+    }
+}
+
+impl std::fmt::Debug for ChainedError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&self.0, f)
+    }
+}
+
+impl std::error::Error for ChainedError {}
+
+/// Map a reqwest transport error into rig's `http_client::Error` the way
+/// rig's own reqwest backend does — except the boxed error keeps its
+/// `source()` chain in `Display` (see [`ChainedError`]).
 fn instance_error(error: reqwest::Error) -> HttpError {
-    HttpError::Instance(Box::new(error))
+    HttpError::Instance(Box::new(ChainedError(Box::new(error))))
 }
 
 /// Monotonic suffix so concurrent processes (or repeated failures in one
@@ -657,10 +691,7 @@ impl HttpClientExt for H2FallbackClient {
             }
 
             let body: LazyBody<U> = Box::pin(async move {
-                let bytes = response
-                    .bytes()
-                    .await
-                    .map_err(|e| HttpError::Instance(Box::new(e)))?;
+                let bytes = response.bytes().await.map_err(instance_error)?;
                 Ok(U::from(if usage_compat {
                     normalize_completion_usage(bytes)
                 } else {
@@ -705,10 +736,7 @@ impl HttpClientExt for H2FallbackClient {
             }
 
             let body: LazyBody<U> = Box::pin(async move {
-                let bytes = response
-                    .bytes()
-                    .await
-                    .map_err(|e| HttpError::Instance(Box::new(e)))?;
+                let bytes = response.bytes().await.map_err(instance_error)?;
                 Ok(U::from(bytes))
             });
 
@@ -751,7 +779,7 @@ impl HttpClientExt for H2FallbackClient {
 
             let byte_stream = response
                 .bytes_stream()
-                .map(|chunk| chunk.map_err(|e| HttpError::Instance(Box::new(e))));
+                .map(|chunk| chunk.map_err(instance_error));
             // Without the usage compat flag the stream is forwarded
             // untouched — only the deepseek factory's rig types need the
             // defaulted cache fields.
@@ -1309,6 +1337,61 @@ mod tests {
         assert!(
             matches!(err, HttpError::Instance(_)),
             "unexpected error kind: {err:?}"
+        );
+        // The box keeps the source chain: the OS-level refusal is visible
+        // past reqwest's category ("error sending request").
+        let rendered = err.to_string();
+        assert!(
+            rendered.contains("Connection refused"),
+            "the cause must survive the box: {rendered}"
+        );
+    }
+
+    /// The boxed error renders its `source()` chain, capped at
+    /// `MAX_ERROR_CHAIN` links.
+    #[test]
+    fn chained_error_display_walks_and_caps_the_source_chain() {
+        #[derive(Debug)]
+        struct Leaf;
+        impl std::fmt::Display for Leaf {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("operation timed out")
+            }
+        }
+        impl std::error::Error for Leaf {}
+
+        #[derive(Debug)]
+        struct Layer(usize, Box<dyn std::error::Error + Send + Sync + 'static>);
+        impl std::fmt::Display for Layer {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                if self.0 == 0 {
+                    f.write_str("error decoding response body")
+                } else {
+                    write!(f, "hyper layer {}", self.0)
+                }
+            }
+        }
+        impl std::error::Error for Layer {
+            fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+                Some(self.1.as_ref())
+            }
+        }
+
+        // reqwest's shape: a category whose source is the cause.
+        let reqwest_like = Layer(0, Box::new(Leaf));
+        assert_eq!(
+            ChainedError(Box::new(reqwest_like)).to_string(),
+            "error decoding response body: operation timed out"
+        );
+
+        // A pathological chain stops after MAX_ERROR_CHAIN links.
+        let mut err: Box<dyn std::error::Error + Send + Sync + 'static> = Box::new(Leaf);
+        for depth in 1..=6 {
+            err = Box::new(Layer(depth, err));
+        }
+        assert_eq!(
+            ChainedError(err).to_string(),
+            "hyper layer 6: hyper layer 5: hyper layer 4: hyper layer 3: hyper layer 2"
         );
     }
 
