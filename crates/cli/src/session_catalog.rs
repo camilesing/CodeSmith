@@ -78,7 +78,7 @@ fn serve_from_catalog(
 /// Whether the catalog mirrors the store's snapshot files right now.
 pub(crate) fn is_fresh(store: &FileSessionStore, state: &StateStore) -> Result<bool> {
     let on_disk = snapshot_stamps(store.sessions_dir())?;
-    Ok(state.session_catalog_is_fresh(&on_disk)?)
+    state.session_catalog_is_fresh(&on_disk)
 }
 
 /// Rebuild the catalog from the store — every parseable snapshot becomes a
@@ -174,7 +174,7 @@ fn snapshot_stamps(sessions_dir: &Path) -> Result<Vec<SessionCatalogStamp>> {
         let entry = entry.with_context(|| format!("listing {}", sessions_dir.display()))?;
         let path = entry.path();
         // `<id>.json` only: journals are `.jsonl`, artifacts live in subdirectories.
-        if !path.extension().is_some_and(|ext| ext == "json") {
+        if path.extension().is_none_or(|ext| ext != "json") {
             continue;
         }
         let Some(id) = path.file_stem().and_then(|stem| stem.to_str()) else {
