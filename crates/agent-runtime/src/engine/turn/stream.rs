@@ -1282,6 +1282,9 @@ impl HostAgentExecutor {
         // the Empty arm's retry decision; bounded by
         // MAX_EXTENSION_RETRY_OVERRIDES).
         let mut extension_retry_overrides: u32 = 0;
+        // Loop re-issues this round (see the `Partial` arm) — the footer's
+        // exhaustion row counts these, not the shared budget they drew from.
+        let mut loop_reissues: u32 = 0;
         // Round-3 TODO-42 — wall-clock anchor for the failed-attempt record
         // written at this round's failure exits (retries included).
         let attempt_started = std::time::Instant::now();
@@ -1477,6 +1480,7 @@ impl HostAgentExecutor {
                         );
                         self.accumulate_usage_external(&usage);
                         *stream_retry_attempts = stream_retry_attempts.saturating_add(1);
+                        loop_reissues = loop_reissues.saturating_add(1);
                         crate::retry_status::start(
                             *stream_retry_attempts,
                             std::time::Duration::ZERO,
@@ -1505,15 +1509,24 @@ impl HostAgentExecutor {
                         attempt_started,
                     );
                     if *stream_retry_attempts > 0 {
-                        // A loop that outlasted the budget reads as a failed
-                        // retry chain in the footer (like the Empty arm's
-                        // exhaustion), not as a chain that succeeded.
-                        if error.starts_with(ReasoningRepetitionGuard::ERROR_PREFIX) {
+                        // The chain's verdict follows the round's outcome, not
+                        // the error's kind: content that surfaces means the
+                        // re-issue landed; a turn ending on the error — a loop
+                        // that outlasted the budget, or a re-issued stream that
+                        // died with nothing sendable — reads as a failed chain
+                        // in the footer (like the Empty arm's exhaustion),
+                        // never as one that succeeded.
+                        if sendable {
+                            crate::retry_status::succeeded();
+                        } else if error.starts_with(ReasoningRepetitionGuard::ERROR_PREFIX) {
                             crate::retry_status::failed(format!(
-                                "reasoning repetition loop: {MAX_TRANSPARENT_STREAM_RETRIES} re-issues exhausted"
+                                "reasoning repetition loop: {loop_reissues} re-issues exhausted"
                             ));
                         } else {
-                            crate::retry_status::succeeded();
+                            crate::retry_status::failed(format!(
+                                "stream failed ({}); the re-issued stream died before any answer",
+                                classify_error_message(&error)
+                            ));
                         }
                     }
                     *stream_retry_attempts = 0;
