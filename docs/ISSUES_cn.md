@@ -417,3 +417,17 @@ composer 文本；PTY dump 中出现任一信号即说明 bug 触发。
   五大痛点：列出线程/会话/任务需扫描并反序列化所有文件；过滤需全量扫描；
   无事务一致性（回合与其条目保存之间崩溃会产生孤儿）；JSONL 事件回放
   O(n) 且无索引；四个模块中存在六个不同的 schema 版本常量。
+- state.db 的 `threads` / `messages`（连同随其线程级联删除的
+  `thread_dynamic_tools` 与 `checkpoints`）是 v2 app-server 自己的对话记录，
+  而非第三份转录镜像（2026-12 核实）：由 `codesmith-core` 的 `ThreadManager`
+  ——仅 `codesmith app-server` 驱动——写入线程元数据、客户端在
+  spawn/resume/fork 时传入的历史条目以及用户提示；`handle_prompt` 不调用模型，
+  因此从不存储助手输出。没有任何转录路径读取它们（REPL 从 `SavedSession`
+  文件与 journal 恢复；runtime-API 线程写会话快照），而 app-server 也没有
+  其他副本，所以它们无法被重建；模块文档将其列为独立的角色。建议：要么
+  淘汰 app-server 的线程持久化，改用 runtime-API 线程所用的 `SessionStore`
+  接缝（每个完成的回合一份快照，列表读会话目录），随后删除这四张表与
+  `ThreadManager`；要么——若 v2 协议维持现状——将其记录为该界面的记录，沿用
+  authored 表的备份语义。无论哪种，app-server 的 `Runtime::handle_thread` /
+  `handle_prompt` 都在 Tokio runtime 上内联锁住 `thread_manager` 并写 SQLite；
+  它们应与其他 `StateStore` 调用方一样放到 `spawn_blocking` 下。
