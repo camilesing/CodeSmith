@@ -2637,6 +2637,50 @@ reasoning_effort = "auto"
     Ok(true)
 }
 
+/// Create `path` as an empty owner-only file (Unix 0600) when it does not
+/// exist yet; an existing file is left untouched. For a file a program
+/// opens and then lets a library create sidecars beside: SQLite has no
+/// pragma for permissions and gives its `-wal` / `-shm` files the main
+/// database's mode as it creates them, so a database opened straight through
+/// the umask lands 0644 with a world-readable WAL. Shared by the SQLite
+/// stores (`codesmith-state`, `codesmith-index`); databases an earlier
+/// build already left in place are tightened by `codesmith update-inner`.
+/// Known limitation: the create follows a pre-planted symlink (the callers
+/// write under the owner-only `~/.codesmith`, which is the containment
+/// boundary).
+pub fn create_owner_only_file(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    let open = {
+        use std::os::unix::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+    };
+    #[cfg(not(unix))]
+    let open = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path);
+    match open {
+        Ok(file) => {
+            // `mode` passes through the umask: pin the mode on the handle so
+            // the file is 0600 whatever the umask is.
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                file.set_permissions(fs::Permissions::from_mode(0o600))?;
+            }
+            #[cfg(not(unix))]
+            let _ = file;
+            Ok(())
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
 /// Write a config file with owner-only permissions (Unix 0o600), atomically:
 /// the contents land in a sibling temp file that is fsynced and renamed over
 /// the target, so a crash or a concurrent reader can never observe a torn or

@@ -470,3 +470,22 @@ was removed — the line-REPL has no `tui.toml` keymap surface, and
   scans; no transactional consistency (a crash between saving a turn and
   its items can leave orphans); JSONL event replay is O(n) with no
   indexing; six different schema-version constants across four modules.
+- state.db's `threads` / `messages` (with `thread_dynamic_tools` and
+  `checkpoints`, cascading with their thread) are the v2 app-server's own
+  conversation record, not a third transcript mirror (verified 2026-12):
+  `codesmith-core`'s `ThreadManager` — driven only by `codesmith app-server`
+  — writes thread metadata, the history items a client passes on
+  spawn/resume/fork, and user prompts; `handle_prompt` calls no model, so no
+  assistant output is ever stored. No transcript path reads them (the REPL
+  resumes from `SavedSession` files and the journal; runtime-API threads write
+  session snapshots), and the app-server keeps no other copy, so nothing can
+  rebuild them: `StateStore::reset_derived` leaves them alone and the module
+  docs list them as their own role. Recommendation: either retire the
+  app-server's thread persistence in favour of the `SessionStore` seam the
+  runtime-API threads use (one snapshot per completed turn, listings from the
+  session catalog), after which the four tables and `ThreadManager` go, or —
+  if the v2 protocol stays as is — keep them documented as that surface's
+  record with the authored tables' backup semantics. Either way the
+  app-server's `Runtime::handle_thread` / `handle_prompt` lock
+  `thread_manager` and write SQLite inline on the Tokio runtime; they belong
+  under `spawn_blocking` like every other `StateStore` caller.

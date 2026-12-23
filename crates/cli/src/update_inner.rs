@@ -18,7 +18,11 @@
 //!    `<home>/.codesmith/` moves up (`task_manager::migrate_nested_home`).
 //! 3. **State schema** — open `state.db`; `StateStore::open` applies the
 //!    pending `user_version` steps.
-//! 4. **Session catalog** — rebuild state.db's `session_catalog` from the
+//! 4. **Database permissions** — `state.db`, `index/<ws-hash>/index.db` and
+//!    `index/<ws-hash>/sessions.db`, each with its `-wal` / `-shm` sidecar,
+//!    become owner-only (0600 on Unix) when an earlier build left them at
+//!    the umask's default (`step_database_permissions`).
+//! 5. **Session catalog** — rebuild state.db's `session_catalog` from the
 //!    saved-session files when it no longer mirrors them
 //!    (`crate::session_catalog`).
 //!
@@ -53,10 +57,11 @@ pub(crate) async fn run(config: Option<PathBuf>) -> Result<()> {
 /// line per step; a failing step does not stop the pass, but fails the run.
 pub(crate) fn migrate(home: &Path, config: Option<&Path>) -> Result<()> {
     println!("Migrating {} (update-inner)", home.display());
-    let steps: [(&str, Outcome); 4] = [
+    let steps: [(&str, Outcome); 5] = [
         ("legacy state files", step_legacy_state_files(home, config)),
         ("legacy nested home", step_legacy_nested_home(home)),
         ("state schema", step_state_schema(home)),
+        ("database permissions", step_database_permissions(home)),
         ("session catalog", step_session_catalog(home)),
     ];
     let mut failed = 0usize;
@@ -120,6 +125,85 @@ fn step_state_schema(home: &Path) -> Outcome {
     }
 }
 
+/// Bring every SQLite database file under `home` to owner-only: the
+/// state database, each workspace's symbol and session index, and their
+/// `-wal` / `-shm` sidecars. Files this build creates start 0600; the step
+/// catches the ones an earlier build left at the umask's default. A file
+/// already 0600 is not touched, so the pass reports already current the
+/// next time. A chmod the filesystem refuses fails the step, like any
+/// other.
+fn step_database_permissions(home: &Path) -> Outcome {
+    match tighten_database_permissions(home) {
+        Ok(tightened) if tightened.is_empty() => Outcome::AlreadyCurrent,
+        Ok(tightened) => Outcome::Done(format!(
+            "{} file(s) set to 0600: {}",
+            tightened.len(),
+            tightened
+                .iter()
+                .map(|path| path.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+        Err(err) => Outcome::Failed(err),
+    }
+}
+
+/// Every existing database file under `home` — `state.db`, each
+/// `index/<ws-hash>/index.db` and `sessions.db`, and their `-wal` /
+/// `-shm` sidecars — set to owner-only; returns the ones that changed.
+fn tighten_database_permissions(home: &Path) -> Result<Vec<PathBuf>> {
+    let mut databases = vec![home.join("state.db")];
+    if let Ok(workspaces) = std::fs::read_dir(home.join("index")) {
+        for workspace in workspaces.flatten() {
+            for name in ["index.db", "sessions.db"] {
+                databases.push(workspace.path().join(name));
+            }
+        }
+    }
+    let mut tightened = Vec::new();
+    for database in databases {
+        for path in [
+            database.clone(),
+            with_suffix(&database, "-wal"),
+            with_suffix(&database, "-shm"),
+        ] {
+            tighten_to_owner_only(&path, &mut tightened)?;
+        }
+    }
+    Ok(tightened)
+}
+
+/// `path` with `suffix` appended to its file name (`state.db` →
+/// `state.db-wal`).
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut suffixed = path.as_os_str().to_os_string();
+    suffixed.push(suffix);
+    PathBuf::from(suffixed)
+}
+
+/// Set an existing `path` to 0600 unless it already is; record it under
+/// `tightened` when it changed. A missing path is nothing to do.
+#[cfg(unix)]
+fn tighten_to_owner_only(path: &Path, tightened: &mut Vec<PathBuf>) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(meta) = std::fs::metadata(path) else {
+        return Ok(());
+    };
+    if meta.permissions().mode() & 0o777 == 0o600 {
+        return Ok(());
+    }
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+        .with_context(|| format!("setting {} to 0600", path.display()))?;
+    tightened.push(path.to_path_buf());
+    Ok(())
+}
+
+/// Nothing to tighten: the mode is a Unix concept.
+#[cfg(not(unix))]
+fn tighten_to_owner_only(_path: &Path, _tightened: &mut Vec<PathBuf>) -> Result<()> {
+    Ok(())
+}
+
 fn step_session_catalog(home: &Path) -> Outcome {
     let run = || -> Result<Option<String>> {
         let sessions_dir = home.join("sessions");
@@ -177,6 +261,16 @@ mod tests {
         std::fs::create_dir_all(&legacy_dir).expect("legacy dir");
         std::fs::write(&config, "").expect("config");
         drop(StateStore::open(Some(legacy_dir.join("state.db"))).expect("legacy db"));
+        // An earlier build's database: created through the umask, 0644.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(
+                legacy_dir.join("state.db"),
+                std::fs::Permissions::from_mode(0o644),
+            )
+            .expect("chmod");
+        }
         std::fs::write(legacy_dir.join("events.jsonl"), "{}\n").expect("log");
         let nested_tasks = home.join(".codesmith").join("tasks");
         std::fs::create_dir_all(&nested_tasks).expect("nested tasks");
@@ -195,6 +289,19 @@ mod tests {
         assert!(home.join("events.jsonl").is_file());
         assert!(home.join("tasks").join("t.json").is_file());
         assert!(!home.join(".codesmith").exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(home.join("state.db"))
+                .expect("stat")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(
+                mode, 0o600,
+                "the adopted database is tightened in the same pass"
+            );
+        }
         // The adopted database carries the running schema and the catalog.
         let state = StateStore::open(Some(home.join("state.db"))).expect("state");
         assert_eq!(state.user_version().expect("version"), 4);
@@ -220,6 +327,52 @@ mod tests {
             step_session_catalog(&home),
             Outcome::AlreadyCurrent
         ));
+        assert!(matches!(
+            step_database_permissions(&home),
+            Outcome::AlreadyCurrent
+        ));
         migrate(&home, Some(&config)).expect("second pass");
+    }
+
+    /// Databases an earlier build left at the umask's default — the state
+    /// database, a workspace's two indexes, WAL sidecars included — become
+    /// owner-only in one pass, and the next pass has nothing to do.
+    #[cfg(unix)]
+    #[test]
+    fn database_permissions_step_tightens_existing_files_once() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let home = tmp.path().join("home");
+        let index = home.join("index").join("0123456789abcdef");
+        std::fs::create_dir_all(&index).expect("index dir");
+        let planted = [
+            home.join("state.db"),
+            home.join("state.db-wal"),
+            home.join("state.db-shm"),
+            index.join("index.db"),
+            index.join("sessions.db"),
+            index.join("sessions.db-wal"),
+        ];
+        for path in &planted {
+            std::fs::write(path, []).expect("plant");
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        }
+        let mode =
+            |path: &Path| std::fs::metadata(path).expect("stat").permissions().mode() & 0o777;
+
+        match step_database_permissions(&home) {
+            Outcome::Done(detail) => {
+                assert!(detail.starts_with("6 file(s) set to 0600: "), "{detail}")
+            }
+            Outcome::AlreadyCurrent => panic!("0644 files must be tightened"),
+            Outcome::Failed(err) => panic!("tightening failed: {err:#}"),
+        }
+        for path in &planted {
+            assert_eq!(mode(path), 0o600, "{}", path.display());
+        }
+        assert!(matches!(
+            step_database_permissions(&home),
+            Outcome::AlreadyCurrent
+        ));
     }
 }

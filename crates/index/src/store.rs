@@ -107,6 +107,10 @@ impl IndexStore {
             fs::create_dir_all(parent)
                 .with_context(|| format!("creating index dir {}", db_path.display()))?;
         }
+        // Owner-only before the first open: SQLite gives the `-wal` / `-shm`
+        // sidecars the main file's mode as it creates them.
+        codesmith_config::create_owner_only_file(db_path)
+            .with_context(|| format!("creating index db {}", db_path.display()))?;
         let conn = Connection::open(db_path)
             .with_context(|| format!("opening index db {}", db_path.display()))?;
         conn.execute_batch(
@@ -994,6 +998,29 @@ mod tests {
             .expect("version")
         };
         assert_eq!(version, SCHEMA_VERSION.to_string());
+    }
+
+    /// A database the store creates is owner-only (0600), and so are the
+    /// WAL sidecars SQLite creates beside it — they take the main file's
+    /// mode, which is why the file is pre-created before the first open.
+    #[cfg(unix)]
+    #[test]
+    fn index_db_and_its_wal_sidecars_are_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let db_path = tmp.path().join("index.db");
+        let store = IndexStore::open(tmp.path(), &db_path).expect("open");
+        store
+            .replace_file(&file_entry("src/a.rs"), &extraction_fixture())
+            .expect("insert");
+        for name in ["index.db", "index.db-wal", "index.db-shm"] {
+            let mode = std::fs::metadata(tmp.path().join(name))
+                .unwrap_or_else(|err| panic!("stat {name}: {err}"))
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "{name} must be owner-only");
+        }
     }
 
     #[test]

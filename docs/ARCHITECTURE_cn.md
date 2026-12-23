@@ -53,10 +53,16 @@ Subscription / Assignment / Executor / Channel，逐一钉到本仓库拥有它�
   会话读取历史，`GET /v1/threads/{id}` 在读取时从会话投影历史。运行时的
   turn/item 文件只是在线执行投影，不是第二份对话存储。子代理线程
   （`origin = "subagent"`）不保留保存会话。已知限制：每会话单写者（CLI
-  与 serve 进程同时恢复一个对话时以最后写入者为准）；`codesmith-state`
-  仍是查询索引。按会话的**目录**（state.db v4，`cli/src/session_catalog.rs`）
-  为各列表界面缓存每个快照的元数据：文件仍是权威记录，`codesmith
-  update-inner`——`update` 在新二进制上运行的更新后迁移——会提前重建它。
+  与 serve 进程同时恢复一个对话时以最后写入者为准）。`codesmith-state`
+  （`~/.codesmith/state.db`，一条长连接）是查询索引加两张 authored 表——桌面
+  的模型目录与 app-server 的作业记录——各表角色在其模块文档里标明；
+  `reset_derived` 只清索引。按会话的**目录**（state.db v4，
+  `cli/src/session_catalog.rs`）为每个列表界面缓存每个快照的元数据——CLI 的
+  `sessions list` / 恢复选择器 / ACP `session/list`，以及 runtime API 的
+  `/v1/threads`、`/v1/threads/summary` 与 `/v1/sessions`：文件仍是权威记录，
+  列表在快照变化时重建它，`codesmith update-inner`——`update` 在新二进制上
+  运行的更新后迁移——会提前重建它，并把 home 下的 SQLite 文件收紧为仅属主
+  可读写（0600）。
   REPL / ACP 转写的持久记录是只追加的**会话日志**
   （`session/src/journal.rs`，接缝 `SessionJournal`，文件
   提供者 `FileSessionJournal` → `<sessions>/<id>.journal.jsonl`）：引擎在
@@ -238,7 +244,7 @@ Subscription / Assignment / Executor / Channel，逐一钉到本仓库拥有它�
 - **`crates/mcp-client`** - MCP 客户端池（对应 通用 Agent `mcp/*`，第九轮从 `agent-runtime` 拆出）：stdio / Streamable-HTTP / SSE / WebSocket 传输上的连接池、工具发现、按调用超时、重连语义与 HTTP 服务器的 OAuth 设备流。以 `agent_runtime::{mcp, mcp_oauth}` 再导出。（`crates/mcp`——`codesmith-mcp`——是服务端，未改动。）
 - **`crates/context`** - 会话上下文面（对应 通用 Agent `context/*`，第九轮从 `agent-runtime` 拆出）：AGENTS/CLAUDE.md 项目文档发现、渲染进 `<turn_meta>` 的工作集、工作区信任与引导状态、用户记忆（`MEMORY.md`）、KoD 知识与按代理记忆目录。以历史路径 `agent_runtime::{project_context, claudemd, working_set, workspace_trust, memory, knowledge, agent_memory, onboarding, settings_file, …}` 再导出。
 - **`crates/session`** - 会话数据面（对应 通用 Agent `core/session`，第九轮从 `agent-runtime` 拆出）：`AppendLog` / 三区请求契约、只追加的会话日志、会话存储及其格式治理、产物登记与事实账本。消费者直接从本 crate 导入（历史路径 `agent_runtime::{session_store, session_journal, prompt_zones, artifacts}` 与 CLI 的 `session_manager` 已随拆分移除）。
-- **`crates/state`** - SQLite 线程/会话持久化层。
+- **`crates/state`** - SQLite 状态库（`~/.codesmith/state.db`）：面向列表的派生索引，加上 authored 的模型目录与作业记录；各表角色在模块文档中标明。
 - **`crates/tool-impls`** - 具体的模型可见工具实现。
 - **`crates/tools`** - 共享工具调用原语，包括 CLI 运行时使用的工具结果/错误/能力类型。
 

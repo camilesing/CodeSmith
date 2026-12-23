@@ -33,7 +33,7 @@ codesmith mcp validate                            # validate MCP config/connecti
 codesmith mcp-server                              # run dispatcher MCP stdio server
 codesmith skill link codex claude                 # symlink another agent's skills into ~/.codesmith/skills (--dry-run to preview)
 codesmith update                                  # check for and apply binary updates; the new binary then runs `update-inner`
-codesmith update-inner                            # (hidden) post-update migration pass over ~/.codesmith: legacy state files, state.db schema, session catalog; idempotent, safe by hand
+codesmith update-inner                            # (hidden) post-update migration pass over ~/.codesmith: legacy state files, state.db schema, database file permissions (0600), session catalog; idempotent, safe by hand
 codesmith version                                 # print the CLI version (same output as --version)
 codesmith docker                                  # print the container quick start
 ```

@@ -14,7 +14,9 @@
 //!   unless `CODESMITH_HOME` is set. The directory and the file appear with
 //!   the first event, so a run that logs nothing (`--version`, `--help`,
 //!   `completion`) touches no disk. The file is created owner-only (mode
-//!   0600 on Unix), like every file CodeSmith writes under its home.
+//!   0600 on Unix), like the secrets file, the session snapshots and journal,
+//!   and the SQLite databases (`codes update-inner` tightens the ones an
+//!   earlier build left at the umask's default).
 //! - **Rotation.** When the active file reaches [`ROTATE_AT_BYTES`] it is
 //!   renamed to `codesmith-<local timestamp>.log`, and only the
 //!   [`KEEP_ARCHIVES`] newest such files survive: about 40 MiB at most.

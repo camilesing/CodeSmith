@@ -63,15 +63,19 @@ pub struct RuntimeApiState {
     /// Shared session store (opened once; the per-endpoint
     /// `FileSessionStore::new` reopened the directory on every request).
     sessions: std::sync::Arc<codesmith_session::store::FileSessionStore>,
-    /// The desktop hot-list index (`~/.codesmith/state.db`): workspaces and
-    /// each one's recent sessions, so `/v1/threads/summary` answers from
-    /// SQLite instead of rescanning every session and runtime file. Derived
-    /// data — the files stay authoritative, and the index is rebuilt whenever
-    /// a session file is newer than the last reconcile. `None` when the db
-    /// cannot be opened: the endpoint then runs the file scan it ran before.
-    /// The same handle serves the available-models catalog
-    /// (`/v1/models/catalog`), which is authored data, not an index: those
-    /// endpoints refuse with 503 while it is `None` instead of degrading.
+    /// `~/.codesmith/state.db`, opened once per process. Two derived
+    /// indexes serve the listings: the desktop hot-list index (workspaces
+    /// and each one's recent sessions, so `/v1/threads/summary` answers
+    /// from SQLite instead of rescanning every session and runtime file)
+    /// and the session catalog (every saved session's metadata, so the
+    /// thread and session listings parse no snapshot file while it mirrors
+    /// them — see `saved_sessions`). The files stay authoritative, and
+    /// each index is rebuilt whenever a file is newer than its last write.
+    /// `None` when the db cannot be opened: the listings then run the file
+    /// scans they ran before. The same handle serves the available-models
+    /// catalog (`/v1/models/catalog`), which is authored data, not an
+    /// index: those endpoints refuse with 503 while it is `None` instead
+    /// of degrading.
     state_store: Option<std::sync::Arc<codesmith_state::StateStore>>,
     mcp_config_path: PathBuf,
     automations: SharedAutomationManager,
@@ -504,10 +508,18 @@ pub async fn run_http_server(
         sessions,
         // An accelerator, not a dependency: a store that cannot be opened
         // degrades to the file scan (same posture as `index::build_index_service`).
-        state_store: match codesmith_state::StateStore::open(None) {
-            Ok(store) => Some(std::sync::Arc::new(store)),
-            Err(err) => {
+        // Opening runs the schema migration — blocking I/O, off the runtime
+        // worker (the blocking-call convention).
+        state_store: match tokio::task::spawn_blocking(|| codesmith_state::StateStore::open(None))
+            .await
+        {
+            Ok(Ok(store)) => Some(std::sync::Arc::new(store)),
+            Ok(Err(err)) => {
                 tracing::warn!(%err, "state index unavailable; session lists scan files this run");
+                None
+            }
+            Err(err) => {
+                tracing::warn!(%err, "state index open task failed; session lists scan files this run");
                 None
             }
         },
@@ -913,12 +925,9 @@ async fn list_sessions(
             .map_err(|e| ApiError::internal(format!("Failed to search sessions: {e}")))?
             .map_err(|e| ApiError::internal(format!("Failed to search sessions: {e}")))?
     } else {
-        use codesmith_session::store::SessionStore;
-        let store: std::sync::Arc<dyn SessionStore> = state.sessions.clone();
-        store
-            .list()
-            .await
-            .map_err(|e| ApiError::internal(format!("Failed to list sessions: {e}")))?
+        // Catalog-backed (see `saved_sessions`): no snapshot is parsed
+        // unless one changed since the catalog was written.
+        saved_sessions(&state).await?
     };
     let limit = query.limit.unwrap_or(50).clamp(1, 500);
     sessions.truncate(limit);
@@ -1132,19 +1141,31 @@ async fn create_thread(
     Ok((StatusCode::CREATED, Json(thread)))
 }
 
-/// Saved-session metadata for every session on disk, id-keyed: the
-/// conversation record the thread handlers merge so terminal conversations
-/// list and open without an import pass copying them into the runtime store.
+/// Every saved session's metadata, newest first: the conversation record
+/// the thread and session listings read, so terminal conversations list
+/// and open without an import pass copying them into the runtime store.
+/// Through the session catalog when the process opened one (`state.db` v4,
+/// `crate::session_catalog`): one `stat` per snapshot and no parse while
+/// the catalog mirrors the files, a rebuild from the store when one changed
+/// — and the store scan itself when no catalog is available.
+async fn saved_sessions(state: &RuntimeApiState) -> Result<Vec<SessionMetadata>, ApiError> {
+    let store = state.sessions.clone();
+    let catalog = state.state_store.clone();
+    tokio::task::spawn_blocking(move || match catalog {
+        Some(catalog) => crate::session_catalog::list_sessions_with(&store, &catalog),
+        None => store.list_sessions(),
+    })
+    .await
+    .map_err(|err| ApiError::internal(format!("saved-session list task: {err}")))?
+    .map_err(|err| ApiError::internal(format!("saved-session list: {err}")))
+}
+
+/// [`saved_sessions`] as an id-keyed map.
 async fn saved_session_metadata(
     state: &RuntimeApiState,
 ) -> Result<std::collections::HashMap<String, SessionMetadata>, ApiError> {
-    use codesmith_session::store::SessionStore;
-    let store: std::sync::Arc<dyn SessionStore> = state.sessions.clone();
-    let metadata = store
-        .list()
-        .await
-        .map_err(|err| ApiError::internal(format!("saved-session list: {err:#}")))?;
-    Ok(metadata
+    Ok(saved_sessions(state)
+        .await?
         .into_iter()
         .map(|meta| (meta.id.clone(), meta))
         .collect())
@@ -1312,7 +1333,7 @@ async fn list_threads_summary(
     // rebuild it (an `archived_only` rebuild otherwise left the next default
     // listing an empty "fresh" index). The client's filter applies to the page.
     let scan_started = chrono::Utc::now().timestamp();
-    let built = build_thread_summaries_from_files(&state, search.clone()).await?;
+    let built = build_thread_summaries_from_scan(&state, search.clone()).await?;
     // Reconcile the index from the rows just built (no second scan). The
     // index keeps every workspace's recent sessions, so the write uses the
     // untruncated list; the response is the client's page. The watermark is
@@ -1439,12 +1460,15 @@ fn reconcile_workspace_index(
     store.replace_workspace_index(&workspaces, indexed_at)
 }
 
-/// The file-scan path: read every runtime thread and session file, overlay,
-/// and project — unfiltered and untruncated (the caller pages and filters;
-/// the reconcile needs every row, archived ones included, to count each
-/// workspace and to answer any later filter). Also the reconcile source
-/// when the index is stale.
-async fn build_thread_summaries_from_files(
+/// The scan path behind the index-backed fast path: read every runtime
+/// thread record, overlay the saved sessions' metadata ([`saved_sessions`]
+/// — the catalog, so no snapshot file is parsed for a row), and project —
+/// unfiltered and untruncated (the caller pages and filters; the reconcile
+/// needs every row, archived ones included, to count each workspace and to
+/// answer any later filter). Also the reconcile source when the index is
+/// stale. Only a search reads transcripts: it previews every row, which
+/// neither index carries.
+async fn build_thread_summaries_from_scan(
     state: &RuntimeApiState,
     search: Option<String>,
 ) -> Result<Vec<ThreadSummary>, ApiError> {
@@ -5748,6 +5772,85 @@ mod tests {
         );
 
         handle.abort();
+        Ok(())
+    }
+
+    /// The thread and session listings take saved-session metadata from the
+    /// session catalog: the first listing scans the store once and mirrors
+    /// it, the ones after read the catalog (no snapshot parsed), and a
+    /// snapshot rewritten since is picked up by the rebuild the freshness
+    /// check triggers — so the rows never go stale.
+    #[tokio::test]
+    async fn thread_and_session_listings_serve_saved_sessions_from_the_catalog() -> Result<()> {
+        let root =
+            std::env::temp_dir().join(format!("codesmith-catalog-listings-{}", Uuid::new_v4()));
+        let sessions_dir = root.join("sessions");
+        let mut state = direct_state(root.clone(), sessions_dir.clone()).await?;
+        let catalog = Arc::new(codesmith_state::StateStore::open(Some(
+            root.join("state.db"),
+        ))?);
+        state.state_store = Some(catalog.clone());
+        let mut session = codesmith_session::store::create_saved_session_with_id_and_mode(
+            "sess_cataloged".to_string(),
+            &[],
+            DEFAULT_TEXT_MODEL,
+            &root,
+            0,
+            None,
+            Some("agent"),
+        );
+        session.metadata.title = "cataloged".to_string();
+        state.sessions.save_session(&session)?;
+        assert!(catalog.session_catalog()?.is_none(), "nothing indexed yet");
+
+        // First listing: the store is scanned once and mirrored.
+        let Json(listed) = list_sessions(
+            State(state.clone()),
+            Query(SessionsQuery {
+                search: None,
+                limit: None,
+            }),
+        )
+        .await
+        .map_err(|err| anyhow::anyhow!(err.message))?;
+        assert_eq!(listed.sessions.len(), 1);
+        assert_eq!(listed.sessions[0].title, "cataloged");
+        assert_eq!(catalog.session_catalog()?.expect("mirrored").len(), 1);
+
+        // A snapshot rewritten behind the catalog's back: the next listing
+        // finds the catalog stale and rebuilds it, so the thread row (the
+        // same metadata, overlaid) carries the new title.
+        std::thread::sleep(Duration::from_millis(5));
+        let mut retitled = session.clone();
+        retitled.metadata.title = "retitled".to_string();
+        state.sessions.save_session(&retitled)?;
+        let Json(threads) = list_threads(
+            State(state.clone()),
+            Query(ThreadsQuery {
+                limit: None,
+                include_archived: None,
+                archived_only: None,
+            }),
+        )
+        .await
+        .map_err(|err| anyhow::anyhow!(err.message))?;
+        assert_eq!(
+            threads.len(),
+            1,
+            "a saved session lists without a runtime thread of its own"
+        );
+        assert_eq!(threads[0].title.as_deref(), Some("retitled"));
+        assert!(crate::session_catalog::is_fresh(&state.sessions, &catalog)?);
+        let Json(listed) = list_sessions(
+            State(state.clone()),
+            Query(SessionsQuery {
+                search: None,
+                limit: None,
+            }),
+        )
+        .await
+        .map_err(|err| anyhow::anyhow!(err.message))?;
+        assert_eq!(listed.sessions[0].title, "retitled");
         Ok(())
     }
 

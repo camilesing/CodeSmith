@@ -105,6 +105,10 @@ impl SessionIndex {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("creating session index dir {}", db_path.display()))?;
         }
+        // Owner-only before the first open: SQLite gives the `-wal` / `-shm`
+        // sidecars the main file's mode as it creates them.
+        codesmith_config::create_owner_only_file(db_path)
+            .with_context(|| format!("creating session index db {}", db_path.display()))?;
         let conn = Connection::open(db_path)
             .with_context(|| format!("opening session index db {}", db_path.display()))?;
         conn.execute_batch(
@@ -478,6 +482,28 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    /// A database the index creates is owner-only (0600), and so are the
+    /// WAL sidecars SQLite creates beside it — they take the main file's
+    /// mode, which is why the file is pre-created before the first open.
+    #[cfg(unix)]
+    #[test]
+    fn sessions_db_and_its_wal_sidecars_are_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir().expect("tempdir");
+        let db = dir.path().join("sessions.db");
+        let mut idx = SessionIndex::open(&db).expect("open");
+        idx.upsert_session(&projection("s1", (1, 1), &[("user", "needle")]))
+            .expect("upsert");
+        for name in ["sessions.db", "sessions.db-wal", "sessions.db-shm"] {
+            let mode = std::fs::metadata(dir.path().join(name))
+                .unwrap_or_else(|err| panic!("stat {name}: {err}"))
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600, "{name} must be owner-only");
+        }
     }
 
     #[test]

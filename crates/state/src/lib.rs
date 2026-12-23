@@ -17,13 +17,45 @@
 //!   listing whose files have changed rebuilds it on the spot
 //!   (`cli/src/session_catalog.rs`).
 //!
+//! # Table roles
+//!
+//! One database, three kinds of table — the difference is what deleting the
+//! rows costs:
+//!
+//! - **Derived** — a cache over files that stay authoritative: nothing is
+//!   lost by dropping the rows, and a listing rebuilds them when it finds
+//!   them absent or stale. `workspace_index` + `workspace_recent_session`
+//!   (the desktop hot-list index, rebuilt by the runtime API's next
+//!   `/v1/threads/summary`) and `session_catalog` (the saved-session listing
+//!   cache, rebuilt by the next `sessions list` / `/sessions` / ACP
+//!   `session/list`, or ahead of time by `codesmith update-inner`).
+//!   [`reset_derived`](StateStore::reset_derived) empties exactly these.
+//! - **Authored, not to be lost** — a user or the runtime wrote them and no
+//!   file regenerates them: `available_models` (the desktop Models page's
+//!   catalog, which `main_model` resolution reads) and `jobs` (the
+//!   app-server's resumable background jobs). Losing the database loses
+//!   them; a backup of `~/.codesmith` keeps them.
+//! - **The app-server's own records** — `threads`, `messages`,
+//!   `thread_dynamic_tools` and `checkpoints` (the latter three cascade with
+//!   their thread): written by `codesmith-core`'s `ThreadManager`, which only
+//!   `codesmith app-server` drives — thread metadata, the history items a
+//!   client passes on spawn/resume/fork, user prompts; `handle_prompt` calls
+//!   no model, so no assistant output is ever stored. No transcript path
+//!   reads them (the REPL resumes from `SavedSession` files and the journal;
+//!   runtime-API threads write session snapshots). They are not derived from
+//!   anything either — the app-server keeps no other copy — so
+//!   `reset_derived` leaves them alone; whether that surface should persist
+//!   through the `SessionStore` seam instead is recorded in `docs/ISSUES.md`
+//!   ("Persistence pain points").
+//!
 //! Recording-layer role (one of four layers; each owning module states its
 //! role): this store is a **query index** for the app-server and background
-//! surfaces (thread listing, message-history queries). It holds derived,
-//! re-queryable data — it is not the REPL's resume source (that path loads a
-//! `SavedSession` file and rebuilds projections from the transcript), and
-//! it is not the authoritative record (that is the transcript/event stream
-//! in its owning modules).
+//! surfaces (thread listing, message-history queries). It is not the REPL's
+//! resume source (that path loads a `SavedSession` file and rebuilds
+//! projections from the transcript), and it is not the authoritative record
+//! of any conversation (that is the transcript/event stream in its owning
+//! modules). What it holds that is not derived is small and not a
+//! transcript: the model catalog and the job records above.
 //!
 //! Retired 2026-10 (zero consumers repo-wide, verified by grep before
 //! removal): the `threads.rollout_path` write — every production writer
@@ -40,6 +72,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use anyhow::{Context, Result};
 use chrono::Utc;
@@ -268,9 +301,25 @@ impl Default for ThreadListFilters {
 ///
 /// Backed by a SQLite database. The database schema is automatically
 /// initialized and migrated on [`open`](Self::open).
+///
+/// One long-lived connection behind a mutex, like `codesmith-index`'s
+/// `IndexStore`: under WAL the last connection to close checkpoints and
+/// deletes the `-wal` file, so a store that opened a connection per call
+/// paid an open → fsync → close on every write. `Clone` shares that one
+/// connection (`Arc`). Every method is blocking SQLite I/O: a caller on the
+/// Tokio runtime runs it under `spawn_blocking`.
+///
+/// Known limitation — poison policy: a panic in one caller while it holds
+/// the lock poisons the mutex, and every later call answers an error for
+/// the life of the store — deliberately not the `IndexStore`'s panic. The
+/// listing surfaces behind this store degrade to their file scans on an
+/// error, which a panic inside `spawn_blocking` would turn into a failed
+/// listing; the `Transaction` a panicking caller held is rolled back as it
+/// unwinds, so nothing half-applied reaches the disk.
 #[derive(Debug, Clone)]
 pub struct StateStore {
     db_path: PathBuf,
+    conn: Arc<Mutex<Connection>>,
 }
 
 impl StateStore {
@@ -279,6 +328,10 @@ impl StateStore {
     /// If `path` is `None`, the default location (`~/.codesmith/state.db`,
     /// overridable via `CODESMITH_HOME`) is used.
     /// The database schema is created automatically if it does not exist.
+    /// A database this creates is owner-only (0600 on Unix) — so are the
+    /// `-wal` / `-shm` sidecars SQLite creates beside it, which take the
+    /// main file's mode; one an earlier build left at the umask's default
+    /// is tightened by `codesmith update-inner`.
     pub fn open(path: Option<PathBuf>) -> Result<Self> {
         let db_path = path.unwrap_or_else(default_state_db_path);
         if let Some(parent) = db_path.parent() {
@@ -286,7 +339,13 @@ impl StateStore {
                 format!("failed to create state directory {}", parent.display())
             })?;
         }
-        let store = Self { db_path };
+        codesmith_config::create_owner_only_file(&db_path)
+            .with_context(|| format!("failed to create state db {}", db_path.display()))?;
+        let conn = Self::open_connection(&db_path)?;
+        let store = Self {
+            db_path,
+            conn: Arc::new(Mutex::new(conn)),
+        };
         store.init_schema()?;
         Ok(store)
     }
@@ -304,9 +363,18 @@ impl StateStore {
             .context("failed to read schema user_version")
     }
 
-    fn conn(&self) -> Result<Connection> {
-        let conn = Connection::open(&self.db_path)
-            .with_context(|| format!("failed to open state db {}", self.db_path.display()))?;
+    /// The store's connection, locked for one call. Holding the guard
+    /// across a nested store call would deadlock (the mutex is not
+    /// reentrant), so a method takes it once and works through it.
+    fn conn(&self) -> Result<MutexGuard<'_, Connection>> {
+        self.conn.lock().map_err(|_| {
+            anyhow::anyhow!("state store mutex poisoned; an earlier caller panicked mid-call")
+        })
+    }
+
+    fn open_connection(db_path: &Path) -> Result<Connection> {
+        let conn = Connection::open(db_path)
+            .with_context(|| format!("failed to open state db {}", db_path.display()))?;
         // Pin the connection pragmas explicitly rather than relying on
         // libsqlite3-sys build defaults. The bundled SQLite compiles with
         // SQLITE_DEFAULT_FOREIGN_KEYS=1 and rusqlite defaults busy_timeout
@@ -314,8 +382,8 @@ impl StateStore {
         // to a system SQLite would silently flip FK enforcement OFF and
         // make the schema's ON DELETE CASCADE clauses inert (deleting a
         // thread would orphan its messages/checkpoints forever). WAL
-        // additionally lets readers proceed while a writer holds the db
-        // (StateStore is Clone-shared across concurrent components).
+        // additionally lets other processes read while this one writes
+        // (the store is Clone-shared; the clones share this connection).
         conn.pragma_update(None, "foreign_keys", "1")
             .context("failed to enable foreign_keys")?;
         conn.pragma_update(None, "journal_mode", "WAL")
@@ -459,7 +527,6 @@ impl StateStore {
         // v2: the desktop's hot-list index (see `WorkspaceIndex`). Derived
         // and re-queryable — the session/runtime files stay authoritative.
         if user_version < 2 {
-            let conn = self.conn()?;
             conn.execute_batch(
                 r#"
                 CREATE TABLE IF NOT EXISTS workspace_index (
@@ -496,7 +563,6 @@ impl StateStore {
         // lists it — unlike v2's derived index, so the catalog endpoints
         // report a database they cannot open instead of degrading past it.
         if user_version < 3 {
-            let conn = self.conn()?;
             conn.execute_batch(
                 r#"
                 CREATE TABLE IF NOT EXISTS available_models (
@@ -520,7 +586,6 @@ impl StateStore {
         // stay authoritative — but one row per session, with the snapshot's
         // (mtime, size) as its generation.
         if user_version < 4 {
-            let conn = self.conn()?;
             conn.execute_batch(
                 r#"
                 CREATE TABLE IF NOT EXISTS session_catalog (
@@ -1406,37 +1471,41 @@ impl StateStore {
             }
         }
         let now = Utc::now().timestamp();
-        let mut conn = self.conn()?;
-        let tx = conn
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .context("failed to begin available_models transaction")?;
-        tx.execute(
-            "DELETE FROM available_models WHERE provider = ?1",
-            [provider],
-        )
-        .context("failed to clear the provider's available_models rows")?;
-        for (position, model) in models.iter().enumerate() {
+        // The guard is scoped: the read below goes through other store
+        // methods, which take the lock again (the mutex is not reentrant).
+        {
+            let mut conn = self.conn()?;
+            let tx = conn
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .context("failed to begin available_models transaction")?;
             tx.execute(
-                "INSERT INTO available_models
+                "DELETE FROM available_models WHERE provider = ?1",
+                [provider],
+            )
+            .context("failed to clear the provider's available_models rows")?;
+            for (position, model) in models.iter().enumerate() {
+                tx.execute(
+                    "INSERT INTO available_models
                     (provider, model_id, display_name, context_window, vision, position, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![
-                    provider,
-                    model.model_id.trim(),
-                    model
-                        .display_name
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|name| !name.is_empty()),
-                    model.context_window.filter(|window| *window > 0),
-                    bool_to_i64(model.vision),
-                    position as i64,
-                    now,
-                ],
-            )
-            .with_context(|| format!("failed to catalog model {}", model.model_id))?;
+                    params![
+                        provider,
+                        model.model_id.trim(),
+                        model
+                            .display_name
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|name| !name.is_empty()),
+                        model.context_window.filter(|window| *window > 0),
+                        bool_to_i64(model.vision),
+                        position as i64,
+                        now,
+                    ],
+                )
+                .with_context(|| format!("failed to catalog model {}", model.model_id))?;
+            }
+            tx.commit().context("failed to commit available_models")?;
         }
-        tx.commit().context("failed to commit available_models")?;
         self.available_models_for(provider)
     }
 
@@ -1648,6 +1717,32 @@ impl StateStore {
             .with_context(|| format!("failed to catalog session {}", entry.session_id))?;
         }
         tx.commit().context("failed to commit session catalog")?;
+        Ok(())
+    }
+
+    /// Empty the derived tables — the desktop hot-list index and the session
+    /// catalog — in one transaction. Nothing else moves: the authored tables
+    /// (`available_models`, `jobs`) and the app-server's thread records are
+    /// untouched (see the module's "Table roles"). Nothing is re-indexed
+    /// here either: both indexes read as never written afterwards, and the
+    /// next listing rebuilds what it needs, exactly as on a fresh database
+    /// (`codesmith update-inner` rebuilds the catalog ahead of time). The
+    /// recovery move for a corrupt or suspicious index; a corrupt
+    /// *database* still needs the file deleted, which costs the authored
+    /// rows too.
+    pub fn reset_derived(&self) -> Result<()> {
+        let mut conn = self.conn()?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .context("failed to begin derived-table reset transaction")?;
+        tx.execute("DELETE FROM workspace_recent_session", [])
+            .context("failed to clear workspace_recent_session")?;
+        tx.execute("DELETE FROM workspace_index", [])
+            .context("failed to clear workspace_index")?;
+        tx.execute("DELETE FROM session_catalog", [])
+            .context("failed to clear session_catalog")?;
+        tx.commit()
+            .context("failed to commit derived-table reset")?;
         Ok(())
     }
 
@@ -2225,6 +2320,93 @@ mod tests {
         );
     }
 
+    /// One connection per store, for the store's life: under WAL the `-wal`
+    /// file lives while a connection is open and is checkpointed into the
+    /// database — and removed — when the last one closes. The store that
+    /// opened a connection per call paid that close on every write.
+    #[test]
+    fn one_connection_per_store_checkpoints_only_on_drop() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = tmp.path().join("state.db");
+        let wal = tmp.path().join("state.db-wal");
+        {
+            let store = StateStore::open(Some(path.clone())).expect("open");
+            store
+                .upsert_thread(&test_thread("t-lived"))
+                .expect("upsert");
+            assert!(
+                wal.exists(),
+                "an open connection keeps its WAL on disk between calls"
+            );
+            // A clone shares the connection: what it writes lands in the
+            // same database, and dropping the clone leaves the WAL in place.
+            let clone = store.clone();
+            clone
+                .upsert_job(&JobStateRecord {
+                    id: "j-lived".to_string(),
+                    name: "job via a clone".to_string(),
+                    status: JobStateStatus::Queued,
+                    progress: None,
+                    detail: None,
+                    created_at: 1,
+                    updated_at: 1,
+                })
+                .expect("upsert via clone");
+            drop(clone);
+            assert!(wal.exists(), "one live handle keeps the connection open");
+        }
+        assert!(
+            !wal.exists(),
+            "the last connection closing checkpoints and removes the WAL"
+        );
+        let store = StateStore::open(Some(path)).expect("reopen");
+        assert!(store.get_thread("t-lived").expect("get").is_some());
+        assert!(store.get_job("j-lived").expect("get").is_some());
+    }
+
+    /// A database the store creates is owner-only, and so are the WAL
+    /// sidecars SQLite creates beside it (they take the main file's mode).
+    /// An existing file's mode is left alone: tightening those is
+    /// `codesmith update-inner`'s step.
+    #[cfg(unix)]
+    #[test]
+    fn the_database_and_its_wal_sidecars_are_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = tmp.path().join("state.db");
+        let mode = |name: &str| {
+            std::fs::metadata(tmp.path().join(name))
+                .unwrap_or_else(|err| panic!("stat {name}: {err}"))
+                .permissions()
+                .mode()
+                & 0o777
+        };
+        let store = StateStore::open(Some(path.clone())).expect("open");
+        store
+            .upsert_thread(&test_thread("t-perms"))
+            .expect("upsert");
+        assert_eq!(mode("state.db"), 0o600);
+        assert_eq!(
+            mode("state.db-wal"),
+            0o600,
+            "the WAL takes the database's mode"
+        );
+        assert_eq!(
+            mode("state.db-shm"),
+            0o600,
+            "the shm index takes the database's mode"
+        );
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).expect("chmod");
+        drop(store);
+        let _store = StateStore::open(Some(path)).expect("reopen");
+        assert_eq!(
+            mode("state.db"),
+            0o644,
+            "a pre-existing file keeps its mode; the store tightens nothing"
+        );
+    }
+
     #[test]
     fn resolve_prefers_modern_codesmith_path() {
         // The helper receives `codesmith_home()` output (`~/.codesmith`),
@@ -2451,6 +2633,98 @@ mod tests {
             store
                 .session_catalog_is_fresh(&[stamp("s1", 10, 20)])
                 .expect("fresh")
+        );
+    }
+
+    /// `reset_derived` empties the two derived indexes and nothing else: the
+    /// authored tables and the app-server's thread records survive, and the
+    /// indexes read as never written, so the next listing rebuilds them.
+    #[test]
+    fn reset_derived_clears_the_indexes_and_keeps_everything_else() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let store = StateStore::open(Some(tmp.path().join("state.db"))).expect("open");
+        store.upsert_thread(&test_thread("t-kept")).expect("upsert");
+        store
+            .append_message("t-kept", "user", "kept", None)
+            .expect("append");
+        store
+            .upsert_job(&JobStateRecord {
+                id: "j-kept".to_string(),
+                name: "job".to_string(),
+                status: JobStateStatus::Queued,
+                progress: None,
+                detail: None,
+                created_at: 1,
+                updated_at: 1,
+            })
+            .expect("job");
+        store
+            .replace_available_models(
+                "deepseek",
+                &[AvailableModel {
+                    provider: String::new(),
+                    model_id: "deepseek-v4-pro".to_string(),
+                    display_name: None,
+                    context_window: None,
+                    vision: false,
+                    position: 0,
+                    updated_at: 0,
+                }],
+            )
+            .expect("models");
+        store
+            .replace_workspace_index(
+                &[IndexedWorkspace {
+                    workspace: "/ws".to_string(),
+                    session_count: 1,
+                    last_session_updated_at: 900,
+                    indexed_at: 1_000,
+                    recent_sessions: vec![indexed_session("s1", 900)],
+                }],
+                1_000,
+            )
+            .expect("index");
+        store
+            .replace_session_catalog(
+                &[SessionCatalogEntry {
+                    session_id: "s1".to_string(),
+                    workspace: "/ws".to_string(),
+                    archived: false,
+                    created_at: 1,
+                    updated_at: 900,
+                    title: "one".to_string(),
+                    model: "m".to_string(),
+                    message_count: 2,
+                    snapshot_mtime_ms: 10,
+                    snapshot_size: 20,
+                    metadata_json: "{}".to_string(),
+                }],
+                1_000,
+            )
+            .expect("catalog");
+
+        store.reset_derived().expect("reset");
+
+        assert!(
+            store.workspace_index().expect("index").is_none(),
+            "the hot-list index reads as never written"
+        );
+        assert!(
+            store.session_catalog().expect("catalog").is_none(),
+            "the session catalog reads as never written"
+        );
+        assert!(store.get_thread("t-kept").expect("thread").is_some());
+        assert_eq!(
+            store.list_messages("t-kept", None).expect("messages").len(),
+            1
+        );
+        assert!(store.get_job("j-kept").expect("job").is_some());
+        assert_eq!(
+            store
+                .available_models_for("deepseek")
+                .expect("models")
+                .len(),
+            1
         );
     }
 
@@ -2798,18 +3072,21 @@ mod tests {
             .expect("save");
 
         // created_at is second-granular; pin distinct timestamps so
-        // "latest" and list ordering are deterministic.
-        let conn = store.conn().expect("conn");
-        conn.execute(
-            "UPDATE checkpoints SET created_at = 100 WHERE checkpoint_id = 'cp1'",
-            [],
-        )
-        .expect("pin cp1 timestamp");
-        conn.execute(
-            "UPDATE checkpoints SET created_at = 200 WHERE checkpoint_id = 'cp2'",
-            [],
-        )
-        .expect("pin cp2 timestamp");
+        // "latest" and list ordering are deterministic. The guard is scoped:
+        // a store call under a live guard would deadlock on the mutex.
+        {
+            let conn = store.conn().expect("conn");
+            conn.execute(
+                "UPDATE checkpoints SET created_at = 100 WHERE checkpoint_id = 'cp1'",
+                [],
+            )
+            .expect("pin cp1 timestamp");
+            conn.execute(
+                "UPDATE checkpoints SET created_at = 200 WHERE checkpoint_id = 'cp2'",
+                [],
+            )
+            .expect("pin cp2 timestamp");
+        }
 
         let latest = store
             .load_checkpoint("t-cp", None)
@@ -2876,14 +3153,17 @@ mod tests {
 
         // Plant a row with corrupt state_json, as a partial write or manual
         // edit could leave behind. Reads must fail rather than silently
-        // substituting Null.
-        let conn = store.conn().expect("conn");
-        conn.execute(
-            "INSERT INTO checkpoints(thread_id, checkpoint_id, state_json, created_at) \
-             VALUES ('t-corrupt', 'cp', 'not json', 1)",
-            [],
-        )
-        .expect("plant corrupt row");
+        // substituting Null. The guard is scoped: a store call under a live
+        // guard would deadlock on the mutex.
+        {
+            let conn = store.conn().expect("conn");
+            conn.execute(
+                "INSERT INTO checkpoints(thread_id, checkpoint_id, state_json, created_at) \
+                 VALUES ('t-corrupt', 'cp', 'not json', 1)",
+                [],
+            )
+            .expect("plant corrupt row");
+        }
 
         assert!(store.load_checkpoint("t-corrupt", Some("cp")).is_err());
         assert!(store.load_checkpoint("t-corrupt", None).is_err());
