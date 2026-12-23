@@ -141,9 +141,10 @@ impl<'a> ChatHistory for SessionChatHistory<'a> {
         self.session.add_message(message);
         // Best-effort UI refresh (slice 20 §E). `try_send` (sync, not
         // `.await`) because `ChatHistory::push` is a sync trait method.
-        // Drop-on-full is acceptable: the post-turn `TurnComplete` carries the
-        // final transcript, and `handle_send_message` keeps its
-        // `emit_session_updated` pre-turn for a guaranteed refresh.
+        // Drop-on-full is acceptable: `handle_send_message` keeps a reliable
+        // `emit_session_updated` both pre-turn and right before `TurnComplete`
+        // — the turn-end one is what a host's session write-back reads
+        // (`TurnComplete` itself carries no transcript).
         if let Some(tx) = &self.event_tx {
             let _ = tx.try_send(Event::SessionUpdated {
                 session_id: self.session.id.clone(),

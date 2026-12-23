@@ -2352,6 +2352,13 @@ impl Engine {
         // journal must never trail it.
         self.flush_journal().await;
 
+        // The host's transcript view is the last `SessionUpdated` it read,
+        // and the mid-turn ones are `try_send` — dropped whenever the event
+        // channel fills with a long stream. This reliable send is the one
+        // guaranteed refresh of the settled transcript, and it precedes
+        // `TurnComplete`, on which hosts write the session snapshot.
+        self.emit_session_updated().await;
+
         // Emit turn complete event — after all post-turn bookkeeping so
         // the terminal is immediately responsive when the UI receives it.
         // The in-flight flag clears first (TODO-69): a frontend pumping on
