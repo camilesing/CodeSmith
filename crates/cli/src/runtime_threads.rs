@@ -3273,8 +3273,7 @@ fn prompt_text(message: &Message) -> Option<String> {
                 // "latest user message" extraction skips the same prefix.
                 // Not a prompt: one must never open a projected turn.
                 let prompt = extract_user_prompt(text);
-                (!prompt.is_empty() && !prompt.starts_with(RUNTIME_EVENT_PREFIX))
-                    .then_some(prompt)
+                (!prompt.is_empty() && !prompt.starts_with(RUNTIME_EVENT_PREFIX)).then_some(prompt)
             }
             _ => None,
         })
