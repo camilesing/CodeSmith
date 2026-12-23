@@ -288,12 +288,6 @@ const CSS = `
   color: var(--dsw-alias-label-tertiary); font-size: 12px; line-height: 18px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.cds-ov-card-state { color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px; }
-/* The status words ride the card's accessible name only; the dot carries the visual. */
-.cds-ov-card-sr {
-  position: absolute; width: 1px; height: 1px; overflow: hidden;
-  clip: rect(0 0 0 0); white-space: nowrap;
-}
 .cds-ov-more-anchor { flex: none; display: inline-flex; }
 .cds-ov-more {
   display: inline-flex; align-items: center; justify-content: center;
@@ -505,7 +499,10 @@ export function create(load: Load): { inject: string[]; apply: (ctx: PluginConte
             key: 'main',
             type: 'button',
             className: 'cds-ov-card-main',
-            'aria-label': openLabel,
+            // `aria-label` names the button to the exclusion of its contents,
+            // so the status word rides the label itself: the dot carries the
+            // visual, this carries it to a screen reader.
+            'aria-label': `${openLabel} · ${stateLabel}`,
             title: card.title,
             onClick: () => { ctx.uiWorkspace.openSession(card.id) },
           },
@@ -515,7 +512,6 @@ export function create(load: Load): { inject: string[]; apply: (ctx: PluginConte
             { className: 'cds-ov-card-body' },
             React.createElement('span', { className: 'cds-ov-card-title' }, card.title),
             React.createElement('span', { className: 'cds-ov-card-meta' }, `${card.workspace} · ${relativeLabel(card.updatedAt, now, t)}`),
-            React.createElement('span', { className: 'cds-ov-card-sr' }, stateLabel),
           ),
         )
         if (group !== 'ended') return React.createElement('div', { className: 'cds-ov-card' }, main)
