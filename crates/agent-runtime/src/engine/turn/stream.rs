@@ -472,7 +472,9 @@ enum StreamReduceOutcome {
     /// then died mid-flight. The partial content assembled so far is available
     /// — the caller should surface it (not retry), matching production's
     /// `any_content_received` guard (`handle_deepseek_turn`: once the user has
-    /// seen output, retrying double-bills and loses the partial turn).
+    /// seen output, retrying double-bills and loses the partial turn). One
+    /// exception: reasoning-only content that tripped the repetition guard is
+    /// discarded and re-issued (see the `Partial` arm).
     Partial {
         content: Vec<ContentBlock>,
         stop_reason: Option<String>,
@@ -978,7 +980,8 @@ impl HostAgentExecutor {
                                 // The delta still reaches the UI (the user
                                 // sees what tripped the guard), then a loop
                                 // aborts into the `Partial` path — reasoning
-                                // only, so the turn ends on the error.
+                                // only, so the round discards it and re-issues
+                                // the request within the retry budget.
                                 let looping = repetition.push(&thinking);
                                 self.callback
                                     .on_stream_delta(&StreamDelta::Thinking {
@@ -1204,9 +1207,11 @@ impl HostAgentExecutor {
     /// capacity recovery.
     ///
     /// Drives `create_message_stream` + [`reduce_stream`] with a bounded
-    /// transparent-retry loop. Only `StreamReduceOutcome::Empty` (the stream
-    /// died before any content was produced) is eligible for retry — `Complete`
-    /// and `Partial` both surface immediately. This closes the
+    /// transparent-retry loop. `StreamReduceOutcome::Empty` (the stream died
+    /// before any content was produced) is eligible for retry — `Complete`
+    /// and `Partial` both surface immediately, except a reasoning-only
+    /// `Partial` that tripped the repetition guard, which is discarded and
+    /// re-issued on the same budget. This closes the
     /// `accumulate_stream` bail-on-error gap: the old CORE reducer dropped
     /// partial blocks on the first erroring item, so the executor retried even
     /// when production would ship partial content (it tracks
@@ -1426,6 +1431,64 @@ impl HostAgentExecutor {
                             usage,
                         });
                     }
+                    // What came out decides how it ends. Sendable content
+                    // (text or a tool call) is surfaced below and the turn
+                    // continues from it. A stream that died with only
+                    // reasoning — or nothing — has nothing to surface, and
+                    // ending on `NoToolCalls` would record the turn as a
+                    // clean completion (seen live: a GLM-5.4 turn whose
+                    // reasoning stream died read `completed` with zero
+                    // output). The reasoning already streamed to the UI stays
+                    // visible; the turn ends on the error instead — its usage
+                    // counts.
+                    let sendable = content.iter().any(|block| {
+                        matches!(
+                            block,
+                            ContentBlock::Text { .. } | ContentBlock::ToolUse { .. }
+                        )
+                    });
+                    // Exception — a reasoning repetition loop with nothing
+                    // sendable: model-side degeneration, not a provider
+                    // failure. Entering the loop is a random event (a re-issue
+                    // relapses 2–4% of the time on GLM-5.4 live data), so the
+                    // looped reasoning is discarded and the SAME request
+                    // re-issued within the transparent-retry budget instead of
+                    // ending the turn. Checked BEFORE the budget reset below:
+                    // a re-issue continues this round and must keep spending
+                    // the same budget. Its tokens were billed, so the usage
+                    // counts and the failed attempt is recorded. The looped
+                    // reasoning already streamed stays on screen and the
+                    // re-issued stream's reasoning appends under the same
+                    // block index; the status line says it was discarded. Not
+                    // done here: no resend cap separate from the shared
+                    // budget; text / tool-input loops stay out of scope (the
+                    // guard only reads reasoning).
+                    if !sendable
+                        && error.starts_with(ReasoningRepetitionGuard::ERROR_PREFIX)
+                        && *stream_retry_attempts < MAX_TRANSPARENT_STREAM_RETRIES
+                    {
+                        self.record_failed_attempt(
+                            step,
+                            &classify_error_message(&error),
+                            error.clone(),
+                            *stream_retry_attempts,
+                            true,
+                            attempt_started,
+                        );
+                        self.accumulate_usage_external(&usage);
+                        *stream_retry_attempts = stream_retry_attempts.saturating_add(1);
+                        crate::retry_status::start(
+                            *stream_retry_attempts,
+                            std::time::Duration::ZERO,
+                            "reasoning repetition loop",
+                        );
+                        self.emit_status(format!(
+                            "Reasoning repetition loop detected; discarding the looped reasoning and retrying ({}/{MAX_TRANSPARENT_STREAM_RETRIES})",
+                            *stream_retry_attempts
+                        ))
+                        .await;
+                        continue;
+                    }
                     // Stream died after content was received — surface the
                     // partial content, don't retry (the model has billed for
                     // output; retrying would double-bill and lose the partial
@@ -1442,26 +1505,18 @@ impl HostAgentExecutor {
                         attempt_started,
                     );
                     if *stream_retry_attempts > 0 {
-                        crate::retry_status::succeeded();
+                        // A loop that outlasted the budget reads as a failed
+                        // retry chain in the footer (like the Empty arm's
+                        // exhaustion), not as a chain that succeeded.
+                        if error.starts_with(ReasoningRepetitionGuard::ERROR_PREFIX) {
+                            crate::retry_status::failed(format!(
+                                "reasoning repetition loop: {MAX_TRANSPARENT_STREAM_RETRIES} re-issues exhausted"
+                            ));
+                        } else {
+                            crate::retry_status::succeeded();
+                        }
                     }
                     *stream_retry_attempts = 0;
-                    // What came out decides how it ends. Sendable content
-                    // (text or a tool call) is surfaced below and the turn
-                    // continues from it. A stream that died with only
-                    // reasoning — or nothing — has nothing to surface, and
-                    // ending on `NoToolCalls` would record the turn as a
-                    // clean completion (seen live: a GLM-5.4 turn whose
-                    // reasoning stream died read `completed` with zero
-                    // output). The reasoning already streamed to the UI stays
-                    // visible; the turn ends on the error instead. Still no
-                    // retry — the provider billed the reasoning — and its
-                    // usage counts.
-                    let sendable = content.iter().any(|block| {
-                        matches!(
-                            block,
-                            ContentBlock::Text { .. } | ContentBlock::ToolUse { .. }
-                        )
-                    });
                     if sendable {
                         self.emit_status(format!(
                             "Stream interrupted after partial content; surfacing what was received: {error}"

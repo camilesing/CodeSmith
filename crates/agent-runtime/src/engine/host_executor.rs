@@ -8328,26 +8328,106 @@ mod tests {
 
     /// Reasoning that re-emits its own tail is a loop (seen live: a GLM-5.4
     /// reasoning block burned the whole 131K-token output cap on one passage
-    /// 25 times). The guard aborts the stream as soon as the tail recurs,
-    /// so the turn ends on that error — no retry, the looped tokens were
-    /// billed — long before the output budget is gone.
+    /// 25 times; later, two turns of one session died mid-task on shorter
+    /// loops). The guard aborts the stream as soon as the tail recurs; the
+    /// looped reasoning is discarded and the SAME request re-issued within
+    /// the transparent-retry budget, so a clean re-issue finishes the turn
+    /// (regression: the turn used to end on the error and wait for a user
+    /// follow-up).
     #[tokio::test]
-    async fn reasoning_loop_aborts_the_stream_before_the_output_cap() {
+    async fn reasoning_loop_is_discarded_and_the_request_reissued() {
         let tools = Arc::new(ToolSet::new());
         let mut sess = fresh_session();
         let mut history = SessionChatHistory::new(&mut sess);
         let (tx, mut rx) = mpsc::channel(256);
         let callback: Arc<dyn Callback> = Arc::new(codesmith_agent::callback::NoopCallback);
 
-        // One passage re-emitted twenty times (~20 KB), then — never
-        // reached — a text answer and a clean end.
+        // Round 1: one passage re-emitted twenty times (~20 KB), then — never
+        // reached — a text answer and a clean end. Round 2: a clean answer.
         let passage =
             "Let me check the signature first; let me confirm the runAs signature before editing. "
                 .repeat(10);
-        let mut round = thinking_block(0, &passage.repeat(20));
-        round.extend(text_block(1, "never reached"));
-        round.extend(finish("end_turn"));
-        let mock = Arc::new(MockLlm::with_rounds(vec![MockRound::Events(round)]));
+        let mut looping = thinking_block(0, &passage.repeat(20));
+        looping.extend(text_block(1, "never reached"));
+        looping.extend(finish("end_turn"));
+        let mut clean = text_block(0, "recovered answer");
+        clean.extend(finish("end_turn"));
+        let mock = Arc::new(MockLlm::with_rounds(vec![
+            MockRound::Events(looping),
+            MockRound::Events(clean),
+        ]));
+
+        let executor = HostAgentExecutor::new(
+            mock.clone(),
+            tools,
+            callback,
+            AgentExecutorConfig::default(),
+            Some(tx),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+        );
+
+        executor
+            .run(&mut history, "go".to_string())
+            .await
+            .expect("a looping reasoning block is discarded and the request re-issued");
+        assert_eq!(
+            mock.requests().len(),
+            2,
+            "the looped round is re-issued once"
+        );
+        assert_eq!(
+            mock.requests()[0],
+            mock.requests()[1],
+            "the re-issue is the SAME request — nothing from the looped round enters the history"
+        );
+        assert_eq!(
+            history.len(),
+            2,
+            "only the clean answer lands: [user, assistant]"
+        );
+        let msgs = statuses(&drain(&mut rx));
+        assert!(
+            msgs.iter().any(|m| m.contains(
+                "Reasoning repetition loop detected; discarding the looped reasoning and retrying (1/3)"
+            )),
+            "expected the loop retry status, got: {msgs:?}"
+        );
+        assert!(
+            !msgs.iter().any(|m| m.contains("ending the turn")),
+            "the turn must not be ended on the first loop: {msgs:?}"
+        );
+    }
+
+    /// The re-issue shares the transparent-retry budget: a model that loops
+    /// on every attempt gets `MAX_TRANSPARENT_STREAM_RETRIES` re-issues, then
+    /// the loop error ends the turn (no endless discard-and-resend).
+    #[tokio::test]
+    async fn reasoning_loop_exhausts_retry_budget_then_fails() {
+        let tools = Arc::new(ToolSet::new());
+        let mut sess = fresh_session();
+        let mut history = SessionChatHistory::new(&mut sess);
+        let (tx, mut rx) = mpsc::channel(256);
+        let callback: Arc<dyn Callback> = Arc::new(codesmith_agent::callback::NoopCallback);
+
+        let passage =
+            "Let me check the signature first; let me confirm the runAs signature before editing. "
+                .repeat(10);
+        let looping = || {
+            let mut round = thinking_block(0, &passage.repeat(20));
+            round.extend(finish("end_turn"));
+            MockRound::Events(round)
+        };
+        let rounds = 1 + crate::engine::streaming::MAX_TRANSPARENT_STREAM_RETRIES as usize;
+        let mock = Arc::new(MockLlm::with_rounds(
+            (0..rounds).map(|_| looping()).collect(),
+        ));
 
         let executor = HostAgentExecutor::new(
             mock.clone(),
@@ -8368,15 +8448,15 @@ mod tests {
         let err = executor
             .run(&mut history, "go".to_string())
             .await
-            .expect_err("a looping reasoning block ends the turn on the error");
+            .expect_err("a loop on every re-issue ends the turn on the error");
         assert!(
             err.to_string().contains("reasoning repetition loop"),
             "the error should name the loop: {err}"
         );
         assert_eq!(
             mock.requests().len(),
-            1,
-            "no retry — the looped tokens were billed"
+            rounds,
+            "initial request + one re-issue per retry budget slot"
         );
         assert_eq!(history.len(), 1, "nothing sendable to persist: [user] only");
         let msgs = statuses(&drain(&mut rx));
@@ -8384,7 +8464,7 @@ mod tests {
             msgs.iter().any(|m| m.contains(
                 "Stream interrupted before any answer or tool call (reasoning repetition loop"
             )),
-            "expected the loop status, got: {msgs:?}"
+            "expected the turn-ending loop status once the budget is spent, got: {msgs:?}"
         );
     }
 

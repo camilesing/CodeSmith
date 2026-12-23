@@ -101,7 +101,10 @@ impl LoopGuard {
 /// of the buffer, so every other occurrence is a re-emission of what is
 /// being emitted now. A passage repeated fewer times and then left behind
 /// (a sentence muttered six times inside an otherwise productive stream, also
-/// seen live) stays under the threshold.
+/// seen live) stays under the threshold. On detection the stream is aborted
+/// into the round's `Partial` path, where the looped reasoning is discarded
+/// and the request re-issued within the transparent-retry budget (it was
+/// billed, so its usage still counts).
 #[derive(Debug, Default)]
 pub(crate) struct ReasoningRepetitionGuard {
     window: String,
@@ -143,10 +146,15 @@ impl ReasoningRepetitionGuard {
         self.window.match_indices(needle).count() >= Self::REPEAT_THRESHOLD
     }
 
+    /// Leading words of [`Self::error`]: the stream round's `Partial` arm
+    /// recognizes a loop by them (the reducer hands the error over as text).
+    pub(crate) const ERROR_PREFIX: &'static str = "reasoning repetition loop";
+
     /// The stream error for a detected loop, with the numbers that fired.
     pub(crate) fn error(&self) -> String {
         format!(
-            "reasoning repetition loop: the last {} bytes of reasoning recurred {}+ times within {} KiB; aborting the stream",
+            "{}: the last {} bytes of reasoning recurred {}+ times within {} KiB; aborting the stream",
+            Self::ERROR_PREFIX,
             Self::NEEDLE_BYTES,
             Self::REPEAT_THRESHOLD,
             Self::WINDOW_BYTES / 1024
