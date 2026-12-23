@@ -29,7 +29,6 @@
 //!   `/v1/threads/summary`) and `session_catalog` (the saved-session listing
 //!   cache, rebuilt by the next `sessions list` / `/sessions` / ACP
 //!   `session/list`, or ahead of time by `codesmith update-inner`).
-//!   [`reset_derived`](StateStore::reset_derived) empties exactly these.
 //! - **Authored, not to be lost** — a user or the runtime wrote them and no
 //!   file regenerates them: `available_models` (the desktop Models page's
 //!   catalog, which `main_model` resolution reads) and `jobs` (the
@@ -43,9 +42,9 @@
 //!   no model, so no assistant output is ever stored. No transcript path
 //!   reads them (the REPL resumes from `SavedSession` files and the journal;
 //!   runtime-API threads write session snapshots). They are not derived from
-//!   anything either — the app-server keeps no other copy — so
-//!   `reset_derived` leaves them alone; whether that surface should persist
-//!   through the `SessionStore` seam instead is recorded in `docs/ISSUES.md`
+//!   anything either — the app-server keeps no other copy, so nothing can
+//!   rebuild them; whether that surface should persist through the
+//!   `SessionStore` seam instead is recorded in `docs/ISSUES.md`
 //!   ("Persistence pain points").
 //!
 //! Recording-layer role (one of four layers; each owning module states its
@@ -1720,32 +1719,6 @@ impl StateStore {
         Ok(())
     }
 
-    /// Empty the derived tables — the desktop hot-list index and the session
-    /// catalog — in one transaction. Nothing else moves: the authored tables
-    /// (`available_models`, `jobs`) and the app-server's thread records are
-    /// untouched (see the module's "Table roles"). Nothing is re-indexed
-    /// here either: both indexes read as never written afterwards, and the
-    /// next listing rebuilds what it needs, exactly as on a fresh database
-    /// (`codesmith update-inner` rebuilds the catalog ahead of time). The
-    /// recovery move for a corrupt or suspicious index; a corrupt
-    /// *database* still needs the file deleted, which costs the authored
-    /// rows too.
-    pub fn reset_derived(&self) -> Result<()> {
-        let mut conn = self.conn()?;
-        let tx = conn
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .context("failed to begin derived-table reset transaction")?;
-        tx.execute("DELETE FROM workspace_recent_session", [])
-            .context("failed to clear workspace_recent_session")?;
-        tx.execute("DELETE FROM workspace_index", [])
-            .context("failed to clear workspace_index")?;
-        tx.execute("DELETE FROM session_catalog", [])
-            .context("failed to clear session_catalog")?;
-        tx.commit()
-            .context("failed to commit derived-table reset")?;
-        Ok(())
-    }
-
     /// The whole catalog, newest session first. `None` when it has never been
     /// written (the caller builds it from the store).
     pub fn session_catalog(&self) -> Result<Option<Vec<SessionCatalogEntry>>> {
@@ -2636,97 +2609,6 @@ mod tests {
         );
     }
 
-    /// `reset_derived` empties the two derived indexes and nothing else: the
-    /// authored tables and the app-server's thread records survive, and the
-    /// indexes read as never written, so the next listing rebuilds them.
-    #[test]
-    fn reset_derived_clears_the_indexes_and_keeps_everything_else() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let store = StateStore::open(Some(tmp.path().join("state.db"))).expect("open");
-        store.upsert_thread(&test_thread("t-kept")).expect("upsert");
-        store
-            .append_message("t-kept", "user", "kept", None)
-            .expect("append");
-        store
-            .upsert_job(&JobStateRecord {
-                id: "j-kept".to_string(),
-                name: "job".to_string(),
-                status: JobStateStatus::Queued,
-                progress: None,
-                detail: None,
-                created_at: 1,
-                updated_at: 1,
-            })
-            .expect("job");
-        store
-            .replace_available_models(
-                "deepseek",
-                &[AvailableModel {
-                    provider: String::new(),
-                    model_id: "deepseek-v4-pro".to_string(),
-                    display_name: None,
-                    context_window: None,
-                    vision: false,
-                    position: 0,
-                    updated_at: 0,
-                }],
-            )
-            .expect("models");
-        store
-            .replace_workspace_index(
-                &[IndexedWorkspace {
-                    workspace: "/ws".to_string(),
-                    session_count: 1,
-                    last_session_updated_at: 900,
-                    indexed_at: 1_000,
-                    recent_sessions: vec![indexed_session("s1", 900)],
-                }],
-                1_000,
-            )
-            .expect("index");
-        store
-            .replace_session_catalog(
-                &[SessionCatalogEntry {
-                    session_id: "s1".to_string(),
-                    workspace: "/ws".to_string(),
-                    archived: false,
-                    created_at: 1,
-                    updated_at: 900,
-                    title: "one".to_string(),
-                    model: "m".to_string(),
-                    message_count: 2,
-                    snapshot_mtime_ms: 10,
-                    snapshot_size: 20,
-                    metadata_json: "{}".to_string(),
-                }],
-                1_000,
-            )
-            .expect("catalog");
-
-        store.reset_derived().expect("reset");
-
-        assert!(
-            store.workspace_index().expect("index").is_none(),
-            "the hot-list index reads as never written"
-        );
-        assert!(
-            store.session_catalog().expect("catalog").is_none(),
-            "the session catalog reads as never written"
-        );
-        assert!(store.get_thread("t-kept").expect("thread").is_some());
-        assert_eq!(
-            store.list_messages("t-kept", None).expect("messages").len(),
-            1
-        );
-        assert!(store.get_job("j-kept").expect("job").is_some());
-        assert_eq!(
-            store
-                .available_models_for("deepseek")
-                .expect("models")
-                .len(),
-            1
-        );
-    }
 
     #[test]
     fn session_catalog_migrates_a_v3_database() {

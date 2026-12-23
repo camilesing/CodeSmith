@@ -69,8 +69,8 @@ in the top-level and `docs/` markdown resolvable, and the JSON Schemas under
   last-write-win). `codesmith-state` (`~/.codesmith/state.db`, one
   long-lived connection) is a query index plus two authored tables — the
   desktop's model catalog and the app-server's job records — and states each
-  table's role in its module docs; `reset_derived` empties only the indexes.
-  A per-session **catalog** (state.db v4, `cli/src/session_catalog.rs`)
+  table's role in its module docs. A per-session **catalog** (state.db v4,
+  `cli/src/session_catalog.rs`)
   caches each snapshot's metadata for every listing surface — the CLI's
   `sessions list` / resume picker / ACP `session/list` and the runtime API's
   `/v1/threads`, `/v1/threads/summary` and `/v1/sessions`: the files stay

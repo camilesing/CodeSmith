@@ -55,9 +55,9 @@ Subscription / Assignment / Executor / Channel，逐一钉到本仓库拥有它�
   （`origin = "subagent"`）不保留保存会话。已知限制：每会话单写者（CLI
   与 serve 进程同时恢复一个对话时以最后写入者为准）。`codesmith-state`
   （`~/.codesmith/state.db`，一条长连接）是查询索引加两张 authored 表——桌面
-  的模型目录与 app-server 的作业记录——各表角色在其模块文档里标明；
-  `reset_derived` 只清索引。按会话的**目录**（state.db v4，
-  `cli/src/session_catalog.rs`）为每个列表界面缓存每个快照的元数据——CLI 的
+  的模型目录与 app-server 的作业记录——各表角色在其模块文档里标明。
+  按会话的**目录**（state.db v4，`cli/src/session_catalog.rs`）为每个列表界面
+  缓存每个快照的元数据——CLI 的
   `sessions list` / 恢复选择器 / ACP `session/list`，以及 runtime API 的
   `/v1/threads`、`/v1/threads/summary` 与 `/v1/sessions`：文件仍是权威记录，
   列表在快照变化时重建它，`codesmith update-inner`——`update` 在新二进制上

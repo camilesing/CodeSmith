@@ -479,13 +479,13 @@ was removed — the line-REPL has no `tui.toml` keymap surface, and
   assistant output is ever stored. No transcript path reads them (the REPL
   resumes from `SavedSession` files and the journal; runtime-API threads write
   session snapshots), and the app-server keeps no other copy, so nothing can
-  rebuild them: `StateStore::reset_derived` leaves them alone and the module
-  docs list them as their own role. Recommendation: either retire the
-  app-server's thread persistence in favour of the `SessionStore` seam the
-  runtime-API threads use (one snapshot per completed turn, listings from the
-  session catalog), after which the four tables and `ThreadManager` go, or —
-  if the v2 protocol stays as is — keep them documented as that surface's
-  record with the authored tables' backup semantics. Either way the
-  app-server's `Runtime::handle_thread` / `handle_prompt` lock
-  `thread_manager` and write SQLite inline on the Tokio runtime; they belong
-  under `spawn_blocking` like every other `StateStore` caller.
+  rebuild them; the module docs list them as their own role. Recommendation:
+  either retire the app-server's thread persistence in favour of the
+  `SessionStore` seam the runtime-API threads use (one snapshot per completed
+  turn, listings from the session catalog), after which the four tables and
+  `ThreadManager` go, or — if the v2 protocol stays as is — keep them
+  documented as that surface's record with the authored tables' backup
+  semantics. Either way the app-server's `Runtime::handle_thread` /
+  `handle_prompt` lock `thread_manager` and write SQLite inline on the Tokio
+  runtime; they belong under `spawn_blocking` like every other `StateStore`
+  caller.
