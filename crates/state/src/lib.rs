@@ -1767,6 +1767,11 @@ impl StateStore {
     /// Fresh means the same session ids with the same (mtime, size) on both
     /// sides: a snapshot rewritten since the catalog was written, a file the
     /// catalog has never seen, and a row whose file is gone are each stale.
+    ///
+    /// A catalog with no rows — never written, or written over an empty
+    /// store, which `MAX(indexed_at)` cannot tell apart — mirrors an empty
+    /// `on_disk` and nothing else: fresh with nothing to list, stale as soon
+    /// as a file appears.
     pub fn session_catalog_is_fresh(&self, on_disk: &[SessionCatalogStamp]) -> Result<bool> {
         type Stamp = (String, i64, i64);
         let flatten = |stamp: &SessionCatalogStamp| {
@@ -1783,7 +1788,7 @@ impl StateStore {
             })
             .context("failed to read session catalog stamp")?;
         if written.is_none() {
-            return Ok(false);
+            return Ok(on_disk.is_empty());
         }
         let mut stmt = conn
             .prepare("SELECT session_id, snapshot_mtime_ms, snapshot_size FROM session_catalog")
@@ -2534,9 +2539,20 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let store = StateStore::open(Some(tmp.path().join("state.db"))).expect("open");
         assert_eq!(store.user_version().expect("version"), 4);
-        // Never written: the caller builds it from the store.
+        // Never written: the caller builds it from the store. With nothing on
+        // disk there is nothing to build — an absent catalog mirrors an empty
+        // store; a file the catalog never saw is stale.
         assert!(store.session_catalog().expect("catalog").is_none());
-        assert!(!store.session_catalog_is_fresh(&[]).expect("fresh"));
+        assert!(store.session_catalog_is_fresh(&[]).expect("fresh"));
+        assert!(
+            !store
+                .session_catalog_is_fresh(&[SessionCatalogStamp {
+                    session_id: "s0".to_string(),
+                    snapshot_mtime_ms: 1,
+                    snapshot_size: 1,
+                }])
+                .expect("stale")
+        );
 
         let entry = |id: &str, title: &str, updated_at: i64| SessionCatalogEntry {
             session_id: id.to_string(),
@@ -2607,8 +2623,19 @@ mod tests {
                 .session_catalog_is_fresh(&[stamp("s1", 10, 20)])
                 .expect("fresh")
         );
-    }
 
+        // Written over an empty store, the catalog reads as never written
+        // (`MAX(indexed_at)` is NULL) and still counts as fresh: an empty
+        // mirror of an empty directory, not a rebuild on every listing.
+        store.replace_session_catalog(&[], 300).expect("emptied");
+        assert!(store.session_catalog().expect("catalog").is_none());
+        assert!(store.session_catalog_is_fresh(&[]).expect("fresh"));
+        assert!(
+            !store
+                .session_catalog_is_fresh(&[stamp("s2", 10, 20)])
+                .expect("stale")
+        );
+    }
 
     #[test]
     fn session_catalog_migrates_a_v3_database() {

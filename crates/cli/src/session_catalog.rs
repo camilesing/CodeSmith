@@ -26,7 +26,7 @@ use std::io;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result};
 use codesmith_session::store::{FileSessionStore, SessionMetadata};
 use codesmith_state::{SessionCatalogEntry, SessionCatalogStamp, StateStore};
 
@@ -59,18 +59,17 @@ pub(crate) fn list_sessions_with(
 }
 
 /// The catalog's answer when it can give one: its rows when fresh, a rebuild
-/// when not.
+/// when not. A fresh catalog with no rows is the empty store's mirror (no
+/// rows reads as never written), so the answer is empty rather than a scan.
 fn serve_from_catalog(
     store: &FileSessionStore,
     state: &StateStore,
 ) -> Result<Vec<SessionMetadata>> {
     if is_fresh(store, state)? {
-        state
-            .session_catalog()?
-            .ok_or_else(|| {
-                anyhow!("the session catalog vanished between the freshness check and the read")
-            })
-            .and_then(decode)
+        match state.session_catalog()? {
+            Some(entries) => decode(entries),
+            None => Ok(Vec::new()),
+        }
     } else {
         rebuild(store, state)
     }
