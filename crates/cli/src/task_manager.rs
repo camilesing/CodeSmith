@@ -1746,8 +1746,9 @@ pub(crate) async fn migrate_legacy_nested_home() {
 }
 
 /// Blocking body of [`migrate_legacy_nested_home`], over an explicit CodeSmith
-/// home.
-fn migrate_nested_home(home: &Path) {
+/// home. Returns whether a legacy directory was there to merge. Also run by
+/// `codesmith update-inner`, ahead of anything that opens these directories.
+pub(crate) fn migrate_nested_home(home: &Path) -> bool {
     let legacy = home.join(codesmith_config::CODESMITH_APP_DIR);
     // `$HOME/.codesmith` is the default home, never a legacy nesting: with
     // `CODESMITH_HOME=$HOME` it is `<home>/.codesmith` as well, and its
@@ -1755,21 +1756,21 @@ fn migrate_nested_home(home: &Path) {
     if dirs::home_dir()
         .is_some_and(|user_home| legacy == user_home.join(codesmith_config::CODESMITH_APP_DIR))
     {
-        return;
+        return false;
     }
     match std::fs::symlink_metadata(&legacy) {
         Ok(meta) if meta.is_dir() => {}
         // Absent on every start after the migration; a symlink is not ours to
         // walk into.
-        Ok(_) => return,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return,
+        Ok(_) => return false,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return false,
         Err(err) => {
             tracing::warn!(
                 %err,
                 legacy = %legacy.display(),
                 "legacy nested-home migration could not read the legacy directory; its data stays where it is"
             );
-            return;
+            return false;
         }
     }
     for sub in LEGACY_NESTED_SUBDIRS {
@@ -1777,6 +1778,7 @@ fn migrate_nested_home(home: &Path) {
     }
     // Succeeds only while nothing is left: unknown entries keep the directory.
     let _ = std::fs::remove_dir(&legacy);
+    true
 }
 
 /// Move every entry of `from` that `to` lacks; where both hold a directory of

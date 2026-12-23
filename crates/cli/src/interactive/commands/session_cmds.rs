@@ -419,7 +419,7 @@ fn load_by_prefix(value: &str) -> anyhow::Result<bool> {
 /// The newest session whose title contains `needle`, if any.
 fn find_session_by_name(needle: &str) -> Option<String> {
     let manager = FileSessionStore::default_location().ok()?;
-    let sessions = manager.list_sessions().ok()?;
+    let sessions = crate::session_catalog::list_sessions(&manager).ok()?;
     let needle = needle.to_ascii_lowercase();
     sessions
         .into_iter()
@@ -669,8 +669,7 @@ pub async fn sessions(state: &ReplState, arg: Option<&str>) {
             FileSessionStore::default_location()
                 .map_err(|err| format!("could not open the session store: {err}"))
                 .and_then(|manager| {
-                    manager
-                        .list_sessions()
+                    crate::session_catalog::list_sessions(&manager)
                         .map(|mut sessions| {
                             sessions.truncate(20);
                             sessions

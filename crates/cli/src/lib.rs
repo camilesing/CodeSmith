@@ -1,5 +1,7 @@
 mod metrics;
+mod session_catalog;
 mod update;
+mod update_inner;
 
 pub(crate) use codesmith_agent_runtime::auto_reasoning;
 
@@ -141,6 +143,14 @@ pub(crate) struct UpdateArgs {
     /// Proxy URL to use for update HTTP requests.
     #[arg(long, value_name = "URL")]
     proxy: Option<String>,
+}
+
+#[derive(Debug, Clone, Args)]
+pub(crate) struct UpdateInnerArgs {
+    /// Config file whose directory may still hold a legacy state.db /
+    /// events.jsonl (the same reading as `app-server --config`).
+    #[arg(long, value_name = "PATH")]
+    config: Option<std::path::PathBuf>,
 }
 
 #[derive(Debug, Clone, Args)]

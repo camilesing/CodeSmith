@@ -182,6 +182,11 @@ fn run_update_impl(beta: bool, check_only: bool, proxy_arg: Option<String>) -> R
         replace_binary(path, bytes)?;
     }
 
+    // Step 5: the new binary brings ~/.codesmith up to its own schema — the
+    // old one cannot know it. Its report prints here; a failure is loud but
+    // does not undo the update.
+    run_update_inner(&current_exe);
+
     println!(
         "\n✅ Successfully updated to {latest_tag}!\n\
          Updated binaries:\n{}\n\
@@ -195,6 +200,35 @@ fn run_update_impl(beta: bool, check_only: bool, proxy_arg: Option<String>) -> R
     );
 
     Ok(())
+}
+
+/// Run `update-inner` on the replaced binary. `false` when it could not run
+/// or reported a failure — both already printed, with the command to retry
+/// by hand.
+fn run_update_inner(binary: &Path) -> bool {
+    let name = binary
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("codesmith");
+    println!("Running post-update migrations ({name} update-inner)...");
+    match std::process::Command::new(binary)
+        .arg("update-inner")
+        .status()
+    {
+        Ok(status) if status.success() => true,
+        Ok(status) => {
+            eprintln!(
+                "warning: post-update migrations exited with {status}; run `{name} update-inner` to retry"
+            );
+            false
+        }
+        Err(err) => {
+            eprintln!(
+                "warning: could not run `update-inner` on the new binary: {err}; run `{name} update-inner` by hand"
+            );
+            false
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

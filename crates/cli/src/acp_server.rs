@@ -761,7 +761,7 @@ impl AcpServer {
         // The workspace scope canonicalizes and walks up for `.git` once
         // per session: it runs with the store read, on the blocking pool.
         let sessions = with_store(&self.store, move |store| {
-            let sessions = store.list_sessions()?;
+            let sessions = crate::session_catalog::list_sessions(store)?;
             Ok(match cwd.as_deref() {
                 Some(cwd) => sessions
                     .into_iter()

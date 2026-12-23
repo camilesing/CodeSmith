@@ -10,6 +10,12 @@
 //! - **Dynamic tools** — per-thread tool registrations.
 //! - **Available models** — the per-provider model catalog the desktop Models
 //!   page edits and the preset center's model picker lists (v3).
+//! - **Session catalog** — one row per saved session file (v4): the
+//!   `SessionMetadata` a listing surface reads, cached as the snapshot last
+//!   wrote it. Derived like the workspace index — the files stay
+//!   authoritative, `codesmith update-inner` rebuilds it ahead of time, and a
+//!   listing whose files have changed rebuilds it on the spot
+//!   (`cli/src/session_catalog.rs`).
 //!
 //! Recording-layer role (one of four layers; each owning module states its
 //! role): this store is a **query index** for the app-server and background
@@ -290,6 +296,14 @@ impl StateStore {
         &self.db_path
     }
 
+    /// The schema version the database carries (`PRAGMA user_version`),
+    /// after [`open`](Self::open) applied every pending step.
+    pub fn user_version(&self) -> Result<u32> {
+        let conn = self.conn()?;
+        conn.query_row("PRAGMA user_version;", [], |row| row.get(0))
+            .context("failed to read schema user_version")
+    }
+
     fn conn(&self) -> Result<Connection> {
         let conn = Connection::open(&self.db_path)
             .with_context(|| format!("failed to open state db {}", self.db_path.display()))?;
@@ -500,6 +514,36 @@ impl StateStore {
             .context("failed to initialize available models schema")?;
             conn.pragma_update(None, "user_version", 3)
                 .context("failed to set schema user_version to 3")?;
+        }
+        // v4: the session catalog (see `SessionCatalogEntry`). Derived and
+        // re-queryable like v2's workspace index — the saved-session files
+        // stay authoritative — but one row per session, with the snapshot's
+        // (mtime, size) as its generation.
+        if user_version < 4 {
+            let conn = self.conn()?;
+            conn.execute_batch(
+                r#"
+                CREATE TABLE IF NOT EXISTS session_catalog (
+                    session_id TEXT PRIMARY KEY,
+                    workspace TEXT NOT NULL,
+                    archived INTEGER NOT NULL DEFAULT 0,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    title TEXT NOT NULL,
+                    model TEXT NOT NULL,
+                    message_count INTEGER NOT NULL DEFAULT 0,
+                    snapshot_mtime_ms INTEGER NOT NULL,
+                    snapshot_size INTEGER NOT NULL,
+                    metadata_json TEXT NOT NULL,
+                    indexed_at INTEGER NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_session_catalog_workspace
+                    ON session_catalog(workspace, updated_at DESC);
+                "#,
+            )
+            .context("failed to initialize session catalog schema")?;
+            conn.pragma_update(None, "user_version", 4)
+                .context("failed to set schema user_version to 4")?;
         }
         Ok(())
     }
@@ -1563,6 +1607,133 @@ impl StateStore {
             sessions.iter().map(|(id, _)| id.as_str()).collect();
         Ok(indexed_ids.iter().all(|id| on_disk.contains(id.as_str())))
     }
+
+    /// Replace the whole session catalog with `entries` in one transaction;
+    /// rows for sessions no longer on disk vanish with it. Whole-index like
+    /// [`replace_workspace_index`](Self::replace_workspace_index): the caller
+    /// rebuilt the full list from the store, and a partial update would need a
+    /// second merge path for no observable gain.
+    pub fn replace_session_catalog(
+        &self,
+        entries: &[SessionCatalogEntry],
+        indexed_at: i64,
+    ) -> Result<()> {
+        let mut conn = self.conn()?;
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .context("failed to begin session catalog transaction")?;
+        tx.execute("DELETE FROM session_catalog", [])
+            .context("failed to clear session_catalog")?;
+        for entry in entries {
+            tx.execute(
+                "INSERT INTO session_catalog
+                    (session_id, workspace, archived, created_at, updated_at, title, model,
+                     message_count, snapshot_mtime_ms, snapshot_size, metadata_json, indexed_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                params![
+                    entry.session_id,
+                    entry.workspace,
+                    bool_to_i64(entry.archived),
+                    entry.created_at,
+                    entry.updated_at,
+                    entry.title,
+                    entry.model,
+                    entry.message_count,
+                    entry.snapshot_mtime_ms,
+                    entry.snapshot_size,
+                    entry.metadata_json,
+                    indexed_at,
+                ],
+            )
+            .with_context(|| format!("failed to catalog session {}", entry.session_id))?;
+        }
+        tx.commit().context("failed to commit session catalog")?;
+        Ok(())
+    }
+
+    /// The whole catalog, newest session first. `None` when it has never been
+    /// written (the caller builds it from the store).
+    pub fn session_catalog(&self) -> Result<Option<Vec<SessionCatalogEntry>>> {
+        let conn = self.conn()?;
+        // MAX() always yields one row; an empty table yields NULL, which
+        // the Option<i64> column type reads as None (a never-written catalog).
+        let written: Option<i64> = conn
+            .query_row("SELECT MAX(indexed_at) FROM session_catalog", [], |row| {
+                row.get::<_, Option<i64>>(0)
+            })
+            .context("failed to read session catalog stamp")?;
+        if written.is_none() {
+            return Ok(None);
+        }
+        let mut stmt = conn
+            .prepare(
+                "SELECT session_id, workspace, archived, created_at, updated_at, title, model,
+                        message_count, snapshot_mtime_ms, snapshot_size, metadata_json
+                 FROM session_catalog
+                 ORDER BY updated_at DESC, session_id",
+            )
+            .context("failed to prepare session_catalog read")?;
+        let entries = stmt
+            .query_map([], |row| {
+                Ok(SessionCatalogEntry {
+                    session_id: row.get(0)?,
+                    workspace: row.get(1)?,
+                    archived: i64_to_bool(row.get(2)?),
+                    created_at: row.get(3)?,
+                    updated_at: row.get(4)?,
+                    title: row.get(5)?,
+                    model: row.get(6)?,
+                    message_count: row.get(7)?,
+                    snapshot_mtime_ms: row.get(8)?,
+                    snapshot_size: row.get(9)?,
+                    metadata_json: row.get(10)?,
+                })
+            })
+            .context("failed to query session_catalog")?
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .context("failed to read session_catalog rows")?;
+        Ok(Some(entries))
+    }
+
+    /// Whether the catalog still mirrors the snapshot files `on_disk` lists.
+    /// Fresh means the same session ids with the same (mtime, size) on both
+    /// sides: a snapshot rewritten since the catalog was written, a file the
+    /// catalog has never seen, and a row whose file is gone are each stale.
+    pub fn session_catalog_is_fresh(&self, on_disk: &[SessionCatalogStamp]) -> Result<bool> {
+        type Stamp = (String, i64, i64);
+        let flatten = |stamp: &SessionCatalogStamp| {
+            (
+                stamp.session_id.clone(),
+                stamp.snapshot_mtime_ms,
+                stamp.snapshot_size,
+            )
+        };
+        let conn = self.conn()?;
+        let written: Option<i64> = conn
+            .query_row("SELECT MAX(indexed_at) FROM session_catalog", [], |row| {
+                row.get::<_, Option<i64>>(0)
+            })
+            .context("failed to read session catalog stamp")?;
+        if written.is_none() {
+            return Ok(false);
+        }
+        let mut stmt = conn
+            .prepare("SELECT session_id, snapshot_mtime_ms, snapshot_size FROM session_catalog")
+            .context("failed to prepare session_catalog stamps")?;
+        let indexed = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            })
+            .context("failed to query session_catalog stamps")?
+            .collect::<std::result::Result<std::collections::HashSet<Stamp>, _>>()
+            .context("failed to read session_catalog stamps")?;
+        let disk: std::collections::HashSet<Stamp> = on_disk.iter().map(flatten).collect();
+        Ok(indexed == disk)
+    }
 }
 
 /// One workspace row in the desktop hot-list index.
@@ -1597,6 +1768,40 @@ pub struct IndexedSession {
     pub updated_at: i64,
     pub latest_turn_id: Option<String>,
     pub latest_turn_status: Option<String>,
+}
+
+/// One saved session's row in the session catalog (state.db v4): the
+/// `SessionMetadata` a listing surface reads, cached as the snapshot file
+/// last wrote it, keyed by the file's (mtime, size) generation. Derived and
+/// re-queryable — the saved-session files stay authoritative.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionCatalogEntry {
+    pub session_id: String,
+    /// Workspace path the snapshot names, for scoped listings.
+    pub workspace: String,
+    pub archived: bool,
+    /// Unix seconds.
+    pub created_at: i64,
+    /// Unix seconds.
+    pub updated_at: i64,
+    pub title: String,
+    pub model: String,
+    pub message_count: i64,
+    /// The snapshot file's (mtime, size) when the row was written — the
+    /// generation [`StateStore::session_catalog_is_fresh`] compares.
+    pub snapshot_mtime_ms: i64,
+    pub snapshot_size: i64,
+    /// The whole `SessionMetadata`, serialized by the writer that read the
+    /// snapshot: a listing never re-parses a file to show one.
+    pub metadata_json: String,
+}
+
+/// One snapshot file's generation as the catalog records it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionCatalogStamp {
+    pub session_id: String,
+    pub snapshot_mtime_ms: i64,
+    pub snapshot_size: i64,
 }
 
 /// How many recent sessions each workspace keeps in the hot-list index.
@@ -2167,6 +2372,104 @@ mod tests {
         }
         let store = StateStore::open(Some(path)).expect("reopen");
         assert!(store.list_available_models().expect("list").is_empty());
+    }
+
+    #[test]
+    fn session_catalog_round_trips_and_tracks_the_files() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let store = StateStore::open(Some(tmp.path().join("state.db"))).expect("open");
+        assert_eq!(store.user_version().expect("version"), 4);
+        // Never written: the caller builds it from the store.
+        assert!(store.session_catalog().expect("catalog").is_none());
+        assert!(!store.session_catalog_is_fresh(&[]).expect("fresh"));
+
+        let entry = |id: &str, title: &str, updated_at: i64| SessionCatalogEntry {
+            session_id: id.to_string(),
+            workspace: "/ws".to_string(),
+            archived: false,
+            created_at: 1,
+            updated_at,
+            title: title.to_string(),
+            model: "m".to_string(),
+            message_count: 2,
+            snapshot_mtime_ms: 10,
+            snapshot_size: 20,
+            metadata_json: format!("{{\"id\":\"{id}\"}}"),
+        };
+        let stamp = |id: &str, mtime_ms: i64, size: i64| SessionCatalogStamp {
+            session_id: id.to_string(),
+            snapshot_mtime_ms: mtime_ms,
+            snapshot_size: size,
+        };
+        store
+            .replace_session_catalog(&[entry("s1", "one", 1), entry("s2", "two", 2)], 100)
+            .expect("replace");
+
+        let catalog = store.session_catalog().expect("catalog").expect("written");
+        assert_eq!(
+            catalog
+                .iter()
+                .map(|e| e.session_id.as_str())
+                .collect::<Vec<_>>(),
+            ["s2", "s1"]
+        );
+        assert!(catalog[0].metadata_json.contains("s2"));
+
+        // The files as indexed: fresh. A rewritten snapshot (same id, new
+        // size), a file the catalog never saw, and a row whose file is gone
+        // are each stale.
+        let on_disk = [stamp("s1", 10, 20), stamp("s2", 10, 20)];
+        assert!(store.session_catalog_is_fresh(&on_disk).expect("fresh"));
+        assert!(
+            !store
+                .session_catalog_is_fresh(&[stamp("s1", 10, 21), stamp("s2", 10, 20)])
+                .expect("stale")
+        );
+        assert!(
+            !store
+                .session_catalog_is_fresh(&[
+                    stamp("s1", 10, 20),
+                    stamp("s2", 10, 20),
+                    stamp("s3", 1, 1)
+                ])
+                .expect("stale")
+        );
+        assert!(
+            !store
+                .session_catalog_is_fresh(&[stamp("s1", 10, 20)])
+                .expect("stale")
+        );
+
+        // A rebuild replaces the whole index: s2's row goes with its file.
+        store
+            .replace_session_catalog(&[entry("s1", "one renamed", 3)], 200)
+            .expect("replace again");
+        let catalog = store.session_catalog().expect("catalog").expect("written");
+        assert_eq!(catalog.len(), 1);
+        assert_eq!(catalog[0].title, "one renamed");
+        assert!(
+            store
+                .session_catalog_is_fresh(&[stamp("s1", 10, 20)])
+                .expect("fresh")
+        );
+    }
+
+    #[test]
+    fn session_catalog_migrates_a_v3_database() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = tmp.path().join("state.db");
+        // A database from before the catalog: schema at v3, no such table.
+        {
+            let store = StateStore::open(Some(path.clone())).expect("open");
+            store
+                .conn()
+                .expect("conn")
+                .execute_batch("DROP TABLE session_catalog; PRAGMA user_version = 3;")
+                .expect("rewind");
+        }
+        let store = StateStore::open(Some(path)).expect("reopen");
+        assert_eq!(store.user_version().expect("version"), 4);
+        assert!(store.session_catalog().expect("catalog").is_none());
     }
 
     #[test]

@@ -329,6 +329,10 @@ The command prints the completion script to stdout; redirect it to a path your s
     Version,
     /// Self-update to the latest release
     Update(crate::UpdateArgs),
+    /// Run the post-update migration pass over ~/.codesmith (what `update`
+    /// runs on the new binary; safe to run by hand)
+    #[command(hide = true)]
+    UpdateInner(crate::UpdateInnerArgs),
 }
 
 #[derive(Args, Debug, Clone)]
@@ -1169,6 +1173,7 @@ pub(crate) async fn real_main() -> Result<()> {
                 Ok(())
             }
             Commands::Update(args) => crate::update::run_update(args.beta, args.check, args.proxy),
+            Commands::UpdateInner(args) => crate::update_inner::run(args.config).await,
             Commands::Models(args) => {
                 let config = load_config_from_cli(&cli)?;
                 run_models(&config, args).await
@@ -4144,7 +4149,7 @@ pub(crate) fn list_sessions(limit: usize, search: Option<String>) -> Result<()> 
     let sessions = if let Some(query) = search {
         manager.search_sessions(&query)?
     } else {
-        manager.list_sessions()?
+        crate::session_catalog::list_sessions(&manager)?
     };
 
     if sessions.is_empty() {
@@ -4693,7 +4698,7 @@ pub(crate) fn fork_session(
 
 pub(crate) fn pick_session_id() -> Result<String> {
     let manager = FileSessionStore::default_location()?;
-    let sessions = manager.list_sessions()?;
+    let sessions = crate::session_catalog::list_sessions(&manager)?;
     if sessions.is_empty() {
         bail!("No saved sessions found.");
     }

@@ -31,7 +31,8 @@ codesmith mcp list                                # list configured MCP servers
 codesmith mcp validate                            # validate MCP config/connectivity
 codesmith mcp-server                              # run dispatcher MCP stdio server
 codesmith skill link codex claude                 # 把其他 agent 的技能软链进 ~/.codesmith/skills（--dry-run 预览）
-codesmith update                                  # check for and apply binary updates
+codesmith update                                  # check for and apply binary updates; the new binary then runs `update-inner`
+codesmith update-inner                            # （隐藏）对 ~/.codesmith 的更新后迁移：旧状态文件、state.db schema、会话目录；幂等，可手动运行
 codesmith version                                 # print the CLI version (same output as --version)
 codesmith docker                                  # print the container quick start
 ```

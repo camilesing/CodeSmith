@@ -387,64 +387,105 @@ fn build_state(
 
 /// Where the app server keeps its thread database and its hook log: both
 /// under `home` (`$CODESMITH_HOME`, default `~/.codesmith/`) — `--config`
-/// selects the config file only, never the state location.
-///
-/// Earlier versions put both next to the `--config` file, or, without one,
-/// wrote the log to `.codesmith/events.jsonl` in the launch directory (the
-/// database already used the location above). A legacy file whose place under
-/// `home` is still free moves there once; one whose place is taken, or that
-/// cannot move, stays put and is reported on stderr. Nothing is overwritten.
+/// selects the config file only, never the state location. The legacy files
+/// an earlier version left elsewhere move first ([`adopt_legacy_state_files`]).
 fn state_store_paths(
     home: &Path,
     config_path: Option<&Path>,
     launch_dir: Option<&Path>,
 ) -> (PathBuf, PathBuf) {
+    adopt_legacy_state_files(home, config_path, launch_dir);
+    (home.join("state.db"), home.join("events.jsonl"))
+}
+
+/// Adopt the legacy state files an earlier app-server left outside `home`
+/// and return what moved.
+///
+/// Earlier versions put both next to the `--config` file, or, without one,
+/// wrote the log to `.codesmith/events.jsonl` in the launch directory (the
+/// database already used the home). A legacy file whose place under `home`
+/// is still free moves there once; one whose place is taken, or that cannot
+/// move, stays put and is reported on stderr. Nothing is overwritten.
+///
+/// Two callers: the app-server's own start ([`state_store_paths`]) and
+/// `codesmith update-inner`, which runs it ahead of opening the database —
+/// the order matters, since an open creates the very file that would block
+/// the move.
+pub fn adopt_legacy_state_files(
+    home: &Path,
+    config_path: Option<&Path>,
+    launch_dir: Option<&Path>,
+) -> Vec<PathBuf> {
     let state_db_path = home.join("state.db");
     let hook_log_path = home.join("events.jsonl");
     // A legacy file can only move into an existing home; `StateStore::open`
     // reports a home it cannot create.
     let _ = std::fs::create_dir_all(home);
+    let mut moved = Vec::new();
     match config_path {
         Some(config) => {
             if let Some(dir) = config.parent() {
+                let database = adopt_legacy_file(&dir.join("state.db"), &state_db_path);
+                if database == Adoption::Moved {
+                    moved.push(state_db_path.clone());
+                }
                 // The WAL holds transactions a killed process never
                 // checkpointed into `state.db`: it travels with the database,
                 // or they are lost.
-                if adopt_legacy_file(&dir.join("state.db"), &state_db_path) {
+                if database != Adoption::Left {
                     for sidecar in ["state.db-wal", "state.db-shm"] {
-                        adopt_legacy_file(&dir.join(sidecar), &home.join(sidecar));
+                        if adopt_legacy_file(&dir.join(sidecar), &home.join(sidecar))
+                            == Adoption::Moved
+                        {
+                            moved.push(home.join(sidecar));
+                        }
                     }
                 }
-                adopt_legacy_file(&dir.join("events.jsonl"), &hook_log_path);
+                if adopt_legacy_file(&dir.join("events.jsonl"), &hook_log_path) == Adoption::Moved {
+                    moved.push(hook_log_path.clone());
+                }
             }
         }
         None => {
-            if let Some(dir) = launch_dir {
-                adopt_legacy_file(&dir.join(".codesmith").join("events.jsonl"), &hook_log_path);
+            if let Some(dir) = launch_dir
+                && adopt_legacy_file(&dir.join(".codesmith").join("events.jsonl"), &hook_log_path)
+                    == Adoption::Moved
+            {
+                moved.push(hook_log_path.clone());
             }
         }
     }
-    (state_db_path, hook_log_path)
+    moved
 }
 
-/// Move the legacy file `legacy` onto `target`, and report whether the file
-/// now sits at `target`.
+/// How a legacy file stood relative to its place under the home.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Adoption {
+    /// Renamed onto `target`.
+    Moved,
+    /// Already there — `legacy` and `target` name the same file.
+    AlreadyHome,
+    /// Nothing to move, or left in place (both reported on stderr).
+    Left,
+}
+
+/// Move the legacy file `legacy` onto `target` and report how it stood.
 ///
 /// A `target` that already holds another file is never overwritten, and a
 /// `legacy` that cannot move is left in place: both print a warning, so no
 /// old state is ignored silently.
-fn adopt_legacy_file(legacy: &Path, target: &Path) -> bool {
+fn adopt_legacy_file(legacy: &Path, target: &Path) -> Adoption {
     match std::fs::metadata(legacy) {
         Ok(meta) if meta.is_file() => {}
         // Nothing to migrate (a directory of that name is not ours to move).
-        Ok(_) => return false,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return false,
+        Ok(_) => return Adoption::Left,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Adoption::Left,
         Err(err) => {
             eprintln!(
-                "warning: app-server cannot inspect the legacy {}: {err}",
+                "warning: cannot inspect the legacy {}: {err}",
                 legacy.display()
             );
-            return false;
+            return Adoption::Left;
         }
     }
     let already_home = match (legacy.canonicalize(), target.canonicalize()) {
@@ -452,27 +493,27 @@ fn adopt_legacy_file(legacy: &Path, target: &Path) -> bool {
         _ => false,
     };
     if already_home {
-        return true;
+        return Adoption::AlreadyHome;
     }
     if target.try_exists().unwrap_or(false) {
         eprintln!(
-            "warning: app-server did not move the legacy {}: {} already exists, \
+            "warning: the legacy {} was not moved: {} already exists, \
              and that is the file in use",
             legacy.display(),
             target.display()
         );
-        return false;
+        return Adoption::Left;
     }
     match std::fs::rename(legacy, target) {
-        Ok(()) => true,
+        Ok(()) => Adoption::Moved,
         Err(err) => {
             eprintln!(
-                "warning: app-server could not move the legacy {} to {}: {err}; \
+                "warning: the legacy {} could not move to {}: {err}; \
                  it was left in place",
                 legacy.display(),
                 target.display()
             );
-            false
+            Adoption::Left
         }
     }
 }

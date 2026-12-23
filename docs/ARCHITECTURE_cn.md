@@ -54,7 +54,9 @@ Subscription / Assignment / Executor / Channel，逐一钉到本仓库拥有它�
   turn/item 文件只是在线执行投影，不是第二份对话存储。子代理线程
   （`origin = "subagent"`）不保留保存会话。已知限制：每会话单写者（CLI
   与 serve 进程同时恢复一个对话时以最后写入者为准）；`codesmith-state`
-  仍是查询索引。
+  仍是查询索引。按会话的**目录**（state.db v4，`cli/src/session_catalog.rs`）
+  为各列表界面缓存每个快照的元数据：文件仍是权威记录，`codesmith
+  update-inner`——`update` 在新二进制上运行的更新后迁移——会提前重建它。
   REPL / ACP 转写的持久记录是只追加的**会话日志**
   （`session/src/journal.rs`，接缝 `SessionJournal`，文件
   提供者 `FileSessionJournal` → `<sessions>/<id>.journal.jsonl`）：引擎在

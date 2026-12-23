@@ -66,7 +66,11 @@ in the top-level and `docs/` markdown resolvable, and the JSON Schemas under
   not a second conversation store. Sub-agent threads (`origin =
   "subagent"`) keep no saved session. Known limitation: single writer per
   session (a CLI and a serve process resuming one conversation
-  last-write-win); `codesmith-state` remains a query index.
+  last-write-win); `codesmith-state` remains a query index. A per-session
+  **catalog** (state.db v4, `cli/src/session_catalog.rs`) caches each
+  snapshot's metadata for the listing surfaces: the files stay authoritative,
+  and `codesmith update-inner` — the post-update migration pass `update`
+  runs on the new binary — rebuilds it ahead of time.
   The durable record of a REPL / ACP transcript is the append-only
   **session journal** (`session/src/journal.rs`, seam
   `SessionJournal`, file provider `FileSessionJournal` →
