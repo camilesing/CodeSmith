@@ -60,6 +60,7 @@ use crate::models::{ContentBlock, Message, SystemPrompt, Usage};
 use crate::task_manager::wrap_task_manager;
 use crate::tools::plan::new_shared_plan_state;
 use crate::tools::todo::new_shared_todo_list;
+use codesmith_agent_runtime::engine::RUNTIME_EVENT_PREFIX;
 use codesmith_agent_runtime::ops::{Op, TurnPosture};
 use codesmith_agent_runtime::tool_state::goal::{
     GoalSnapshot, SharedGoalState, new_shared_goal_state, new_shared_goal_state_from_host,
@@ -3266,8 +3267,14 @@ fn prompt_text(message: &Message) -> Option<String> {
                 // is model-facing context the user never typed; strip it the way
                 // `derive_title` does, so a client replaying the turn sees what
                 // the live `user/message` carried — the user's input alone.
+                // Internal runtime events (sub-agent completions, plan
+                // reminders, result verification) ride the transcript as
+                // user-role text the person never typed — the engine's own
+                // "latest user message" extraction skips the same prefix.
+                // Not a prompt: one must never open a projected turn.
                 let prompt = extract_user_prompt(text);
-                (!prompt.is_empty()).then_some(prompt)
+                (!prompt.is_empty() && !prompt.starts_with(RUNTIME_EVENT_PREFIX))
+                    .then_some(prompt)
             }
             _ => None,
         })
@@ -6713,6 +6720,69 @@ pub(crate) mod tests {
         assert_eq!(again.title.as_deref(), Some("Renamed in UI"));
         assert_eq!(again.id, "sess_import_1");
         Ok(())
+    }
+
+    /// Found in the desktop: a plan-mode turn that spawned two sub-agents
+    /// replayed from the session as three turns, the two completion notices
+    /// rendered as user prompts between the assistant's segments. A
+    /// `<codesmith:runtime_event … visibility="internal">` user message is
+    /// runtime data the person never typed; only a person's prompt opens a
+    /// turn.
+    #[test]
+    fn saved_session_runtime_event_messages_do_not_open_a_turn() {
+        let messages = vec![
+            Message {
+                role: "user".to_string(),
+                content: vec![ContentBlock::Text {
+                    text: "question".to_string(),
+                    cache_control: None,
+                }],
+            },
+            Message {
+                role: "assistant".to_string(),
+                content: vec![ContentBlock::Text {
+                    text: "first segment".to_string(),
+                    cache_control: None,
+                }],
+            },
+            Message {
+                role: "user".to_string(),
+                content: vec![ContentBlock::Text {
+                    text: format!(
+                        "{RUNTIME_EVENT_PREFIX} kind=\"subagent_completion\" visibility=\"internal\">\nThis is an internal runtime event, not user input.\n</codesmith:runtime_event>"
+                    ),
+                    cache_control: None,
+                }],
+            },
+            Message {
+                role: "assistant".to_string(),
+                content: vec![ContentBlock::Text {
+                    text: "final answer".to_string(),
+                    cache_control: None,
+                }],
+            },
+        ];
+        let session = codesmith_session::store::create_saved_session_with_id_and_mode(
+            "sess_runtime_event".to_string(),
+            &messages,
+            "test-model",
+            std::path::Path::new("/tmp/projected"),
+            0,
+            None,
+            Some("agent"),
+        );
+        let detail = project_saved_session_detail(&session, None);
+        assert_eq!(detail.turns.len(), 1, "one prompt, one turn");
+        let kinds: Vec<TurnItemKind> = detail.items.iter().map(|item| item.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                TurnItemKind::UserMessage,
+                TurnItemKind::AgentMessage,
+                TurnItemKind::AgentMessage,
+            ],
+            "the runtime event is not a user message and splits nothing"
+        );
     }
 
     /// A saved transcript projects into the turn/item shape the desktop

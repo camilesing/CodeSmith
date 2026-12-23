@@ -99,7 +99,7 @@ use host_executor::{LspProbe, ReinjectProbe, TurnMetaProbe};
 /// reset and any other "latest user message" extraction must treat messages
 /// starting with this prefix as runtime data, never as the user's
 /// instruction — the engine appends these notes after the real query.
-pub(crate) const RUNTIME_EVENT_PREFIX: &str = "<codesmith:runtime_event";
+pub const RUNTIME_EVENT_PREFIX: &str = "<codesmith:runtime_event";
 
 /// Reason the active turn was cancelled. The token from `tokio_util`
 /// does not carry a cause, so the engine keeps a sibling latch
