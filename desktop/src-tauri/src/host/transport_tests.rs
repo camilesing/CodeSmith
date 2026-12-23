@@ -1746,6 +1746,17 @@ async fn session_follow_snapshots_the_journal_and_streams_live_status() {
     );
     let ended = wait_emit(&mut events_ws, "api-session/status").await;
     assert_eq!(ended["value"]["args"], json!(["thr_a", false]));
+    // The turn's end also dates the list row: `api-session/activity` is the
+    // only event that moves the client's `updatedAt` (the running flip does
+    // not), and this envelope carries no `ended_at`, so the stamp falls back
+    // to the bridge's clock — a positive epoch-ms integer.
+    let activity = wait_emit(&mut events_ws, "api-session/activity").await;
+    let args = &activity["value"]["args"];
+    assert_eq!(args[0], json!("thr_a"), "{activity}");
+    assert!(
+        args[1].as_i64().is_some_and(|ms| ms > 0),
+        "updatedAt must be epoch ms: {activity}"
+    );
     drop(home);
 }
 

@@ -85,6 +85,26 @@ fn session_status_frame(session_id: &str, running: bool) -> Value {
     })
 }
 
+/// One `api-session/activity` emit frame for the `$events` stream (the
+/// client's session controller listens with `(sessionId, updatedAt)`). The
+/// list row's `updatedAt` — epoch ms, which dates the row and sorts the
+/// list — moves only on this event, and only forward; the client re-pulls
+/// the list itself only on reconnect. The bridge is the only emitter.
+fn session_activity_frame(session_id: &str, updated_at_ms: i64) -> Value {
+    json!({
+        "type": "emit",
+        "event": "api-session/activity",
+        "args": [session_id, updated_at_ms],
+    })
+}
+
+/// The settled turn's `ended_at` from a `turn.completed` / `turn.failed`
+/// envelope, as epoch ms: the moment the runtime stamped the thread, taken
+/// from the envelope so the row does not depend on the bridge's own clock.
+fn turn_ended_at_ms(envelope: &Value) -> Option<i64> {
+    super::mapper::epoch_ms(envelope.pointer("/payload/turn/ended_at")?.as_str()?)
+}
+
 /// Repair a thread left in the inconsistent legacy pairing: `yolo` /
 /// `coordinator` mode with `auto_approve` off. The bridge used to PATCH only
 /// the mode when the permission default was full access, and the runtime's
@@ -311,6 +331,18 @@ pub async fn follow(
                     // its turn settled with fresh usage.
                     Some("turn.completed") | Some("turn.failed") => {
                         push_control_projection(host, &session_id).await;
+                        // The running flip above does not touch the list row's
+                        // `updatedAt`, and the client only re-pulls the list
+                        // on reconnect — so a turn that just ran must date
+                        // its row now, or the sidebar keeps showing the
+                        // session as it was before the turn.
+                        let updated_at_ms = turn_ended_at_ms(&envelope)
+                            .unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
+                        host.push_event_frame(session_activity_frame(
+                            &session_id,
+                            updated_at_ms,
+                        ))
+                        .await;
                         // The turn may have written files: the `@` index is
                         // stale until the next walk.
                         host.reference_index.invalidate();
@@ -2350,6 +2382,28 @@ pub(super) fn projection_update(session_id: &str, seq: u64, values: &Value) -> V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Found in the desktop: a session idle for a week ran a turn and the
+    /// sidebar kept dating it "7 days ago" — the row's `updatedAt` moves
+    /// only on `api-session/activity`, which the bridge never emitted. The
+    /// stamp is the envelope's own `ended_at`, not the bridge's clock.
+    #[test]
+    fn turn_end_envelope_dates_the_activity_frame() {
+        let envelope = json!({
+            "event": "turn.completed",
+            "payload": { "turn": { "id": "turn_a", "ended_at": "2026-12-23T04:41:51.019Z" } }
+        });
+        assert_eq!(turn_ended_at_ms(&envelope), Some(1_798_000_911_019));
+        assert_eq!(turn_ended_at_ms(&json!({ "event": "turn.completed" })), None);
+        assert_eq!(
+            session_activity_frame("thr_a", 1_798_000_911_019),
+            json!({
+                "type": "emit",
+                "event": "api-session/activity",
+                "args": ["thr_a", 1_798_000_911_019_i64],
+            })
+        );
+    }
 
     /// Found in the desktop: the meter added the cache buckets to
     /// `input_tokens`, which already contains them for OpenAI-compatible
