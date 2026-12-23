@@ -30,8 +30,10 @@ Tauri App (desktop/)
 ```
 
 - The frontend writes no new page UI beyond the boot assembly, the transport
-  adapter, and the first-party ticket-board header action (which renders the
-  vendored primitives); every other pixel comes from the vendored bundles.
+  adapter, and the first-party plugin rows (the ticket-board and subagent-catalog
+  header actions, the Presets settings section, and the global overview panel —
+  all rendering the vendored primitives); every other pixel comes from the
+  vendored bundles.
 - Upward: client routes → runtime_api REST (`POST /v1/threads/{id}/queue`,
   `…/steer`, `…/interrupt`, `PATCH /v1/threads/{id}`, `GET /v1/models` …).
 - Downward: the backend's SSE stream folds into client wire events and
@@ -719,6 +721,28 @@ Known limitations of the current implementation:
   turn. The client's optional `maxGoalRounds` edit is accepted only at the
   runtime's fixed cap (25); any other value is refused with `goal/rejected`
   rather than silently ignored.
+- The global overview is a first-party main panel
+  (`desktop/ui/src/overview-plugin.ts`, the fifth first-party plugin row): a
+  sidebar launcher between the Workspace browser and Automations that lists
+  every top-level session in three status columns — 待确认 (a pending
+  approval, plan review or question), 运行中 (an agent still working), 已结束
+  (everything else that has ever run) — each row opening its conversation
+  through `uiWorkspace.openSession`, the same navigation the Workspace rows
+  use. It issues no RPC of its own: the rows are the client's `sessions.list`
+  catalog, and the two status facts come from `uiSession.sessionStatus`
+  (`running` and the pending interaction) — the source the Workspace rows'
+  status dots already read, so a session awaits the user here exactly when
+  its sidebar row says so. An ended row's「…」menu offers「不再呈现」: the
+  dismissal records the row's `updatedAt` watermark under
+  `cds.overview.dismissed.v1` in localStorage (client-store's persist) and
+  the row leaves the overview until the session runs again — a dismissed
+  session observed running or awaiting input drops its record while the app
+  is open, and one that ran while the app was closed returns because its
+  watermark moved. Blank (never-run), archived and subagent child sessions
+  are not listed. Known limitations: the ended column is the whole history
+  (most recent first, no cap), cleared one row at a time; a session renamed
+  or pinned while dismissed stays hidden (its watermark tracks prompts only);
+  the columns stack below a 1100px center.
 - The coordinator ticket board is a first-party header action
   (`desktop/ui/src/ticket-board-plugin.ts`, its own first-party boot row) fed
   by the `agentTeam` projection from the runtime's durable coordinator ticket

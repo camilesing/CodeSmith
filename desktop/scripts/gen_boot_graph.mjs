@@ -37,6 +37,10 @@ const BUILTIN_ROWS = [
   // The preset center registers the Settings modal's「Presets」section over
   // the bridged agentPresets/describe|apply endpoints.
   { id: '@codesmith/desktop-preset-center', entry: 'client.js', inject: [], immediately: false },
+  // The global overview is a main panel (every session by status over the
+  // client's own catalog + session status, no RPC of its own); it borrows
+  // React and the client primitives through the loader table.
+  { id: '@codesmith/desktop-overview', entry: 'client.js', inject: [], immediately: false },
 ]
 
 /**

@@ -9,6 +9,7 @@ import { buildBootGraph } from './boot-graph.generated'
 import { create as createPresetCenter } from './preset-center-plugin'
 import { create as createSubagentCatalog } from './subagent-catalog-plugin'
 import { create as createTicketBoard } from './ticket-board-plugin'
+import { create as createOverview } from './overview-plugin'
 import { bridgeUrl, initTransport, installApiRouteRedirect } from './transport'
 import './shell.css'
 
@@ -118,6 +119,12 @@ g.__CODESMITH_CLIENT_VERSION__ = __CODESMITH_CLIENT_VERSION__
     id: '@codesmith/desktop-preset-center',
     factory: load => createPresetCenter(load ?? (() => {
       throw new Error('codesmith desktop: preset center requires the client module table')
+    })),
+  })
+  loader.__ModuleLoader__?.load?.({
+    id: '@codesmith/desktop-overview',
+    factory: load => createOverview(load ?? (() => {
+      throw new Error('codesmith desktop: global overview requires the client module table')
     })),
   })
 }

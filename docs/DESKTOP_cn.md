@@ -28,8 +28,9 @@ Tauri App (desktop/)
        在 `RunEvent::Exit` 时被杀——强制退出的壳不会上报退出，其后端会残留）
 ```
 
-- 前端除 boot 装配、传输适配与第一方工单板 header action（渲染 vendored
-  原语）外不写新页面 UI；其余像素来自 vendored 产物。
+- 前端除 boot 装配、传输适配与第一方插件 row（工单板与子代理目录两个
+  header action、Presets 设置区、全局概览面板——均渲染 vendored 原语）外
+  不写新页面 UI；其余像素来自 vendored 产物。
 - 上行：客户端路由 → runtime_api REST（`POST /v1/threads/{id}/queue`、
   `…/steer`、`…/interrupt`、`PATCH /v1/threads/{id}`、`GET /v1/models` …）。
 - 下行：后端 SSE 流折叠为客户端线事件与 assistant-stream 帧。
@@ -568,6 +569,21 @@ fail-loud 并附构建指引；`[desktop] enabled = false` 显式退出。被拉
   启动的排队 turn 若中间没有桌面 prompt，可能抢在 pause 重放前多跑一轮。
   客户端可选的 `maxGoalRounds` 编辑只接受运行时固定上限（25），其他值以
   `goal/rejected` 拒绝，不会静默忽略。
+- 全局概览是第一方主面板（`desktop/ui/src/overview-plugin.ts`，第五个第一方
+  插件 row）：侧栏入口位于工作区浏览与自动化任务之间，把所有顶层会话按三种
+  状态分列——待确认（等待审批、计划待审或等待回答）、运行中（agent 仍在
+  工作）、已结束（其余所有跑过的会话）——每行经 `uiWorkspace.openSession`
+  打开对话，与工作区行的导航一致。页面自身不发 RPC：行来自客户端的
+  `sessions.list` 目录，两个状态事实来自 `uiSession.sessionStatus`
+  （`running` 与 pending interaction）——正是工作区行状态点读取的来源，
+  因此侧栏行显示等待时这里就归入待确认。已结束行的「…」菜单提供
+  「不再呈现」：记录该行的 `updatedAt` 水位到 localStorage 的
+  `cds.overview.dismissed.v1`（经 client-store 的 persist），该行离开概览，
+  直到会话再次运行——应用打开期间观察到它重新运行或等待输入即删除记录；
+  应用关闭期间跑过的会话因水位变化自行回来。空白（从未运行）、已归档与
+  子代理子会话不列出。已知限制：已结束列是全部历史（最近优先，无上限），
+  只能逐行清理；隐藏期间重命名或置顶的会话保持隐藏（水位只跟随 prompt）；
+  中栏窄于 1100px 时三列堆叠。
 - coordinator 工单板是第一个第一方 header action
   （`desktop/ui/src/ticket-board-plugin.ts`，独立的第一方 boot row），由
   运行时持久化的 coordinator 工单库
