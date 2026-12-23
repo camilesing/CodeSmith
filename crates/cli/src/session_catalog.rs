@@ -85,12 +85,20 @@ pub(crate) fn is_fresh(store: &FileSessionStore, state: &StateStore) -> Result<b
 /// Rebuild the catalog from the store — every parseable snapshot becomes a
 /// row stamped with its file's (mtime, size) — and return the sessions
 /// indexed, newest first.
+///
+/// The stamps are taken before the scan, not after it. A snapshot rewritten
+/// between the two reads would otherwise be cataloged with its new
+/// generation over the metadata read before the write, and the next
+/// freshness check would call that row fresh — it would serve the old
+/// metadata until the file changed again. Stamped first, a rewrite in that
+/// window leaves the row's generation behind the file's, and the next check
+/// rebuilds.
 pub(crate) fn rebuild(
     store: &FileSessionStore,
     state: &StateStore,
 ) -> Result<Vec<SessionMetadata>> {
-    let sessions = store.list_sessions().context("listing saved sessions")?;
     let stamps = snapshot_stamps(store.sessions_dir())?;
+    let sessions = store.list_sessions().context("listing saved sessions")?;
     let stamp_of: HashMap<&str, &SessionCatalogStamp> = stamps
         .iter()
         .map(|stamp| (stamp.session_id.as_str(), stamp))
