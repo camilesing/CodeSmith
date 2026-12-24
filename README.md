@@ -68,6 +68,7 @@ from source with `cargo install --path crates/cli --locked`.
 ```bash
 git clone https://github.com/camilesing/CodeSmith.git && cd CodeSmith
 cargo install --path crates/cli --locked   # provides `codesmith` (and `codes`)
+pnpm --dir desktop/ui build # if you want use ui
 ```
 
 `codes` is a shorthand alias for the same executable: `codes` alone opens the

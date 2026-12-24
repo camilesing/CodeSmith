@@ -67,6 +67,7 @@ codesmith                                # 交互式 REPL
 ```bash
 git clone https://github.com/camilesing/CodeSmith.git && cd CodeSmith
 cargo install --path crates/cli --locked   # 提供 `codesmith`（以及 `codes`）
+pnpm --dir desktop/ui build # if you want use ui
 ```
 
 `codes` 是同一个可执行文件的简写别名：直接运行 `codes` 进入 REPL，
