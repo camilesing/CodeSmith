@@ -292,8 +292,20 @@ export function create(load: Load): { inject: string[]; apply: (ctx: PluginConte
         )
       }
 
+      // The `shell.overlay` occupant mounts once at boot and stays mounted, so
+      // it renders nothing while no request is pending and otherwise one form
+      // keyed by workspace id: a new target is a new component instance whose
+      // mount loads once (the vendored SessionRenameDialog's shape). A single
+      // always-mounted body with a `[]`-deps load ran once at boot, found no
+      // target, and never ran again — the dialog sat on “Loading…” for good.
       function PreferencesDialog() {
         const target = useSyncExternalStore(request.subscribe, request.getSnapshot)
+        if (target === null) return null
+        return React.createElement(PreferencesForm, { key: target.workspaceId, target })
+      }
+
+      /** One open's dialog: the drafts, catalog, and error state die with it. */
+      function PreferencesForm({ target }: { target: Target }) {
         const [status, setStatus] = useState('loading')
         const [error, setError] = useState(null)
         const [catalog, setCatalog] = useState(null)
@@ -302,7 +314,6 @@ export function create(load: Load): { inject: string[]; apply: (ctx: PluginConte
         const [saving, setSaving] = useState(false)
 
         useEffect(() => {
-          if (target === null) return
           let cancelled = false
           setStatus('loading')
           setError(null)
@@ -327,8 +338,7 @@ export function create(load: Load): { inject: string[]; apply: (ctx: PluginConte
           return () => {
             cancelled = true
           }
-          // The dialog is keyed by workspace id (see below), so a new target
-          // is a new component instance: load once per open.
+          // Keyed by workspace id (see PreferencesDialog): load once per open.
           // eslint-disable-next-line react-hooks/exhaustive-deps
         }, [])
 
@@ -337,7 +347,7 @@ export function create(load: Load): { inject: string[]; apply: (ctx: PluginConte
           request.set(null)
         }
         const save = (): void => {
-          if (saving || target === null) return
+          if (saving) return
           setSaving(true)
           setError(null)
           void call('workspace/setModels', {
@@ -354,11 +364,11 @@ export function create(load: Load): { inject: string[]; apply: (ctx: PluginConte
         return React.createElement(
           Modal,
           {
-            open: target !== null,
+            open: true,
             onClose: close,
             closeLabel: t('cancel'),
             title: t('title'),
-            ...(target === null ? {} : { description: t('desc', { name: target.title }) }),
+            description: t('desc', { name: target.title }),
             footer: React.createElement(
               React.Fragment,
               null,
@@ -370,44 +380,43 @@ export function create(load: Load): { inject: string[]; apply: (ctx: PluginConte
               ),
             ),
           },
-          target !== null &&
+          React.createElement(
+            'div',
+            null,
             React.createElement(
-              'div',
-              null,
-              React.createElement(
-                'p',
-                { className: 'cds-wp-path' },
-                React.createElement('b', null, `${t('path')}:`),
-                target.path,
-              ),
-              status === 'loading' && React.createElement('p', { className: 'cds-wp-status' }, t('loading')),
-              status === 'error' && React.createElement('p', { className: 'cds-wp-error', role: 'alert' }, error),
-              status === 'ready' &&
-                React.createElement(
-                  React.Fragment,
-                  null,
-                  catalog !== null && catalog.groups.every((group: CatalogGroup) => group.models.length === 0) &&
-                    React.createElement('p', { className: 'cds-wp-status' }, t('catalogEmpty')),
-                  React.createElement(ModelSelect, {
-                    label: t('main'),
-                    hint: t('mainDesc'),
-                    value: mainDraft,
-                    onChange: setMainDraft,
-                    disabled: saving,
-                    catalog,
-                  }),
-                  React.createElement(ModelSelect, {
-                    label: t('worker'),
-                    hint: t('workerDesc'),
-                    value: workerDraft,
-                    onChange: setWorkerDraft,
-                    disabled: saving,
-                    catalog,
-                  }),
-                ),
-              error !== null && status === 'ready' &&
-                React.createElement('p', { className: 'cds-wp-error', role: 'alert' }, error),
+              'p',
+              { className: 'cds-wp-path' },
+              React.createElement('b', null, `${t('path')}:`),
+              target.path,
             ),
+            status === 'loading' && React.createElement('p', { className: 'cds-wp-status' }, t('loading')),
+            status === 'error' && React.createElement('p', { className: 'cds-wp-error', role: 'alert' }, error),
+            status === 'ready' &&
+              React.createElement(
+                React.Fragment,
+                null,
+                catalog !== null && catalog.groups.every((group: CatalogGroup) => group.models.length === 0) &&
+                  React.createElement('p', { className: 'cds-wp-status' }, t('catalogEmpty')),
+                React.createElement(ModelSelect, {
+                  label: t('main'),
+                  hint: t('mainDesc'),
+                  value: mainDraft,
+                  onChange: setMainDraft,
+                  disabled: saving,
+                  catalog,
+                }),
+                React.createElement(ModelSelect, {
+                  label: t('worker'),
+                  hint: t('workerDesc'),
+                  value: workerDraft,
+                  onChange: setWorkerDraft,
+                  disabled: saving,
+                  catalog,
+                }),
+              ),
+            error !== null && status === 'ready' &&
+              React.createElement('p', { className: 'cds-wp-error', role: 'alert' }, error),
+          ),
         )
       }
 
