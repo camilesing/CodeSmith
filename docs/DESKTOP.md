@@ -726,23 +726,24 @@ Known limitations of the current implementation:
   sidebar launcher between the Workspace browser and Automations that lists
   every top-level session in three status columns — 待确认 (a pending
   approval, plan review or question), 运行中 (an agent still working), 已结束
-  (everything else that has ever run) — each row opening its conversation
-  through `uiWorkspace.openSession`, the same navigation the Workspace rows
-  use. It issues no RPC of its own: the rows are the client's `sessions.list`
-  catalog, and the two status facts come from `uiSession.sessionStatus`
-  (`running` and the pending interaction) — the source the Workspace rows'
-  status dots already read, so a session awaits the user here exactly when
-  its sidebar row says so. An ended row's「…」menu offers「不再呈现」: the
+  (everything else that has ever run, for three days after its last run) —
+  each row opening its conversation through `uiWorkspace.openSession`, the
+  same navigation the Workspace rows use. It issues no RPC of its own: the
+  rows are the client's `sessions.list` catalog, and the two status facts
+  come from `uiSession.sessionStatus` (`running` and the pending
+  interaction) — the source the Workspace rows' status dots already read, so
+  a session awaits the user here exactly when its sidebar row says so. An
+  ended row's「…」menu offers「不再呈现」: the
   dismissal records the row's `updatedAt` watermark under
   `cds.overview.dismissed.v1` in localStorage (client-store's persist) and
   the row leaves the overview until the session runs again — a dismissed
   session observed running or awaiting input drops its record while the app
   is open, and one that ran while the app was closed returns because its
   watermark moved. Blank (never-run), archived and subagent child sessions
-  are not listed. Known limitations: the ended column is the whole history
-  (most recent first, no cap), cleared one row at a time; a session renamed
-  or pinned while dismissed stays hidden (its watermark tracks prompts only);
-  the columns stack below a 1100px center.
+  are not listed, and neither is an ended session older than three days.
+  Known limitations: the ended column is cleared one row at a time; a session
+  renamed or pinned while dismissed stays hidden (its watermark tracks
+  prompts only); the columns stack below a 1100px center.
 - The coordinator ticket board is a first-party header action
   (`desktop/ui/src/ticket-board-plugin.ts`, its own first-party boot row) fed
   by the `agentTeam` projection from the runtime's durable coordinator ticket

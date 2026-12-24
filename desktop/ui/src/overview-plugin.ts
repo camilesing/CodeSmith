@@ -4,10 +4,11 @@
  *
  * Every top-level session, by what it is waiting on right now: 待确认 (a
  * pending approval, plan review or question the user must answer), 运行中 (an
- * agent still working), 已结束 (everything else that has ever run). A row
- * opens its conversation through `uiWorkspace.openSession` — the same
- * navigation the Workspace browser's rows use — and an ended row's「…」menu
- * offers「不再呈现」: the row leaves the overview until the session runs again.
+ * agent still working), 已结束 (everything else that has ever run, listed for
+ * three days after its last run). A row opens its conversation through
+ * `uiWorkspace.openSession` — the same navigation the Workspace browser's rows
+ * use — and an ended row's「…」menu offers「不再呈现」: the row leaves the overview
+ * until the session runs again.
  *
  * The client already derives both facts this reads, so the page issues no RPC
  * of its own: `sessions.list` is the catalog and `uiSession.sessionStatus`
@@ -125,6 +126,9 @@ const NS = 'codesmith-overview'
 const PANEL_ID = 'overview'
 const DISMISSED_KEY = 'cds.overview.dismissed.v1'
 
+/** How long after its last run an ended session stays listed (three days). */
+const ENDED_WINDOW_MS = 3 * 24 * 60 * 60 * 1000
+
 /** The pending-interaction kinds the sidebar rows surface; anything else is not user-facing. */
 const PENDING_KINDS: ReadonlySet<string> = new Set<PendingKind>(['approval', 'plan-review', 'question'])
 
@@ -138,10 +142,10 @@ const EN: Record<string, string> = {
   'group.ended': 'Ended',
   'group.pending.hint': 'The agent asked something; open the session to answer.',
   'group.running.hint': 'Agents still working.',
-  'group.ended.hint': 'Finished work.「…」hides a session until it runs again.',
+  'group.ended.hint': 'Sessions that ended in the last 3 days.「…」hides a session until it runs again.',
   'empty.pending': 'Nothing is waiting for you',
   'empty.running': 'No session is running',
-  'empty.ended': 'No ended sessions',
+  'empty.ended': 'No ended sessions in the last 3 days',
   'pending.approval': 'Waiting for approval',
   'pending.plan-review': 'Plan awaiting review',
   'pending.question': 'Waiting for answer',
@@ -171,10 +175,10 @@ const ZH: Record<string, string> = {
   'group.ended': '已结束',
   'group.pending.hint': 'agent 在等你回答，打开会话即可处理。',
   'group.running.hint': '仍在持续工作的会话。',
-  'group.ended.hint': '已结束的会话；通过「…」可选择不再呈现，直到再次运行才会回来。',
+  'group.ended.hint': '近 3 天内结束的会话，更早的不再展示；通过「…」可选择不再呈现，直到再次运行才会回来。',
   'empty.pending': '没有待确认的会话',
   'empty.running': '没有运行中的会话',
-  'empty.ended': '没有已结束的会话',
+  'empty.ended': '近 3 天没有已结束的会话',
   'pending.approval': '等待审批',
   'pending.plan-review': '计划待审',
   'pending.question': '等待回答',
@@ -447,7 +451,7 @@ export function create(load: Load): { inject: string[]; apply: (ctx: PluginConte
         ended: Card[]
       }
 
-      function derive(t: Translate): Derived {
+      function derive(t: Translate, now: number): Derived {
         const list = ctx.sessions.list.getSnapshot()
         const statuses = ctx.uiSession.sessionStatus.getSnapshot()
         const workspaces = ctx.workspaces.list.getSnapshot()
@@ -475,7 +479,7 @@ export function create(load: Load): { inject: string[]; apply: (ctx: PluginConte
           }
           if (pendingKind !== undefined) groups.pending.push(card)
           else if ((status?.running ?? row.running) === true) groups.running.push(card)
-          else if (records[id] !== row.updatedAt) groups.ended.push(card)
+          else if (records[id] !== row.updatedAt && now - row.updatedAt <= ENDED_WINDOW_MS) groups.ended.push(card)
         }
         const newest = (left: Card, right: Card): number => right.updatedAt - left.updatedAt
         groups.pending.sort(newest)
@@ -581,7 +585,10 @@ export function create(load: Load): { inject: string[]; apply: (ctx: PluginConte
         useSource(ctx.workspaces.list)
         useSource(dismissed)
         const phase = ctx.sessions.list.getSnapshot().phase
-        const groups = React.useMemo(() => derive(t), [t, phase,
+        // The minute clock keeps the ended column's three-day window true
+        // while the page is open, the same way it keeps the row times true.
+        const now = useClock()
+        const groups = React.useMemo(() => derive(t, now), [t, phase, now,
           ctx.sessions.list.getSnapshot(), ctx.uiSession.sessionStatus.getSnapshot(),
           ctx.workspaces.list.getSnapshot(), dismissed.getSnapshot()])
         const headingRef = React.useRef<HTMLHeadingElement>(null)
