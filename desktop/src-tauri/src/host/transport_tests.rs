@@ -1760,6 +1760,53 @@ async fn session_follow_snapshots_the_journal_and_streams_live_status() {
     drop(home);
 }
 
+/// A turn that stops on an error is the user's to retry or abandon, so the
+/// bridge relays it as a session-level `api-session/error` (the client
+/// records it on the Session; the overview files the session under 待确认)
+/// instead of leaving it a follow-only `turn/end` row. The running flip and
+/// the activity stamp ride first, as for any turn end.
+#[tokio::test]
+async fn session_follow_relays_a_failed_turn_on_the_client_error_channel() {
+    let (home, _client, base, fake, _host, _ws) = spawn_stack("follow-failed").await;
+    let mut ws = open_mux_stream(
+        &base,
+        "f1",
+        "session/follow",
+        json!({ "args": { "address": { "sessionId": "thr_a" } } }),
+    )
+    .await;
+    let snapshot = next_frame(&mut ws).await;
+    assert_eq!(
+        snapshot["value"]["type"],
+        json!("snapshot"),
+        "follow frame: {snapshot}"
+    );
+    fake.await_watcher().await;
+    let mut events_ws = open_mux_stream(&base, "e1", "$events", json!({ "args": {} })).await;
+    let _ready = next_frame(&mut events_ws).await; // ready frame
+    fake.emit(
+        json!({ "schema_version": 1, "seq": 1, "event": "turn.started", "thread_id": "thr_a" }),
+    );
+    let started = wait_emit(&mut events_ws, "api-session/status").await;
+    assert_eq!(started["value"]["args"], json!(["thr_a", true]));
+    // The runtime closes every turn as `turn.completed` with the record
+    // attached; a failure is the record's status, with the text beside it.
+    fake.emit(json!({
+        "schema_version": 1, "seq": 2, "event": "turn.completed", "thread_id": "thr_a",
+        "payload": { "turn": { "id": "turn_1", "status": "failed", "error": "provider 502: upstream unavailable" } },
+    }));
+    let ended = wait_emit(&mut events_ws, "api-session/status").await;
+    assert_eq!(ended["value"]["args"], json!(["thr_a", false]));
+    let relayed = wait_emit(&mut events_ws, "api-session/error").await;
+    assert_eq!(
+        relayed["value"]["args"],
+        json!(["thr_a", "provider 502: upstream unavailable"]),
+        "{}",
+        relayed
+    );
+    drop(home);
+}
+
 /// Found in the desktop: a turn that ended while no follow stream was attached
 /// never flipped the client's `running` flag back. The follow's live tail
 /// subscribes from the backend's latest seq, so that `turn.completed` was never

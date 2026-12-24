@@ -3,17 +3,22 @@
  * between the Workspace browser and the Automations panel.
  *
  * Every top-level session, by what it is waiting on right now: 待确认 (a
- * pending approval, plan review or question the user must answer), 运行中 (an
- * agent still working), 已结束 (everything else that has ever run, listed for
- * three days after its last run). A row opens its conversation through
+ * pending approval, plan review or question the user must answer, or a turn
+ * that stopped on an error the user must retry or abandon), 运行中 (an agent
+ * still working), 已结束 (everything else that has ever run, listed for three
+ * days after its last run). A row opens its conversation through
  * `uiWorkspace.openSession` — the same navigation the Workspace browser's rows
  * use — and an ended row's「…」menu offers「不再呈现」: the row leaves the overview
  * until the session runs again.
  *
- * The client already derives both facts this reads, so the page issues no RPC
+ * The client already derives the facts this reads, so the page issues no RPC
  * of its own: `sessions.list` is the catalog and `uiSession.sessionStatus`
  * carries each session's running flag and pending interaction — the source the
- * Workspace rows' status dots read. Dismissals record the row's `updatedAt`
+ * Workspace rows' status dots read. The error stop is the bridge's
+ * `api-session/error` relay (the client's own `lastAgentError` inlet): the
+ * page keeps the failed ids in memory — the Session object's copy dies with
+ * its binding, which navigating away releases — and drops one observed running
+ * again. Dismissals record the row's `updatedAt`
  * watermark in localStorage (`cds.overview.dismissed.v1`, through
  * client-store's persist): a dismissed session observed running or awaiting
  * input again drops its record while the app is open, and one that ran while
@@ -91,6 +96,11 @@ interface WorkspacesService {
   list: Observable<{ items: readonly WorkspaceItem[]; archivedSessionIds: readonly string[] }>
 }
 
+interface RemoteService {
+  /** The client's remote event bus; `$on` returns the listener's disposer. */
+  $on: (event: string, listener: (...args: any[]) => void) => () => void
+}
+
 interface PluginContext {
   slots: SlotsService
   locale: LocaleService
@@ -98,6 +108,7 @@ interface PluginContext {
   uiSession: UiSessionService
   uiWorkspace: UiWorkspaceService
   workspaces: WorkspacesService
+  remote: RemoteService
   effect?: (start: () => unknown, label: string) => unknown
 }
 
@@ -110,6 +121,8 @@ interface Card {
   workspace: string
   updatedAt: number
   pendingKind: PendingKind | undefined
+  /** The failure text the bridge relayed for a turn that stopped on an error; such a row waits under 待确认 until the session runs again. */
+  error: string | undefined
   /** A stop the user has not looked at yet; reads as done rather than idle (the sidebar rows' own rule). */
   completionUnread: boolean
 }
@@ -140,7 +153,7 @@ const EN: Record<string, string> = {
   'group.pending': 'Awaiting you',
   'group.running': 'Running',
   'group.ended': 'Ended',
-  'group.pending.hint': 'The agent asked something; open the session to answer.',
+  'group.pending.hint': 'The agent asked something, or the turn stopped on an error; open the session to answer or retry.',
   'group.running.hint': 'Agents still working.',
   'group.ended.hint': 'Sessions that ended in the last 3 days.「…」hides a session until it runs again.',
   'empty.pending': 'Nothing is waiting for you',
@@ -149,6 +162,7 @@ const EN: Record<string, string> = {
   'pending.approval': 'Waiting for approval',
   'pending.plan-review': 'Plan awaiting review',
   'pending.question': 'Waiting for answer',
+  'pending.error': 'Stopped on error',
   'status.running': 'Running',
   'status.ended': 'Ended',
   untitled: 'Untitled session',
@@ -173,7 +187,7 @@ const ZH: Record<string, string> = {
   'group.pending': '待确认',
   'group.running': '运行中',
   'group.ended': '已结束',
-  'group.pending.hint': 'agent 在等你回答，打开会话即可处理。',
+  'group.pending.hint': 'agent 在等你回答，或会话出错停止；打开会话即可回答或重试。',
   'group.running.hint': '仍在持续工作的会话。',
   'group.ended.hint': '近 3 天内结束的会话，更早的不再展示；通过「…」可选择不再呈现，直到再次运行才会回来。',
   'empty.pending': '没有待确认的会话',
@@ -182,6 +196,7 @@ const ZH: Record<string, string> = {
   'pending.approval': '等待审批',
   'pending.plan-review': '计划待审',
   'pending.question': '等待回答',
+  'pending.error': '出错停止',
   'status.running': '运行中',
   'status.ended': '已结束',
   untitled: '未命名会话',
@@ -341,7 +356,7 @@ function basename(path: string): string {
 /** Create the plugin body with the loader's shared module table. */
 export function create(load: Load): { inject: string[]; apply: (ctx: PluginContext) => void } {
   return {
-    inject: ['slots', 'locale', 'sessions', 'uiSession', 'uiWorkspace', 'workspaces'],
+    inject: ['slots', 'locale', 'sessions', 'uiSession', 'uiWorkspace', 'workspaces', 'remote'],
     apply(ctx) {
       const React = load('react') as any
       const { useSyncExternalStore } = React
@@ -393,29 +408,44 @@ export function create(load: Load): { inject: string[]; apply: (ctx: PluginConte
 
       // ---「不再呈现」records: session id → the row's `updatedAt` when dismissed ---
       const dismissed = createSnapshotStore<Record<string, number>>({}, { persist: { name: DISMISSED_KEY } })
+      // --- error stops: session id → the failure text the bridge relayed, this app run only ---
+      // Not persisted: a restart forgets it, like `completionUnread`. The page
+      // keeps its own copy because the object layer's `lastAgentError` dies
+      // with the Session binding, which navigating away releases; a mark leaves
+      // once the session runs again.
+      const failures = createSnapshotStore<Record<string, string>>({})
       /**
        * Drop the records that no longer apply. A dismissed session that is
        * running or awaiting input again re-enters the overview (and its next
        * ending is a fresh ended row); a record whose session left the ready
-       * catalog is stale. The phase gate keeps an empty pre-list from wiping
-       * every record at boot.
+       * catalog is stale. An error mark leaves the same two ways except that
+       * awaiting input does not clear it — only a new run does. The phase gate
+       * keeps an empty pre-list from wiping every record at boot.
        */
-      const reconcile = (): void => {
-        const records = dismissed.getSnapshot()
-        const ids = Object.keys(records)
-        if (ids.length === 0) return
-        const list = ctx.sessions.list.getSnapshot()
-        const statuses = ctx.uiSession.sessionStatus.getSnapshot()
-        const stale = ids.filter(id => isAlive(statuses.get(id))
-          || (list.phase === 'ready' && list.byId[id] === undefined))
+      const prune = <T>(store: {
+        getSnapshot: () => Record<string, T>
+        set: (next: Record<string, T>) => void
+      }, drop: (id: string) => boolean): void => {
+        const records = store.getSnapshot()
+        const stale = Object.keys(records).filter(drop)
         if (stale.length === 0) return
         const next = { ...records }
         for (const id of stale) delete next[id]
-        dismissed.set(next)
+        store.set(next)
       }
-      attach(() => ctx.sessions.list.subscribe(reconcile), 'overview: dismissal reconcile (list)')
-      attach(() => ctx.uiSession.sessionStatus.subscribe(reconcile), 'overview: dismissal reconcile (status)')
+      const reconcile = (): void => {
+        const list = ctx.sessions.list.getSnapshot()
+        const statuses = ctx.uiSession.sessionStatus.getSnapshot()
+        const gone = (id: string): boolean => list.phase === 'ready' && list.byId[id] === undefined
+        prune(dismissed, id => isAlive(statuses.get(id)) || gone(id))
+        prune(failures, id => statuses.get(id)?.running === true || gone(id))
+      }
+      attach(() => ctx.sessions.list.subscribe(reconcile), 'overview: record reconcile (list)')
+      attach(() => ctx.uiSession.sessionStatus.subscribe(reconcile), 'overview: record reconcile (status)')
       reconcile()
+      attach(() => ctx.remote.$on('api-session/error', (sessionId: string, message: unknown) => {
+        failures.set({ ...failures.getSnapshot(), [sessionId]: typeof message === 'string' ? message : '' })
+      }), 'overview: error stops (api-session/error)')
 
       // --- derivation ---
       function useSource<T>(source: Observable<T>): T {
@@ -456,6 +486,7 @@ export function create(load: Load): { inject: string[]; apply: (ctx: PluginConte
         const statuses = ctx.uiSession.sessionStatus.getSnapshot()
         const workspaces = ctx.workspaces.list.getSnapshot()
         const records = dismissed.getSnapshot()
+        const marks = failures.getSnapshot()
         const archived = new Set(workspaces.archivedSessionIds)
         const titles = new Map(workspaces.items.map(item => [item.path, item.title]))
         const groups: Derived = { pending: [], running: [], ended: [] }
@@ -467,6 +498,9 @@ export function create(load: Load): { inject: string[]; apply: (ctx: PluginConte
             || row.blank || archived.has(id)) continue
           const status = statuses.get(id)
           const pendingKind = pendingKindOf(status)
+          // A pending interaction outranks a relayed error on the row; the
+          // mark itself waits for the next run like any other.
+          const error = pendingKind === undefined ? marks[id] : undefined
           const card: Card = {
             id,
             title: row.title?.trim() || t('untitled'),
@@ -475,9 +509,10 @@ export function create(load: Load): { inject: string[]; apply: (ctx: PluginConte
               : (titles.get(row.cwd) ?? basename(row.cwd)),
             updatedAt: row.updatedAt,
             pendingKind,
+            error,
             completionUnread: status?.completionUnread === true,
           }
-          if (pendingKind !== undefined) groups.pending.push(card)
+          if (pendingKind !== undefined || error !== undefined) groups.pending.push(card)
           else if ((status?.running ?? row.running) === true) groups.running.push(card)
           else if (records[id] !== row.updatedAt && now - row.updatedAt <= ENDED_WINDOW_MS) groups.ended.push(card)
         }
@@ -496,6 +531,7 @@ export function create(load: Load): { inject: string[]; apply: (ctx: PluginConte
         const openLabel = t('row.open', { title: card.title })
         const stateLabel = card.pendingKind !== undefined
           ? t(`pending.${card.pendingKind}`)
+          : card.error !== undefined ? t('pending.error')
           : group === 'running' ? t('status.running') : t('status.ended')
         const main = React.createElement(
           'button',
@@ -507,7 +543,10 @@ export function create(load: Load): { inject: string[]; apply: (ctx: PluginConte
             // so the status word rides the label itself: the dot carries the
             // visual, this carries it to a screen reader.
             'aria-label': `${openLabel} · ${stateLabel}`,
-            title: card.title,
+            // A stopped-on-error row carries the relayed text under the
+            // title, so the user can tell a retry from an abandon before
+            // opening the session.
+            title: card.error === undefined || card.error === '' ? card.title : `${card.title}\n${card.error}`,
             onClick: () => { ctx.uiWorkspace.openSession(card.id) },
           },
           React.createElement(StateDot, { state, size: 10, className: 'cds-ov-dot' }),
@@ -584,13 +623,14 @@ export function create(load: Load): { inject: string[]; apply: (ctx: PluginConte
         useSource(ctx.uiSession.sessionStatus)
         useSource(ctx.workspaces.list)
         useSource(dismissed)
+        useSource(failures)
         const phase = ctx.sessions.list.getSnapshot().phase
         // The minute clock keeps the ended column's three-day window true
         // while the page is open, the same way it keeps the row times true.
         const now = useClock()
         const groups = React.useMemo(() => derive(t, now), [t, phase, now,
           ctx.sessions.list.getSnapshot(), ctx.uiSession.sessionStatus.getSnapshot(),
-          ctx.workspaces.list.getSnapshot(), dismissed.getSnapshot()])
+          ctx.workspaces.list.getSnapshot(), dismissed.getSnapshot(), failures.getSnapshot()])
         const headingRef = React.useRef<HTMLHeadingElement>(null)
         const onDismiss = (card: Card): void => {
           const records = dismissed.getSnapshot()

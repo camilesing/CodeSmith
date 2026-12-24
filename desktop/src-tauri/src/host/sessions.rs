@@ -98,6 +98,34 @@ fn session_activity_frame(session_id: &str, updated_at_ms: i64) -> Value {
     })
 }
 
+/// One `api-session/error` emit frame for the `$events` stream (the client's
+/// session controller listens with `(sessionId, message)` and records it on
+/// the materialized Session as `lastAgentError`). The bridge emits it when a
+/// followed session's turn settles with the runtime's `error` / `failed`
+/// status — the turn the mapper closes as `turn/end {kind:'error'}` — so a
+/// stop the user must retry or abandon is a session-level fact, not only a
+/// transcript row: the global overview files such sessions under 待确认.
+fn session_error_frame(session_id: &str, message: &str) -> Value {
+    json!({
+        "type": "emit",
+        "event": "api-session/error",
+        "args": [session_id, message],
+    })
+}
+
+/// The caller-visible failure text of a turn that ended in `error` /
+/// `failed`: the runtime's `turn.error`, or a fixed line when the record
+/// carries none (the grouping reads presence, the text is a tooltip).
+fn turn_error_message(envelope: &Value) -> String {
+    envelope
+        .pointer("/payload/turn/error")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|error| !error.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| "turn failed".to_string())
+}
+
 /// The settled turn's `ended_at` from a `turn.completed` / `turn.failed`
 /// envelope, as epoch ms: the moment the runtime stamped the thread, taken
 /// from the envelope so the row does not depend on the bridge's own clock.
@@ -343,6 +371,19 @@ pub async fn follow(
                             updated_at_ms,
                         ))
                         .await;
+                        // A turn that stopped on an error is the user's to
+                        // retry or abandon: the client's error relay and the
+                        // overview's 待确认 column read this session-level
+                        // emit, not the follow-only `turn/end` row.
+                        if super::mapper::turn_end_reason(envelope.pointer("/payload/turn"))
+                            == Some("error")
+                        {
+                            host.push_event_frame(session_error_frame(
+                                &session_id,
+                                &turn_error_message(&envelope),
+                            ))
+                            .await;
+                        }
                         // The turn may have written files: the `@` index is
                         // stale until the next walk.
                         host.reference_index.invalidate();
@@ -2779,6 +2820,22 @@ mod tests {
             session_status_frame("thr_1", false),
             json!({"type": "emit", "event": "api-session/status", "args": ["thr_1", false]})
         );
+    }
+
+    #[test]
+    fn a_failed_turn_relays_its_error_text_on_the_client_error_channel() {
+        // The contract the client session controller listens on: args are
+        // `(sessionId, message)`. The text is the runtime's own `turn.error`
+        // trimmed; a record without one still relays (the overview groups on
+        // presence) with a fixed line instead of an empty tooltip.
+        assert_eq!(
+            session_error_frame("thr_1", "provider 502"),
+            json!({"type": "emit", "event": "api-session/error", "args": ["thr_1", "provider 502"]})
+        );
+        let failed = json!({ "payload": { "turn": { "status": "failed", "error": "  quota exhausted\n" } } });
+        assert_eq!(turn_error_message(&failed), "quota exhausted");
+        let bare = json!({ "payload": { "turn": { "status": "error" } } });
+        assert_eq!(turn_error_message(&bare), "turn failed");
     }
 
     #[test]

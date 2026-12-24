@@ -725,15 +725,23 @@ Known limitations of the current implementation:
   (`desktop/ui/src/overview-plugin.ts`, the fifth first-party plugin row): a
   sidebar launcher between the Workspace browser and Automations that lists
   every top-level session in three status columns — 待确认 (a pending
-  approval, plan review or question), 运行中 (an agent still working), 已结束
-  (everything else that has ever run, for three days after its last run) —
-  each row opening its conversation through `uiWorkspace.openSession`, the
-  same navigation the Workspace rows use. It issues no RPC of its own: the
-  rows are the client's `sessions.list` catalog, and the two status facts
-  come from `uiSession.sessionStatus` (`running` and the pending
-  interaction) — the source the Workspace rows' status dots already read, so
-  a session awaits the user here exactly when its sidebar row says so. An
-  ended row's「…」menu offers「不再呈现」: the
+  approval, plan review or question, or a turn that stopped on an error),
+  运行中 (an agent still working), 已结束 (everything else that has ever
+  run, for three days after its last run) — each row opening its
+  conversation through `uiWorkspace.openSession`, the same navigation the
+  Workspace rows use. It issues no RPC of its own: the rows are the client's
+  `sessions.list` catalog, and the status facts come from
+  `uiSession.sessionStatus` (`running` and the pending interaction) — the
+  source the Workspace rows' status dots already read, so a session awaits
+  the user here exactly when its sidebar row says so. The error stop is the
+  bridge's own: a followed session's turn that settles with the runtime's
+  `error`/`failed` status pushes an `api-session/error` emit on `$events`
+  with `(sessionId, turn.error)` — the inlet the client's session controller
+  records as `lastAgentError` — and the page files the session under 待确认,
+  the text as its tooltip, until the session runs again (the failed ids stay
+  in page memory, not localStorage: the Session object's copy dies with its
+  binding once the user navigates away, and a restart forgets the mark like
+  `completionUnread`). An ended row's「…」menu offers「不再呈现」: the
   dismissal records the row's `updatedAt` watermark under
   `cds.overview.dismissed.v1` in localStorage (client-store's persist) and
   the row leaves the overview until the session runs again — a dismissed
@@ -741,7 +749,9 @@ Known limitations of the current implementation:
   is open, and one that ran while the app was closed returns because its
   watermark moved. Blank (never-run), archived and subagent child sessions
   are not listed, and neither is an ended session older than three days.
-  Known limitations: the ended column is cleared one row at a time; a session
+  Known limitations: an error stop is observed only while the app follows the
+  turn (a failure while the app was closed, or on a session it never followed,
+  lists as ended); the ended column is cleared one row at a time; a session
   renamed or pinned while dismissed stays hidden (its watermark tracks
   prompts only); the columns stack below a 1100px center.
 - The coordinator ticket board is a first-party header action

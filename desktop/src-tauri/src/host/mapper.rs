@@ -1201,7 +1201,7 @@ fn replay_workflow_run(events: &mut Vec<Value>, seq: &mut WireSeq, run: &Value, 
 /// runtime's `end_reason: "max_tokens"` and maps to the client's
 /// `max-tokens` kind: its persistent notice says the reply was cut, where
 /// `completed` would read as a finished answer.
-fn turn_end_reason(turn: Option<&Value>) -> Option<&'static str> {
+pub(super) fn turn_end_reason(turn: Option<&Value>) -> Option<&'static str> {
     let turn = turn?;
     Some(match turn.get("status").and_then(Value::as_str)? {
         "completed" if turn.get("end_reason").and_then(Value::as_str) == Some("max_tokens") => {
