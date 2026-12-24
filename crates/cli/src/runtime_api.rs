@@ -685,6 +685,10 @@ pub fn build_router(state: RuntimeApiState) -> Router {
         .route("/v1/models", get(list_models))
         .route("/v1/models/catalog", get(models_catalog))
         .route("/v1/models/catalog/{provider}", put(replace_models_catalog))
+        .route(
+            "/v1/workspace/models",
+            get(workspace_models).put(put_workspace_model),
+        )
         .route("/v1/presets", get(preset_snapshot))
         .route("/v1/presets/apply", post(preset_apply))
         // Authenticated like the rest of /v1/*: it echoes the bind host,
@@ -1123,11 +1127,30 @@ async fn create_thread(
     State(state): State<RuntimeApiState>,
     Json(mut req): Json<CreateThreadRequest>,
 ) -> Result<(StatusCode, Json<ThreadRecord>), ApiError> {
-    if req.model.as_ref().is_none_or(|m| m.trim().is_empty()) {
-        req.model = Some(state.config.default_model());
-    }
     if req.workspace.is_none() {
         req.workspace = Some(state.workspace.clone());
+    }
+    // A request that names no model in a workspace with a stored preference
+    // (the desktop's Preferences dialog or `/space-main-model`) is born on
+    // it — the rule lives here, so every API client gets it, not only the
+    // bridge. Unset fields keep the runtime's own defaults.
+    let preferred =
+        preferred_workspace_models(&state, req.workspace.as_deref().unwrap_or(&state.workspace))
+            .await;
+    if req.model.as_ref().is_none_or(|m| m.trim().is_empty()) {
+        req.model = Some(
+            preferred
+                .as_ref()
+                .and_then(|preference| preference.main_model.clone())
+                .unwrap_or_else(|| state.config.default_model()),
+        );
+    }
+    if req
+        .worker_model
+        .as_deref()
+        .is_none_or(|m| m.trim().is_empty())
+    {
+        req.worker_model = preferred.and_then(|preference| preference.worker_model.clone());
     }
     if req.mode.as_ref().is_none_or(|m| m.trim().is_empty()) {
         req.mode = Some("agent".to_string());
@@ -2180,7 +2203,7 @@ struct CatalogRow {
 fn catalog_store(state: &RuntimeApiState) -> Result<Arc<codesmith_state::StateStore>, ApiError> {
     state.state_store.clone().ok_or_else(|| {
         ApiError::unavailable(
-            "the available-models catalog lives in ~/.codesmith/state.db, which this process could not open",
+            "the available-models catalog and the workspace model preferences live in ~/.codesmith/state.db, which this process could not open",
         )
     })
 }
@@ -2215,6 +2238,91 @@ fn route_declared_in_config_file(provider: &str) -> bool {
             .iter()
             .any(|entry| entry.id == provider)
     })
+}
+
+/// `GET /v1/workspace/models` — every workspace's model preference (see
+/// `codesmith_state::WorkspaceModel`), in path order; the desktop's
+/// workspace Preferences dialog and its bridge read it. Live like the
+/// catalog: a write landing while the process runs shows here at once.
+async fn workspace_models(
+    State(state): State<RuntimeApiState>,
+) -> Result<Json<Vec<codesmith_state::WorkspaceModel>>, ApiError> {
+    let store = catalog_store(&state)?;
+    let rows = tokio::task::spawn_blocking(move || {
+        store
+            .list_workspace_models()
+            .map_err(|err| format!("{err:#}"))
+    })
+    .await
+    .map_err(|err| ApiError::internal(format!("workspace models read join failed: {err}")))?
+    .map_err(ApiError::internal)?;
+    Ok(Json(rows))
+}
+
+/// The `PUT /v1/workspace/models` body: a workspace directory and the two
+/// models, each absent or blank = follow the global config.
+#[derive(Debug, Deserialize)]
+struct WorkspaceModelRequest {
+    workspace: PathBuf,
+    #[serde(default)]
+    main_model: Option<String>,
+    #[serde(default)]
+    worker_model: Option<String>,
+}
+
+/// `PUT /v1/workspace/models` — store one workspace's preference. `workspace`
+/// is canonicalized when the directory resolves (an unreadable one keeps its
+/// spelling), so the CLI's cwd and the desktop's registration address one
+/// row; neither model set removes the row. Answers the stored row, or `null`
+/// for a removal. Changing sessions that already exist is the caller's job
+/// (the desktop bridge PATCHes its threads onto the change).
+async fn put_workspace_model(
+    State(state): State<RuntimeApiState>,
+    Json(req): Json<WorkspaceModelRequest>,
+) -> Result<Json<Option<codesmith_state::WorkspaceModel>>, ApiError> {
+    let store = catalog_store(&state)?;
+    let stored = tokio::task::spawn_blocking(move || {
+        let workspace = std::fs::canonicalize(&req.workspace).unwrap_or(req.workspace);
+        store
+            .upsert_workspace_model(&codesmith_state::WorkspaceModel {
+                workspace: workspace.to_string_lossy().into_owned(),
+                main_model: req.main_model,
+                worker_model: req.worker_model,
+                updated_at: 0,
+            })
+            .map_err(|err| format!("{err:#}"))
+    })
+    .await
+    .map_err(|err| ApiError::internal(format!("workspace models write join failed: {err}")))?
+    .map_err(ApiError::bad_request)?;
+    Ok(Json(stored))
+}
+
+/// The stored model preference for `workspace` (canonicalized when the
+/// directory resolves), read off the runtime worker; `None` when the process
+/// has no state store, the workspace has no row, or the read failed (logged —
+/// the thread still takes the config default).
+async fn preferred_workspace_models(
+    state: &RuntimeApiState,
+    workspace: &std::path::Path,
+) -> Option<codesmith_state::WorkspaceModel> {
+    let store = state.state_store.clone()?;
+    let workspace = workspace.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        let key = std::fs::canonicalize(&workspace).unwrap_or(workspace);
+        store.workspace_model(&key.to_string_lossy())
+    })
+    .await
+    .ok()?
+    .map_err(|err| {
+        tracing::warn!(
+            target: "codesmith::runtime_api",
+            %err,
+            "workspace models unavailable; the thread takes the config default"
+        )
+    })
+    .ok()
+    .flatten()
 }
 
 /// `GET /v1/models/catalog` — the whole available-models catalog, providers
@@ -2940,6 +3048,7 @@ async fn stream_turn(
     let thread = state
         .runtime_threads
         .create_thread(CreateThreadRequest {
+            worker_model: None,
             model: Some(model.clone()),
             workspace: Some(workspace.clone()),
             mode: Some(mode.clone()),
@@ -3847,6 +3956,31 @@ mod tests {
         SharedRuntimeThreadManager,
         tokio::task::JoinHandle<()>,
     )> {
+        spawn_test_server_full(
+            root,
+            sessions_dir,
+            runtime_token,
+            mobile_enabled,
+            base_config,
+            None,
+        )
+        .await
+    }
+
+    /// Every knob: the base `Config` and the state store (`None` = no
+    /// `~/.codesmith/state.db`, as a process that could not open it).
+    async fn spawn_test_server_full(
+        root: PathBuf,
+        sessions_dir: PathBuf,
+        runtime_token: Option<String>,
+        mobile_enabled: bool,
+        base_config: Option<Config>,
+        state_store: Option<std::sync::Arc<codesmith_state::StateStore>>,
+    ) -> Result<(
+        SocketAddr,
+        SharedRuntimeThreadManager,
+        tokio::task::JoinHandle<()>,
+    )> {
         fs::create_dir_all(&sessions_dir)?;
         let manager = TaskManager::start_with_executor(
             TaskManagerConfig {
@@ -3900,9 +4034,9 @@ mod tests {
         let auth_required = runtime_token.is_some();
         let state = RuntimeApiState {
             config,
-            // No workspace index in this fixture: the index-backed paths
-            // fall back exactly as they did before the field existed.
-            state_store: None,
+            // No workspace index in the default fixture: the index-backed
+            // paths fall back exactly as they did before the field existed.
+            state_store,
             workspace: PathBuf::from("."),
             task_manager: manager,
             runtime_threads: runtime_threads.clone(),
@@ -3941,6 +4075,107 @@ mod tests {
         let root = std::env::temp_dir().join(format!("deepseek-runtime-api-{}", Uuid::new_v4()));
         let sessions_dir = root.join("sessions");
         spawn_test_server_with_root(root, sessions_dir).await
+    }
+
+    /// The workspace model preferences: `PUT` stores one row under the
+    /// canonical path (ids trimmed, neither set = removal, answered `null`),
+    /// `GET` lists what is stored, a thread created in that workspace without
+    /// a model is born on it while another workspace keeps the default, and a
+    /// process without a state store answers 503 instead of pretending.
+    #[tokio::test]
+    async fn workspace_models_round_trip_and_seed_thread_creation() -> Result<()> {
+        let root =
+            std::env::temp_dir().join(format!("deepseek-runtime-api-ws-models-{}", Uuid::new_v4()));
+        let workspace = root.join("ws");
+        fs::create_dir_all(&workspace)?;
+        let canonical = fs::canonicalize(&workspace)?;
+        let store = std::sync::Arc::new(codesmith_state::StateStore::open(Some(
+            root.join("state.db"),
+        ))?);
+        let (addr, _threads, _handle) = spawn_test_server_full(
+            root.clone(),
+            root.join("sessions"),
+            None,
+            false,
+            None,
+            Some(store),
+        )
+        .await?;
+        let client = loopback_client();
+
+        let put: Value = client
+            .put(format!("http://{addr}/v1/workspace/models"))
+            .json(
+                &json!({ "workspace": workspace, "main_model": " alpha ", "worker_model": "beta" }),
+            )
+            .send()
+            .await?
+            .json()
+            .await?;
+        assert_eq!(
+            put["workspace"],
+            canonical.to_string_lossy().as_ref(),
+            "{put}"
+        );
+        assert_eq!(put["main_model"], "alpha", "{put}");
+        assert_eq!(put["worker_model"], "beta", "{put}");
+
+        let list: Value = client
+            .get(format!("http://{addr}/v1/workspace/models"))
+            .send()
+            .await?
+            .json()
+            .await?;
+        assert_eq!(list.as_array().map(Vec::len), Some(1), "{list}");
+
+        // A thread the workspace creates without naming a model is born on
+        // the preference; another workspace keeps the config default.
+        let born: Value = client
+            .post(format!("http://{addr}/v1/threads"))
+            .json(&json!({ "workspace": workspace }))
+            .send()
+            .await?
+            .json()
+            .await?;
+        assert_eq!(born["model"], "alpha", "{born}");
+        assert_eq!(born["worker_model"], "beta", "{born}");
+        let other: Value = client
+            .post(format!("http://{addr}/v1/threads"))
+            .json(&json!({ "workspace": root.join("elsewhere") }))
+            .send()
+            .await?
+            .json()
+            .await?;
+        assert_ne!(other["model"], "alpha", "{other}");
+        assert!(other.get("worker_model").is_none(), "{other}");
+
+        // Clearing both removes the row.
+        let cleared: Value = client
+            .put(format!("http://{addr}/v1/workspace/models"))
+            .json(&json!({ "workspace": workspace, "main_model": null, "worker_model": "" }))
+            .send()
+            .await?
+            .json()
+            .await?;
+        assert!(cleared.is_null(), "{cleared}");
+        let list: Value = client
+            .get(format!("http://{addr}/v1/workspace/models"))
+            .send()
+            .await?
+            .json()
+            .await?;
+        assert_eq!(list, json!([]), "{list}");
+
+        // Without a state store the endpoints say so rather than answer an
+        // empty catalog.
+        let (bare, _threads, _handle) = spawn_test_server().await?;
+        let resp = client
+            .get(format!("http://{bare}/v1/workspace/models"))
+            .send()
+            .await?;
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let _ = fs::remove_dir_all(&root);
+        Ok(())
     }
 
     async fn read_first_sse_frame(resp: reqwest::Response) -> Result<String> {
@@ -5717,6 +5952,7 @@ mod tests {
 
         let thread = runtime_threads
             .create_thread(CreateThreadRequest {
+                worker_model: None,
                 model: Some(DEFAULT_TEXT_MODEL.to_string()),
                 workspace: Some(root.clone()),
                 mode: Some("agent".to_string()),
@@ -5898,6 +6134,7 @@ mod tests {
             root.join("state.db"),
         ))?));
         let new_thread = || CreateThreadRequest {
+            worker_model: None,
             model: None,
             workspace: Some(root.clone()),
             mode: Some("agent".to_string()),

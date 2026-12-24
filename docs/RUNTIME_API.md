@@ -237,7 +237,13 @@ and `archived_only=false` returns active threads.
 
 `PATCH /v1/threads/{id}` body — every field is optional, missing means
 "no change". At least one field must be present. `title` and `system_prompt`
-accept an empty string to clear a previously-set value:
+accept an empty string to clear a previously-set value. So do `model` and
+`worker_model` (the thread's secondary model, also settable on create): an
+empty string restores the runtime's global default for that field (`main_model`
+/ `[subagents] worker_model`) — what the desktop sends when a workspace model
+preference is cleared. A `worker_model` change retires the thread's resident
+engine (an idle one at once, a busy one at its turn's end) so the next turn
+rebuilds with the new model:
 
 ```json
 {
@@ -246,6 +252,7 @@ accept an empty string to clear a previously-set value:
   "trust_mode": false,
   "auto_approve": false,
   "model": "deepseek-v4-pro",
+  "worker_model": "deepseek-v4-flash",
   "mode": "agent",
   "title": "User-set thread title",
   "system_prompt": "You are a useful assistant."
@@ -446,8 +453,27 @@ tokens but `0.0` cost.
 - `GET /v1/models[?provider=<route>]`
 - `GET /v1/models/catalog`
 - `PUT /v1/models/catalog/{provider}`
+- `GET /v1/workspace/models`
+- `PUT /v1/workspace/models`
 - `GET /v1/presets`
 - `POST /v1/presets/apply`
+
+Per-workspace model preferences (`~/.codesmith/state.db`, table
+`workspace_models`) are what the desktop's workspace Preferences dialog and
+the CLI's `/space-main-model` write. `GET /v1/workspace/models` answers every
+row — `workspace` (canonical path), `main_model`, `worker_model`,
+`updated_at` — in path order. `PUT /v1/workspace/models` takes
+`{ workspace, main_model?, worker_model? }`: `workspace` is canonicalized
+when the directory resolves, a blank model reads as "follow the global
+config", neither set removes the row (answered `null`); the answer is the
+stored row. A `POST /v1/threads` that names no model in a workspace with a
+stored preference is born on it (`model`, `worker_model`); one that names
+its own keeps it. Moving sessions that already exist is the client's job
+(the desktop bridge PATCHes its threads onto a change). Without a state
+store both endpoints answer 503. The schema step that added the table is
+`0.14.0` — from it on, the schema version is the release that shipped the
+latest change, in SQLite's version-number encoding (`14_000`), where the
+earlier steps kept plain counters (1–4).
 
 The available-models catalog is the per-route model list the desktop Models
 page edits (`~/.codesmith/state.db`, table `available_models`).
@@ -480,7 +506,10 @@ opened.
 
 The runtime uses a durable Thread/Turn/Item lifecycle.
 
-- **ThreadRecord** — `id`, `created_at`, `updated_at`, `model`, `workspace`,
+- **ThreadRecord** — `id`, `created_at`, `updated_at`, `model`, `worker_model`
+  (optional: the thread's own secondary model for executing sub-agents, over
+  the global `[subagents] worker_model`; absent = follow the global key),
+  `workspace`,
   `mode`, `task_id`, `coherence_state`, `system_prompt`, `latest_turn_id`,
   `latest_response_bookmark`, `archived`, `queue`, `language` (the primary
   tag its first user message was classified as — see Approval model)

@@ -34,6 +34,19 @@
 //!   → `{workspace}`; `delete {workspaceId}` → `{deleted:true}`;
 //!   `insertBefore {workspaceId, beforeWorkspaceId?}` → `{workspaceIds}`.
 //!   The directory must be absolute, existing, and a directory. A
+//!   workspace's model preference lives outside the registry, in the
+//!   `workspace_models` table of `~/.codesmith/state.db`, reached through the
+//!   runtime's `GET/PUT /v1/workspace/models` (the CLI's `/space-main-model`
+//!   / `/space-assistant-model` write the same table) — so a delete keeps it
+//!   and re-adopting the directory finds it again. Each row carries
+//!   it as `models {mainModel?, workerModel?}` (null when unset);
+//!   `workspace/models {workspaceId}` reads it and `workspace/setModels
+//!   {workspaceId, mainModel?, workerModel?}` stores it (null/blank = follow
+//!   the global config again). The bridge applies a set preference wherever
+//!   the runtime keeps a model per thread: a session created in the workspace
+//!   is born on it, and a change PATCHes every thread the workspace groups
+//!   (`model`, `worker_model`; an empty string restores the runtime's global
+//!   default). See `set_models`.
 //!   registration draws its id at `create` and an id is never reused (the
 //!   vendored client forgets an id it has seen deleted). Mutations echo the
 //!   complete `workspace/follow` baseline as a `replace` increment.
@@ -299,6 +312,88 @@ struct WorkspaceEntry {
     updated_at: String,
 }
 
+/// A workspace's model preference: the main model its sessions run on and
+/// the worker model its executing sub-agents run on, each `None` = follow
+/// the global config. The runtime keeps one model per thread, so the bridge
+/// materializes a preference onto threads (`patch_session_models`) rather
+/// than the runtime resolving it per workspace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct WorkspaceModels {
+    pub(super) main_model: Option<String>,
+    pub(super) worker_model: Option<String>,
+}
+
+impl WorkspaceModels {
+    /// Both fields off a wire shape: trimmed, blank = unset.
+    fn clean(main_model: Option<&str>, worker_model: Option<&str>) -> Self {
+        let clean = |model: Option<&str>| {
+            model
+                .map(str::trim)
+                .filter(|model| !model.is_empty())
+                .map(str::to_string)
+        };
+        Self {
+            main_model: clean(main_model),
+            worker_model: clean(worker_model),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.main_model.is_none() && self.worker_model.is_none()
+    }
+
+    /// The wire shape: `null` when nothing is set, else both fields with the
+    /// unset one `null`.
+    fn value(&self) -> Value {
+        if self.is_empty() {
+            return Value::Null;
+        }
+        json!({ "mainModel": self.main_model, "workerModel": self.worker_model })
+    }
+}
+
+/// One `workspace_models` row as the runtime's `GET /v1/workspace/models`
+/// serves it (`codesmith_state::WorkspaceModel`): the canonical path and the
+/// two models.
+#[derive(Debug, Clone, Deserialize)]
+struct WorkspaceModelRow {
+    workspace: PathBuf,
+    #[serde(default)]
+    main_model: Option<String>,
+    #[serde(default)]
+    worker_model: Option<String>,
+}
+
+/// Every stored preference, read through the runtime (the bridge never
+/// opens `state.db` itself — the same posture as the Models page's catalog).
+async fn load_model_rows(host: &HostState) -> Result<Vec<WorkspaceModelRow>> {
+    host.backend
+        .get("/v1/workspace/models")
+        .await
+        .with_context(|| "read workspace models".to_string())
+}
+
+/// The preference stored for `path`, if any (rows are keyed by canonical
+/// path; the registry's paths are canonical too).
+fn models_for_rows(rows: &[WorkspaceModelRow], path: &Path) -> WorkspaceModels {
+    rows.iter()
+        .find(|row| paths_match(&row.workspace, path))
+        .map(|row| WorkspaceModels {
+            main_model: row.main_model.clone(),
+            worker_model: row.worker_model.clone(),
+        })
+        .unwrap_or_default()
+}
+
+impl Default for WorkspaceModels {
+    fn default() -> Self {
+        Self {
+            main_model: None,
+            worker_model: None,
+        }
+    }
+}
+
 fn registry_path(home: &Path) -> PathBuf {
     home.join("desktop").join("workspaces.json")
 }
@@ -420,6 +515,10 @@ struct ThreadRow {
     workspace: PathBuf,
     #[serde(default)]
     archived: bool,
+    /// `"subagent"` for a child thread a parent engine drives: its model is
+    /// the one that engine chose, not the session's own.
+    #[serde(default)]
+    origin: Option<String>,
 }
 
 /// The complete `workspace/follow` baseline. `items` are view rows;
@@ -439,7 +538,7 @@ pub fn baseline_value(baseline: &WorkspaceBaseline) -> Value {
     })
 }
 
-fn view_of(entry: &WorkspaceEntry, session_ids: &[String]) -> Value {
+fn view_of(entry: &WorkspaceEntry, session_ids: &[String], models: &WorkspaceModels) -> Value {
     json!({
         "workspaceId": entry.workspace_id,
         "path": entry.path.to_string_lossy(),
@@ -447,6 +546,7 @@ fn view_of(entry: &WorkspaceEntry, session_ids: &[String]) -> Value {
         "sessionIds": session_ids,
         "createdAt": entry.created_at,
         "updatedAt": entry.updated_at,
+        "models": models.value(),
     })
 }
 
@@ -515,9 +615,19 @@ pub async fn baseline(host: &HostState) -> WorkspaceBaseline {
     };
     // The default entry is implicitly registered when the file is missing;
     // once a registry exists its rows stand alone (delete stays deleted).
+    // The stored preferences (one read for every row); a runtime that cannot
+    // answer renders the rows without preferences rather than failing the
+    // whole baseline.
+    let rows = load_model_rows(host).await.unwrap_or_else(|err| {
+        dlog!("codesmith desktop: workspace/follow workspace models: {err:#}");
+        Vec::new()
+    });
     let items: Vec<Value> = entries
         .iter()
-        .map(|entry| view_of(entry, &membership(entry)))
+        .map(|entry| {
+            let models = models_for_rows(&rows, &entry.path);
+            view_of(entry, &membership(entry), &models)
+        })
         .collect();
     let pinned = pinned_live_parked(&home, live).await;
     WorkspaceBaseline {
@@ -612,7 +722,7 @@ pub async fn create(host: &HostState, args: &Value) -> Result<Value, OpError> {
         drop(_guard);
         let view = view_for(host, &id)
             .await
-            .unwrap_or_else(|| view_of(existing, &[]));
+            .unwrap_or_else(|| view_of(existing, &[], &WorkspaceModels::default()));
         return Ok(json!({ "workspace": view, "created": false }));
     }
     let now = now_iso();
@@ -632,7 +742,7 @@ pub async fn create(host: &HostState, args: &Value) -> Result<Value, OpError> {
     push_replace(host).await;
     let view = view_for(host, &entry.workspace_id)
         .await
-        .unwrap_or_else(|| view_of(&entry, &[]));
+        .unwrap_or_else(|| view_of(&entry, &[], &WorkspaceModels::default()));
     Ok(json!({ "workspace": view, "created": true }))
 }
 
@@ -688,12 +798,182 @@ pub async fn rename(host: &HostState, args: &Value) -> Result<Value, OpError> {
     push_replace(host).await;
     let view = view_for(host, &workspace_id)
         .await
-        .unwrap_or_else(|| view_of(&updated, &[]));
+        .unwrap_or_else(|| view_of(&updated, &[], &WorkspaceModels::default()));
     Ok(json!({ "workspace": view }))
 }
 
+/// The model preference stored for `path`, if any (`None` when nothing is
+/// set for the directory — registered or not — or the runtime cannot answer,
+/// which is logged). Read per call like every other operation.
+pub(super) async fn models_for_path(host: &HostState, path: &Path) -> Option<WorkspaceModels> {
+    match load_model_rows(host).await {
+        Ok(rows) => Some(models_for_rows(&rows, path)).filter(|models| !models.is_empty()),
+        Err(err) => {
+            dlog!("codesmith desktop: workspace models for {}: {err:#}", path.display());
+            None
+        }
+    }
+}
+
+/// `workspace/models {workspaceId}` — the registration's model preference.
+pub async fn models(host: &HostState, args: &Value) -> Result<Value, OpError> {
+    let args = args.get("request").unwrap_or(args);
+    let workspace_id = args
+        .get("workspaceId")
+        .and_then(Value::as_str)
+        .context("workspace/models without workspaceId")
+        .map_err(internal)?;
+    let entries = registry_for_mutation(host).await.map_err(internal)?;
+    let Some(entry) = entries
+        .iter()
+        .find(|entry| entry.workspace_id == workspace_id)
+    else {
+        return Err(workspace_entries_error(
+            "workspace/not-found",
+            format!("workspace {workspace_id} not found"),
+        ));
+    };
+    let (workspace_id, path) = (entry.workspace_id.clone(), entry.path.clone());
+    let models = models_for_path(host, &path)
+        .await
+        .unwrap_or_default();
+    Ok(json!({
+        "workspaceId": workspace_id,
+        "path": path.to_string_lossy(),
+        "models": models.value(),
+    }))
+}
+
+/// `workspace/setModels {workspaceId, mainModel?, workerModel?}` — store the
+/// registration's model preference and move the sessions the workspace
+/// groups onto it. A null or blank field follows the global config again;
+/// the stored table is dropped once both do. The runtime keeps one model per
+/// thread, so the preference is materialized: every thread row whose
+/// workspace is this directory (sub-agent children excepted) is PATCHed —
+/// `model` and `worker_model`, an empty string restoring the runtime's
+/// global default — and each open session's control projection is
+/// refreshed. A refused PATCH is logged and leaves that thread as it was.
+pub async fn set_models(host: &HostState, args: &Value) -> Result<Value, OpError> {
+    let args = args.get("request").unwrap_or(args);
+    let workspace_id = args
+        .get("workspaceId")
+        .and_then(Value::as_str)
+        .context("workspace/setModels without workspaceId")
+        .map_err(internal)?
+        .to_string();
+    let pick = |key: &str| -> Result<Option<String>, OpError> {
+        match args.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(model)) => {
+                Ok(Some(model.trim().to_string()).filter(|m| !m.is_empty()))
+            }
+            Some(_) => Err(workspace_entries_error(
+                "gateway/bad-request",
+                format!("{key} must be a model id or null"),
+            )),
+        }
+    };
+    let main_model = pick("mainModel")?;
+    let worker_model = pick("workerModel")?;
+    let models = WorkspaceModels::clean(main_model.as_deref(), worker_model.as_deref());
+    let _guard = host.workspace_lock.lock().await;
+    let entries = registry_for_mutation(host).await.map_err(internal)?;
+    let Some(updated) = entries
+        .iter()
+        .find(|entry| entry.workspace_id == workspace_id)
+        .cloned()
+    else {
+        return Err(workspace_entries_error(
+            "workspace/not-found",
+            format!("workspace {workspace_id} not found"),
+        ));
+    };
+    // The runtime owns the table (`PUT /v1/workspace/models`): the dialog
+    // sends both fields, so the row is replaced and every other workspace's
+    // row stays.
+    let _: Value = host
+        .backend
+        .put(
+            "/v1/workspace/models",
+            &json!({
+                "workspace": updated.path,
+                "main_model": models.main_model,
+                "worker_model": models.worker_model,
+            }),
+        )
+        .await
+        .map_err(internal)?;
+    drop(_guard);
+    push_replace(host).await;
+    apply_models_to_sessions(host, &updated.path, &models).await;
+    let view = view_for(host, &workspace_id)
+        .await
+        .unwrap_or_else(|| view_of(&updated, &[], &models));
+    Ok(json!({ "workspace": view }))
+}
+
+/// PATCH one thread onto the preference's set fields (`None` sends nothing
+/// for that field, so a create-time application leaves the runtime's default
+/// alone; a cleared preference sends an empty string instead, which restores
+/// the default). Errors propagate to the caller's log line.
+pub(super) async fn patch_session_models(
+    host: &HostState,
+    session_id: &str,
+    models: &WorkspaceModels,
+    restore_unset: bool,
+) -> anyhow::Result<()> {
+    let main_model = models.main_model.clone();
+    let worker_model = models.worker_model.clone();
+    let mut body = serde_json::Map::new();
+    if main_model.is_some() || restore_unset {
+        body.insert("model".into(), json!(main_model.unwrap_or_default()));
+    }
+    if worker_model.is_some() || restore_unset {
+        body.insert(
+            "worker_model".into(),
+            json!(worker_model.unwrap_or_default()),
+        );
+    }
+    if body.is_empty() {
+        return Ok(());
+    }
+    let _: Value = host
+        .backend
+        .patch(&format!("/v1/threads/{session_id}"), &Value::Object(body))
+        .await
+        .with_context(|| format!("patch thread {session_id} models"))?;
+    Ok(())
+}
+
+/// Move every session the workspace groups onto its model preference: the
+/// runtime keeps one model per thread, so each thread row whose `workspace`
+/// is this directory — sub-agent children excepted, their model is the
+/// parent engine's choice — is PATCHed, and each live session's control
+/// projection (the model chip) is refreshed. A refused PATCH is logged and
+/// leaves that thread as it was.
+async fn apply_models_to_sessions(host: &HostState, path: &Path, models: &WorkspaceModels) {
+    for row in thread_rows(host).await {
+        if row.origin.as_deref() == Some("subagent") || !paths_match(&row.workspace, path) {
+            continue;
+        }
+        match patch_session_models(host, &row.id, models, true).await {
+            Ok(()) => {
+                if !row.archived {
+                    super::sessions::push_control_projection(host, &row.id).await;
+                }
+            }
+            Err(err) => dlog!(
+                "codesmith desktop: workspace models for {}: {err:#}",
+                row.id
+            ),
+        }
+    }
+}
+
 /// `workspace/delete` — remove one registration. Its sessions keep their
-/// directory and trail under the client's Ungrouped bucket.
+/// directory and model, and trail under the client's Ungrouped bucket; the
+/// model preference stays in state.db (keyed by canonical path), so
+/// re-adopting the directory finds it again.
 pub async fn delete(host: &HostState, args: &Value) -> Result<Value, OpError> {
     let args = args.get("request").unwrap_or(args);
     let workspace_id = args
@@ -1098,6 +1378,15 @@ mod tests {
         };
         save_registry(&home, std::slice::from_ref(&entry)).unwrap();
         assert_eq!(load_registry(&home).unwrap(), Some(vec![entry.clone()]));
+        // A registration from the first cut (a `models` table on the entry)
+        // still loads: unknown to the registry now, the field is ignored.
+        let legacy = r#"{"workspaces":[{"workspaceId":"ws_old","path":"/work/old",
+            "title":"old","createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z",
+            "models":{"mainModel":"alpha"}}]}"#;
+        std::fs::write(registry_path(&home), legacy).unwrap();
+        let loaded = load_registry(&home).unwrap().expect("parsed");
+        assert_eq!(loaded[0].workspace_id, "ws_old");
+        save_registry(&home, std::slice::from_ref(&entry)).unwrap();
         // An explicit empty list stays distinguishable from a fresh install.
         save_registry(&home, &[]).unwrap();
         assert_eq!(load_registry(&home).unwrap(), Some(Vec::new()));

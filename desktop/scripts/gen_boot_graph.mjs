@@ -41,6 +41,9 @@ const BUILTIN_ROWS = [
   // client's own catalog + session status, no RPC of its own); it borrows
   // React and the client primitives through the loader table.
   { id: '@codesmith/desktop-overview', entry: 'client.js', inject: [], immediately: false },
+  // The workspace preferences dialog rides a workspace row's `...` menu
+  // (after Rename) over the bridged workspace/models|setModels endpoints.
+  { id: '@codesmith/desktop-workspace-preferences', entry: 'client.js', inject: [], immediately: false },
 ]
 
 /**

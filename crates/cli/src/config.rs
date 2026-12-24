@@ -828,6 +828,12 @@ pub struct Config {
     /// `main_model` naming a row of the active route selects that model.
     #[serde(skip)]
     pub available_models: Vec<codesmith_state::AvailableModel>,
+    /// The per-workspace model preferences (`~/.codesmith/state.db`, keyed by
+    /// canonical path) as they stood when the process attached them — read in
+    /// the same snapshot as [`available_models`](Self::available_models); see
+    /// [`workspace_model_for`](Self::workspace_model_for).
+    #[serde(skip)]
+    pub workspace_models: Vec<codesmith_state::WorkspaceModel>,
     pub provider: Option<String>,
     /// Active custom provider id (ROADMAP §D2). When set, this overrides
     /// `provider` and selects the matching `[[providers.custom]]` entry by id.
@@ -2665,24 +2671,49 @@ impl Config {
     }
 
     /// Read the available-models catalog into
-    /// [`available_models`](Self::available_models). For the entry points
+    /// [`available_models`](Self::available_models) and
+    /// [`workspace_models`](Self::workspace_models). For the entry points
     /// that resolve models (the REPL, `serve`, the MCP server) — not
     /// `Config::load`, whose callers and tests must not touch the state
     /// database. A database that cannot be opened is reported, not fatal:
     /// without the catalog, `default_model` keeps its config.toml-only
-    /// resolution. Known limitation: a snapshot — a catalog edited while the
-    /// process runs applies after a restart, like the provider tables.
+    /// resolution, and without the preferences every workspace follows the
+    /// global config. Known limitation: a snapshot — a catalog or preference
+    /// edited while the process runs applies after a restart, like the
+    /// provider tables.
     pub fn load_available_models(&mut self) {
-        match codesmith_state::StateStore::open(None)
-            .and_then(|store| store.list_available_models())
-        {
-            Ok(rows) => self.available_models = rows,
+        match codesmith_state::StateStore::open(None).and_then(|store| {
+            let catalog = store.list_available_models()?;
+            let workspace_models = store.list_workspace_models()?;
+            Ok((catalog, workspace_models))
+        }) {
+            Ok((catalog, workspace_models)) => {
+                self.available_models = catalog;
+                self.workspace_models = workspace_models;
+            }
             Err(err) => tracing::warn!(
                 target: "codesmith::config",
                 %err,
-                "available-models catalog unavailable; main_model resolves from config.toml alone"
+                "available-models catalog and workspace models unavailable; main_model resolves from config.toml alone and every workspace follows the global config"
             ),
         }
+    }
+
+    /// The stored model preference for `workspace` (matched on its canonical
+    /// path), if [`load_available_models`](Self::load_available_models)
+    /// attached one. The REPL folds it in at startup: the main model over the
+    /// per-provider pin and the config default, the worker model over
+    /// `[subagents] worker_model`.
+    #[must_use]
+    pub fn workspace_model_for(
+        &self,
+        workspace: &Path,
+    ) -> Option<&codesmith_state::WorkspaceModel> {
+        let key = std::fs::canonicalize(workspace).unwrap_or_else(|_| workspace.to_path_buf());
+        let key = key.to_string_lossy();
+        self.workspace_models
+            .iter()
+            .find(|row| row.workspace == key.as_ref())
     }
 
     /// Return the configured API base URL (normalized).
@@ -5081,6 +5112,7 @@ fn merge_config(base: Config, override_cfg: Config) -> Config {
         // them after every merge.
         unknown_keys: base.unknown_keys,
         available_models: base.available_models,
+        workspace_models: base.workspace_models,
         // `[mods]` follows the same override-or-base pattern as every other
         // Option field: resetting it to None here would discard the user's
         // `[mods] enabled = false` on any profile/managed-override merge,

@@ -64,6 +64,7 @@ export const BOOT_ENTRIES: BootEntry[] = [
   { id: "@codesmith/desktop-subagent-catalog", url: "plugins/??@codesmith/desktop-subagent-catalog/client.js&rev=8bd073392eef6f54e921a093b95076248eb08cbb", rev: BOOT_REV },
   { id: "@codesmith/desktop-preset-center", url: "plugins/??@codesmith/desktop-preset-center/client.js&rev=8bd073392eef6f54e921a093b95076248eb08cbb", rev: BOOT_REV },
   { id: "@codesmith/desktop-overview", url: "plugins/??@codesmith/desktop-overview/client.js&rev=8bd073392eef6f54e921a093b95076248eb08cbb", rev: BOOT_REV },
+  { id: "@codesmith/desktop-workspace-preferences", url: "plugins/??@codesmith/desktop-workspace-preferences/client.js&rev=8bd073392eef6f54e921a093b95076248eb08cbb", rev: BOOT_REV },
 ]
 export function buildBootGraph() {
   const bootstrap = [MODULES_ID]

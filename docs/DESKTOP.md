@@ -653,7 +653,22 @@ Known limitations of the current implementation:
   because the vendored client forgets an id it has seen deleted and a
   re-adopted directory under its old id stayed invisible until a reload;
   `rename`, `delete`, `insertBefore`, and the per-workspace session order
-  persist. Sessions group
+  persist. The row's `...` menu also carries **Preferences** (right after
+  Rename; `desktop/ui/src/workspace-preferences-plugin.ts`): a main model and
+  a worker model for this workspace alone, each strict-dropdown from the model
+  catalog or "follow the global config". The choice lives in the
+  `workspace_models` table of `~/.codesmith/state.db` (which the CLI's
+  `/space-main-model` / `/space-assistant-model` write too, and a deleted
+  registration keeps), reached through the runtime's
+  `GET/PUT /v1/workspace/models` — the bridge's `workspace/setModels` stores
+  it and `workspace/models` reads it back; the runtime keeps one model per
+  thread, so the bridge
+  applies it — a session the workspace creates is born on it (`session/create`
+  sends `model`/`worker_model`), and a change PATCHes every session the
+  workspace groups onto it (an empty string restoring the global default), so
+  existing sessions switch too; a per-session pick from the composer's model
+  chip lasts until the workspace preference changes again. Unset fields follow
+  the global config. Sessions group
   by the runtime thread's own `workspace` path, not by creation order:
   `session/create` accepts `{workspaceId}` (or `{cwd}`) and posts it to
   `/v1/threads`; a reused blank is returned only while it has no turns. A

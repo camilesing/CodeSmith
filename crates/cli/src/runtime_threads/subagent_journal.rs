@@ -201,6 +201,7 @@ impl RuntimeChildJournal {
                 subagent_mode: Some(self.descriptor.mode.as_str().to_string()),
                 subagent_status: Some("running".to_string()),
                 subagent_descriptor_seq: None,
+                worker_model: None,
             })
             .unwrap_or_else(|| ThreadRecord {
                 schema_version: CURRENT_RUNTIME_SCHEMA_VERSION,
@@ -229,6 +230,7 @@ impl RuntimeChildJournal {
                 subagent_mode: Some(self.descriptor.mode.as_str().to_string()),
                 subagent_status: Some("running".to_string()),
                 subagent_descriptor_seq: None,
+                worker_model: None,
             });
         // A child identity is a fresh run. If an id somehow already exists,
         // keep its record and open a new turn rather than overwriting the

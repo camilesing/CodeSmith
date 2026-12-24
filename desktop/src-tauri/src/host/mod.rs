@@ -373,6 +373,17 @@ pub async fn dispatch(host: &SharedHost, endpoint: &str, payload: &Value) -> Val
             Ok(value) => rpc_ok(value),
             Err(err) => rpc_error(err.code, err.message),
         },
+        // The workspace model preference (the `...` menu's preferences
+        // dialog): a read for the dialog, a write that moves the
+        // workspace's sessions onto the stored models (see `host::workspace`).
+        "workspace/models" => match workspace::models(host, args_of(payload)).await {
+            Ok(value) => rpc_ok(value),
+            Err(err) => rpc_error(err.code, err.message),
+        },
+        "workspace/setModels" => match workspace::set_models(host, args_of(payload)).await {
+            Ok(value) => rpc_ok(value),
+            Err(err) => rpc_error(err.code, err.message),
+        },
         "workspace/delete" => match workspace::delete(host, args_of(payload)).await {
             Ok(value) => rpc_ok(value),
             Err(err) => rpc_error(err.code, err.message),
@@ -924,6 +935,15 @@ async fn session_create(host: &HostState, payload: &Value) -> Value {
             None => None,
         },
     };
+    // A workspace model preference (the `...` menu's preferences dialog)
+    // rides the create: the runtime keeps one model per thread, so the
+    // thread is born on the workspace's main model and its executing
+    // sub-agents on its secondary model. An unset field follows the global
+    // config, which is the runtime's own default.
+    let models = match requested_workspace.as_ref() {
+        Some(path) => workspace::models_for_path(host, path).await,
+        None => None,
+    };
     // A named blank the client still owns is reused instead of creating a
     // second empty thread (the upstream `connectWorkspace` contract). A
     // thread that has turns is not blank and is left alone.
@@ -945,14 +965,35 @@ async fn session_create(host: &HostState, payload: &Value) -> Value {
                 None => true,
             };
             if blank && same_workspace {
+                // A blank created before the preference was set (or under
+                // another one) follows the current preference for its first
+                // turn; only the set fields are sent.
+                if let Some(models) = models.as_ref() {
+                    let patched =
+                        workspace::patch_session_models(host, session_id, models, false).await;
+                    if let Err(err) = patched {
+                        dlog!(
+                            "codesmith desktop: session/create blank models for {session_id}: {err:#}"
+                        );
+                    }
+                }
                 return rpc_ok(json!({ "sessionId": session_id }));
             }
         }
     }
-    let body = match requested_workspace {
-        Some(path) => json!({ "workspace": path }),
-        None => json!({}),
-    };
+    let mut body = serde_json::Map::new();
+    if let Some(path) = requested_workspace.as_ref() {
+        body.insert("workspace".into(), json!(path));
+    }
+    if let Some(models) = models.as_ref() {
+        if let Some(main_model) = &models.main_model {
+            body.insert("model".into(), json!(main_model));
+        }
+        if let Some(worker_model) = &models.worker_model {
+            body.insert("worker_model".into(), json!(worker_model));
+        }
+    }
+    let body = Value::Object(body);
     match host.backend.post::<Value>("/v1/threads", &body).await {
         Ok(thread) => {
             let session_id = thread
@@ -1446,10 +1487,18 @@ mod tests {
         /// The live goal an engine would report; an evicted engine is
         /// `loaded:false`.
         live_goal: LiveGoal,
+        /// Every thread create body and PATCH, in arrival order.
+        writes: Writes,
+        /// The `workspace_models` rows the fake serves, as the runtime's
+        /// `GET /v1/workspace/models` would.
+        workspace_models: std::sync::Arc<std::sync::Mutex<Vec<Value>>>,
     }
 
     type GoalActions = std::sync::Arc<std::sync::Mutex<Vec<Value>>>;
     type Items = std::sync::Arc<std::sync::Mutex<Value>>;
+    /// Every thread write the fake received: `"create"` with the
+    /// `POST /v1/threads` body, else the patched thread id with its body.
+    type Writes = std::sync::Arc<std::sync::Mutex<Vec<(String, Value)>>>;
 
     /// The fake runtime's live goal state. Mutations apply only while the
     /// engine is loaded: an evicted POST is recorded but changes nothing
@@ -1494,6 +1543,49 @@ mod tests {
             { "id": "thr_a", "workspace": fake.workspace, "archived": archived.contains("thr_a") },
             { "id": "thr_b", "workspace": fake.workspace, "archived": archived.contains("thr_b") },
         ]))
+    }
+
+    async fn fake_workspace_models(
+        axum::extract::State(fake): axum::extract::State<FakeRuntime>,
+    ) -> Json<Value> {
+        let rows = fake
+            .workspace_models
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .clone();
+        Json(Value::Array(rows))
+    }
+
+    /// `PUT /v1/workspace/models`: the body replaces the row under its
+    /// `workspace` key, and both models unset removes it — the runtime's
+    /// rule (`StateStore::upsert_workspace_model`).
+    async fn fake_put_workspace_model(
+        axum::extract::State(fake): axum::extract::State<FakeRuntime>,
+        Json(body): Json<Value>,
+    ) -> Json<Value> {
+        fake
+            .writes
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .push(("workspace-models".to_string(), body.clone()));
+        let workspace = body["workspace"].as_str().unwrap_or_default().to_string();
+        let mut rows = fake
+            .workspace_models
+            .lock()
+            .unwrap_or_else(|err| err.into_inner());
+        rows.retain(|row| row["workspace"].as_str() != Some(workspace.as_str()));
+        let set = |key: &str| {
+            body[key]
+                .as_str()
+                .map(str::trim)
+                .is_some_and(|model| !model.is_empty())
+        };
+        if set("main_model") || set("worker_model") {
+            rows.push(body.clone());
+            Json(body)
+        } else {
+            Json(Value::Null)
+        }
     }
 
     async fn fake_summary(
@@ -1541,6 +1633,10 @@ mod tests {
         axum::extract::Path(id): axum::extract::Path<String>,
         Json(body): Json<Value>,
     ) -> Json<Value> {
+        fake.writes
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .push((id.clone(), body.clone()));
         if let Some(archived) = body.get("archived").and_then(Value::as_bool) {
             let mut set = fake.archived.lock().unwrap_or_else(|err| err.into_inner());
             if archived {
@@ -1552,7 +1648,14 @@ mod tests {
         Json(json!({}))
     }
 
-    async fn fake_create_thread() -> Json<Value> {
+    async fn fake_create_thread(
+        axum::extract::State(fake): axum::extract::State<FakeRuntime>,
+        Json(body): Json<Value>,
+    ) -> Json<Value> {
+        fake.writes
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .push(("create".to_string(), body));
         Json(json!({ "id": "thr_new" }))
     }
 
@@ -1663,7 +1766,17 @@ mod tests {
         workspace: std::path::PathBuf,
         items: Value,
     ) -> (String, GoalActions, Items) {
-        fake_runtime_with_assets(workspace, items, LiveGoal::evicted()).await
+        let (url, actions, items, _) =
+            fake_runtime_with_assets(workspace, items, LiveGoal::evicted()).await;
+        (url, actions, items)
+    }
+
+    /// A fake runtime plus every thread write it received — the workspace
+    /// model tests read the bodies the bridge sent.
+    async fn fake_runtime_with_writes(workspace: std::path::PathBuf) -> (String, Writes) {
+        let (url, _, _, writes) =
+            fake_runtime_with_assets(workspace, json!([]), LiveGoal::evicted()).await;
+        (url, writes)
     }
 
     async fn fake_runtime_with_live_goal(
@@ -1672,7 +1785,8 @@ mod tests {
         goal: Value,
     ) -> (String, GoalActions, Items, LiveGoal) {
         let live = LiveGoal::loaded(goal);
-        let (url, actions, items) = fake_runtime_with_assets(workspace, items, live.clone()).await;
+        let (url, actions, items, _) =
+            fake_runtime_with_assets(workspace, items, live.clone()).await;
         (url, actions, items, live)
     }
 
@@ -1680,9 +1794,10 @@ mod tests {
         workspace: std::path::PathBuf,
         items: Value,
         live_goal: LiveGoal,
-    ) -> (String, GoalActions, Items) {
+    ) -> (String, GoalActions, Items, Writes) {
         let goal_actions: GoalActions = Default::default();
         let items: Items = std::sync::Arc::new(std::sync::Mutex::new(items));
+        let writes: Writes = Default::default();
         let app = Router::new()
             .route("/v1/threads", get(fake_threads).post(fake_create_thread))
             .route("/v1/threads/summary", get(fake_summary))
@@ -1691,12 +1806,18 @@ mod tests {
                 get(fake_thread).patch(fake_patch_thread),
             )
             .route("/v1/threads/{id}/goal", get(fake_goal).post(fake_goal_post))
+            .route(
+                "/v1/workspace/models",
+                get(fake_workspace_models).put(fake_put_workspace_model),
+            )
             .with_state(FakeRuntime {
                 workspace,
                 archived: Default::default(),
                 items: items.clone(),
                 goal_actions: goal_actions.clone(),
                 live_goal,
+                writes: writes.clone(),
+                workspace_models: Default::default(),
             });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -1705,7 +1826,7 @@ mod tests {
         tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
         });
-        (format!("http://{addr}"), goal_actions, items)
+        (format!("http://{addr}"), goal_actions, items, writes)
     }
 
     /// Shared with `transport_tests`: `CODESMITH_HOME` is process-global, so
@@ -2962,6 +3083,217 @@ mod tests {
             json!([]),
             "{unarchived}"
         );
+    }
+
+    /// The workspace model preference (the `...` menu's preferences dialog):
+    /// stored on the registration, applied to a session the workspace
+    /// creates, and moved onto every session the workspace groups — the
+    /// runtime keeps one model per thread, so the bridge PATCHes each one,
+    /// an empty string restoring the runtime's global default once the
+    /// preference is cleared.
+    #[tokio::test]
+    async fn workspace_models_ride_session_creation_and_reach_existing_sessions() {
+        let home = test_home("workspace-models");
+        let cwd = home.path.join("cwd");
+        std::fs::create_dir_all(&cwd).expect("cwd");
+        let workspace = home.path.join("workspace");
+        std::fs::create_dir_all(&workspace).expect("workspace");
+        let workspace = std::fs::canonicalize(&workspace).expect("canonical workspace");
+        let (url, writes) = fake_runtime_with_writes(workspace.clone()).await;
+        let host = test_host(url, cwd);
+        let bodies = |what: &str| -> Vec<Value> {
+            writes
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .iter()
+                .filter(|(id, _)| id == what)
+                .map(|(_, body)| body.clone())
+                .collect()
+        };
+        let created = dispatch(
+            &host,
+            "workspace/create",
+            &json!({ "args": { "request": { "path": workspace } } }),
+        )
+        .await;
+        assert_eq!(created["value"]["created"], true, "{created}");
+        let workspace_id = created["value"]["workspace"]["workspaceId"]
+            .as_str()
+            .expect("workspace id")
+            .to_string();
+        assert_eq!(
+            created["value"]["workspace"]["models"],
+            Value::Null,
+            "{created}"
+        );
+
+        // Unset: the read answers null and a session is born on the runtime's
+        // own default (nothing model-related on the create).
+        let read = dispatch(
+            &host,
+            "workspace/models",
+            &json!({ "args": { "request": { "workspaceId": workspace_id } } }),
+        )
+        .await;
+        assert_eq!(read["value"]["models"], Value::Null, "{read}");
+        let plain = dispatch(
+            &host,
+            "session/create",
+            &json!({ "args": { "request": { "workspaceId": workspace_id } } }),
+        )
+        .await;
+        assert_eq!(plain["value"]["sessionId"], "thr_new", "{plain}");
+        let body = &bodies("create")[0];
+        assert!(
+            body.get("model").is_none() && body.get("worker_model").is_none(),
+            "{body}"
+        );
+
+        // Set: the row carries the preference, the registry keeps it (ids
+        // trimmed), and every session the workspace groups is moved onto it.
+        let set = dispatch(
+            &host,
+            "workspace/setModels",
+            &json!({ "args": { "request": {
+                "workspaceId": workspace_id, "mainModel": " alpha ", "workerModel": "beta",
+            } } }),
+        )
+        .await;
+        assert_eq!(set["ok"], true, "{set}");
+        assert_eq!(
+            set["value"]["workspace"]["models"],
+            json!({ "mainModel": "alpha", "workerModel": "beta" }),
+            "{set}"
+        );
+        // The runtime owns the row: one PUT carrying both fields under the
+        // workspace's path (ids trimmed), and the desktop's own registry
+        // carries no preference at all.
+        assert_eq!(
+            bodies("workspace-models"),
+            vec![json!({
+                "workspace": workspace,
+                "main_model": "alpha",
+                "worker_model": "beta",
+            })]
+        );
+        let registry: Value = serde_json::from_str(
+            &std::fs::read_to_string(home.path.join("desktop").join("workspaces.json"))
+                .expect("registry"),
+        )
+        .expect("registry json");
+        let entry = registry["workspaces"]
+            .as_array()
+            .expect("entries")
+            .iter()
+            .find(|entry| entry["workspaceId"] == workspace_id.as_str())
+            .expect("the entry");
+        assert!(
+            entry.get("models").is_none(),
+            "the desktop registry carries no preference: {entry}"
+        );
+        for id in ["thr_a", "thr_b"] {
+            assert_eq!(
+                bodies(id),
+                vec![json!({ "model": "alpha", "worker_model": "beta" })],
+                "{id}"
+            );
+        }
+        // The read and the idempotent create answer the stored preference.
+        let read = dispatch(
+            &host,
+            "workspace/models",
+            &json!({ "args": { "request": { "workspaceId": workspace_id } } }),
+        )
+        .await;
+        assert_eq!(
+            read["value"]["models"],
+            json!({ "mainModel": "alpha", "workerModel": "beta" }),
+            "{read}"
+        );
+        let again = dispatch(
+            &host,
+            "workspace/create",
+            &json!({ "args": { "request": { "path": workspace } } }),
+        )
+        .await;
+        assert_eq!(again["value"]["created"], false, "{again}");
+        assert_eq!(
+            again["value"]["workspace"]["models"],
+            json!({ "mainModel": "alpha", "workerModel": "beta" }),
+            "{again}"
+        );
+        // A session the workspace creates is born on it.
+        let born = dispatch(
+            &host,
+            "session/create",
+            &json!({ "args": { "request": { "workspaceId": workspace_id } } }),
+        )
+        .await;
+        assert_eq!(born["ok"], true, "{born}");
+        let body = &bodies("create")[1];
+        assert_eq!(body["model"], "alpha", "{body}");
+        assert_eq!(body["worker_model"], "beta", "{body}");
+        assert_eq!(
+            body["workspace"],
+            workspace.to_string_lossy().as_ref(),
+            "{body}"
+        );
+
+        // Clear: null and blank both follow the global config again — the
+        // table leaves the registry and the sessions are reset (the empty
+        // string is the runtime's restore-to-default).
+        let cleared = dispatch(
+            &host,
+            "workspace/setModels",
+            &json!({ "args": { "request": {
+                "workspaceId": workspace_id, "mainModel": null, "workerModel": "",
+            } } }),
+        )
+        .await;
+        assert_eq!(cleared["ok"], true, "{cleared}");
+        assert_eq!(
+            cleared["value"]["workspace"]["models"],
+            Value::Null,
+            "{cleared}"
+        );
+        assert_eq!(
+            bodies("workspace-models")[1],
+            json!({ "workspace": workspace, "main_model": null, "worker_model": null }),
+            "a cleared preference clears the runtime's row"
+        );
+        for id in ["thr_a", "thr_b"] {
+            assert_eq!(
+                bodies(id),
+                vec![
+                    json!({ "model": "alpha", "worker_model": "beta" }),
+                    json!({ "model": "", "worker_model": "" }),
+                ],
+                "{id}"
+            );
+        }
+
+        // Refusals: an unknown workspace, a model that is not a string.
+        let missing = dispatch(
+            &host,
+            "workspace/models",
+            &json!({ "args": { "request": { "workspaceId": "ws_missing" } } }),
+        )
+        .await;
+        assert_eq!(missing["error"]["code"], "workspace/not-found", "{missing}");
+        let bad = dispatch(
+            &host,
+            "workspace/setModels",
+            &json!({ "args": { "request": { "workspaceId": workspace_id, "mainModel": 7 } } }),
+        )
+        .await;
+        assert_eq!(bad["error"]["code"], "gateway/bad-request", "{bad}");
+        let missing = dispatch(
+            &host,
+            "workspace/setModels",
+            &json!({ "args": { "request": { "workspaceId": "ws_missing", "mainModel": "x" } } }),
+        )
+        .await;
+        assert_eq!(missing["error"]["code"], "workspace/not-found", "{missing}");
     }
 
     /// Found in the desktop: with the archived-only filter on, every archived

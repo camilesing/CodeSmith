@@ -181,6 +181,7 @@ impl TaskExecutor for EngineTaskExecutor {
         let thread = match self
             .runtime_threads
             .create_thread(CreateThreadRequest {
+                worker_model: None,
                 model: Some(task.model.clone()),
                 workspace: Some(task.workspace.clone()),
                 mode: Some(task.mode_label.clone()),

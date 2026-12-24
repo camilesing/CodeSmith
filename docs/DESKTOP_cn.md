@@ -518,7 +518,18 @@ fail-loud 并附构建指引；`[desktop] enabled = false` 显式退出。被拉
   `codesmith-default`）；其余注册在 `create` 时取一个全新的
   `ws_<16 hex>` id——绝不是路径摘要：vendored 客户端会忘掉它见过被删除的
   id，同一目录在旧 id 下重新采纳会一直不可见直到刷新；`rename`、
-  `delete`、`insertBefore` 与逐工作区会话顺序均持久化。会话按运行时线程自身的 `workspace` 路径分组，而非创建
+  `delete`、`insertBefore` 与逐工作区会话顺序均持久化。行上的 `...` 菜单在
+  「重命名」之后还有**偏好设置**（`desktop/ui/src/workspace-preferences-plugin.ts`）：
+  单独为该工作区指定主模型与副模型，均为模型目录的严格下拉（不可手输）或
+  「跟随全局配置」。选择存在 `~/.codesmith/state.db` 的 `workspace_models` 表
+  （CLI 的 `/space-main-model` / `/space-assistant-model` 写的也是它；删除注册项
+  不会清掉它），经运行时的 `GET/PUT /v1/workspace/models` 读写——桥的
+  `workspace/setModels` 存入、`workspace/models` 读回；
+  运行时按线程保存模型，所以由桥来落地——工作区新建的会话直接以它创建
+  （`session/create` 带上 `model`/`worker_model`），修改时把该工作区分组的每个
+  会话 PATCH 到新值（空字符串即恢复全局默认），已有会话随之切换；在输入框
+  模型芯片上单独选的模型保留到下次改动工作区偏好为止。未设置的字段跟随全局
+  配置。会话按运行时线程自身的 `workspace` 路径分组，而非创建
   顺序：`session/create` 接受 `{workspaceId}`（或 `{cwd}`）并传给
   `/v1/threads`；被复用的空白会话仅在没有 turn 时返回。删除工作区会保留
   目录与会话日志，其会话落到客户端的 Ungrouped 桶。`directoryPicker/pick`

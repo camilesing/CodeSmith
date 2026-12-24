@@ -139,6 +139,14 @@ pub async fn dispatch(state: &mut ReplState, line: &str) -> bool {
             cmd_model(state, &arg_str).await;
             false
         }
+        Command::SpaceMainModel => {
+            cmd_space_model(state, &arg_str, WorkspaceModelSlot::Main).await;
+            false
+        }
+        Command::SpaceAssistantModel => {
+            cmd_space_model(state, &arg_str, WorkspaceModelSlot::Assistant).await;
+            false
+        }
         // /mode, /plan, /agent, /permission and /yolo move the posture through
         // `ReplState::set_mode` / `set_approval_mode`, which state it to the
         // engine themselves (`sync_engine_posture`).
@@ -1179,6 +1187,184 @@ fn print_status(state: &ReplState) {
     }
 }
 
+/// Which of a workspace's two model preferences a `/space-*-model` command
+/// addresses.
+#[derive(Clone, Copy)]
+enum WorkspaceModelSlot {
+    Main,
+    Assistant,
+}
+
+/// The model a slot falls back to when the workspace sets none: the global
+/// `main_model` (as the config resolves it) or the `[subagents] worker_model`
+/// (`None` = executing sub-agents inherit the main model).
+fn global_slot_model(state: &ReplState, slot: WorkspaceModelSlot) -> String {
+    match slot {
+        WorkspaceModelSlot::Main => state.config.default_model(),
+        WorkspaceModelSlot::Assistant => state
+            .config
+            .worker_model()
+            .unwrap_or_else(|| "inherit the main model".to_string()),
+    }
+}
+
+/// `/space-main-model [id|clear]` and `/space-assistant-model [id|clear]` —
+/// this workspace's model preference: its row in `~/.codesmith/state.db`'s
+/// `workspace_models` table, keyed by the current directory's canonical path
+/// and shared with the desktop's workspace Preferences dialog. A set field outranks the global `main_model`
+/// / `[subagents] worker_model` for every session the workspace starts (the
+/// desktop moves its existing sessions onto it; the REPL folds it in at
+/// startup). Setting the main model also switches this session now (the
+/// `/model` path, minus the per-provider pin); the worker model is read into
+/// the engine at build, so it reaches the sub-agents of the next session —
+/// the `/provider` posture. `clear` hands the field back to the global
+/// config. The save is the store's own upsert of this workspace's row, read
+/// first so the other slot — possibly changed by the desktop since this
+/// session started — is kept.
+async fn cmd_space_model(state: &mut ReplState, arg: &str, slot: WorkspaceModelSlot) {
+    let label = match slot {
+        WorkspaceModelSlot::Main => "main model",
+        WorkspaceModelSlot::Assistant => "assistant model",
+    };
+    let current = match slot {
+        WorkspaceModelSlot::Main => state
+            .workspace_models
+            .as_ref()
+            .and_then(|preference| preference.main_model.clone()),
+        WorkspaceModelSlot::Assistant => state
+            .workspace_models
+            .as_ref()
+            .and_then(|preference| preference.worker_model.clone()),
+    };
+    let arg = arg.trim();
+    if arg.is_empty() {
+        match &current {
+            Some(model) => println!("workspace {label}: {model}"),
+            None => println!(
+                "workspace {label}: {}",
+                format!(
+                    "follows the global config ({})",
+                    global_slot_model(state, slot)
+                )
+                .dimmed()
+            ),
+        }
+        println!(
+            "{}",
+            format!(
+                "keyed by {} (workspace_models in ~/.codesmith/state.db)",
+                state.workspace.display()
+            )
+            .dimmed()
+        );
+        return;
+    }
+    let selected = if matches!(arg, "clear" | "off") {
+        None
+    } else {
+        Some(arg.to_string())
+    };
+
+    let workspace = state.workspace.clone();
+    let selected_for_save = selected.clone();
+    let saved = tokio::task::spawn_blocking(
+        move || -> anyhow::Result<Option<codesmith_state::WorkspaceModel>> {
+            let store = codesmith_state::StateStore::open(None)?;
+            let key = std::fs::canonicalize(&workspace).unwrap_or(workspace);
+            // Read-modify-write of this workspace's row, so the other slot is
+            // whatever the store holds now.
+            let mut entry = store
+                .workspace_model(&key.to_string_lossy())?
+                .unwrap_or_else(|| codesmith_state::WorkspaceModel {
+                    workspace: key.to_string_lossy().into_owned(),
+                    main_model: None,
+                    worker_model: None,
+                    updated_at: 0,
+                });
+            match slot {
+                WorkspaceModelSlot::Main => entry.main_model = selected_for_save,
+                WorkspaceModelSlot::Assistant => entry.worker_model = selected_for_save,
+            }
+            store.upsert_workspace_model(&entry)
+        },
+    )
+    .await
+    .unwrap_or_else(|err| Err(anyhow::anyhow!("workspace models save task failed: {err}")));
+    let entry = match saved {
+        Ok(entry) => entry,
+        Err(err) => {
+            println!("{} could not save the workspace model: {err:#}", "✗".red());
+            return;
+        }
+    };
+    state.workspace_models = entry;
+
+    match (slot, &selected) {
+        (WorkspaceModelSlot::Main, Some(model)) => {
+            if !state.accepts_custom_model_ids() {
+                println!(
+                    "{}",
+                    format!(
+                        "note: provider {} may reject unknown model ids",
+                        state.api_provider.as_str()
+                    )
+                    .dimmed()
+                );
+            }
+            state.set_model_selection(model.clone());
+            // The same two failure modes as `/model`: a dropped op or a
+            // missing engine leaves the engine on the previous model, so
+            // both surface as warnings.
+            match state.engine() {
+                Ok(engine) => {
+                    if let Err(err) = engine
+                        .send(Op::SetModel {
+                            model: model.clone(),
+                        })
+                        .await
+                    {
+                        println!(
+                            "{}",
+                            format!("warning: engine did not accept the model change: {err}")
+                                .yellow()
+                        );
+                    } else {
+                        config_cmds::apply_compaction(state).await;
+                    }
+                }
+                Err(err) => println!(
+                    "{}",
+                    format!("warning: model applied locally only; engine unavailable: {err}")
+                        .yellow()
+                ),
+            }
+            println!(
+                "workspace main model set to {} — this session switched; new sessions in this workspace start on it",
+                state.model_display_label()
+            );
+        }
+        (WorkspaceModelSlot::Assistant, Some(model)) => println!(
+            "workspace assistant model set to {model} — sub-agents of new sessions in this workspace run on it{}",
+            format!(
+                " (this session's engine keeps {} until restart)",
+                global_slot_model(state, WorkspaceModelSlot::Assistant)
+            )
+            .dimmed()
+        ),
+        (_, None) => println!(
+            "workspace {label} cleared — new sessions in this workspace follow the global config ({}){}",
+            global_slot_model(state, slot),
+            match slot {
+                // The live engine keeps its worker model until a restart; the
+                // main model is the session's own and stays as it is.
+                WorkspaceModelSlot::Assistant =>
+                    "; this session's engine keeps its current worker model until restart",
+                WorkspaceModelSlot::Main => "; this session keeps its current model",
+            }
+        ),
+    }
+}
+
 async fn cmd_model(state: &mut ReplState, arg: &str) {
     if arg.trim().is_empty() {
         println!("model: {}", state.model_display_label());
@@ -1734,6 +1920,77 @@ mod tests {
             resume_session_id: None,
             initial_input: None,
         }
+    }
+
+    /// The workspace model preference (its `workspace_models` row in
+    /// `~/.codesmith/state.db`, keyed by the directory — written by
+    /// `/space-main-model` and shared with the desktop's Preferences dialog)
+    /// outranks the invocation's model at startup, and its worker model
+    /// reaches the engine config over the global `[subagents] worker_model`.
+    /// The store resolves under `CODESMITH_HOME`, so the test redirects home
+    /// (under the env lock, like every test that sets it).
+    #[test]
+    fn a_workspace_model_preference_outranks_the_global_config_at_startup() {
+        let _lock = codesmith_agent_runtime::test_support::lock_test_env();
+        let tmp = tempfile::TempDir::new().unwrap();
+        let home = tmp.path().join("home");
+        let workspace = tmp.path().join("project");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&workspace).unwrap();
+        let _home = codesmith_agent_runtime::test_support::EnvVarGuard::set("HOME", &home);
+        let _profile =
+            codesmith_agent_runtime::test_support::EnvVarGuard::set("USERPROFILE", &home);
+        let _smith_home =
+            codesmith_agent_runtime::test_support::EnvVarGuard::set("CODESMITH_HOME", &home);
+        let mut config: crate::config::Config =
+            toml::from_str("[subagents]\nworker_model = \"global-worker\"\n").unwrap();
+        let options = crate::app_state::InteractiveOptions {
+            workspace: workspace.clone(),
+            ..test_options()
+        };
+
+        // Unset: the invocation's model and the global worker model stand.
+        let state = ReplState::new(options.clone(), &config);
+        assert_eq!(state.model, "test-model");
+        assert_eq!(
+            crate::interactive::state::build_engine_config(&state, &config)
+                .unwrap()
+                .subagent_worker_model
+                .as_deref(),
+            Some("global-worker")
+        );
+
+        // Set: both fields win over the global config. Written the way the
+        // command writes it, then attached the way the entry point attaches
+        // it (`Config::load` itself never touches the database).
+        let store = codesmith_state::StateStore::open(None).unwrap();
+        let canonical = std::fs::canonicalize(&workspace).unwrap();
+        store
+            .upsert_workspace_model(&codesmith_state::WorkspaceModel {
+                workspace: canonical.to_string_lossy().into_owned(),
+                main_model: Some("ws-main".into()),
+                worker_model: Some("ws-worker".into()),
+                updated_at: 0,
+            })
+            .unwrap();
+        config.load_available_models();
+        let state = ReplState::new(options, &config);
+        assert_eq!(state.model, "ws-main");
+        assert_eq!(
+            state
+                .workspace_models
+                .as_ref()
+                .and_then(|row| row.worker_model.as_deref()),
+            Some("ws-worker")
+        );
+        let engine = crate::interactive::state::build_engine_config(&state, &config).unwrap();
+        assert_eq!(engine.model, "ws-main");
+        assert_eq!(engine.subagent_worker_model.as_deref(), Some("ws-worker"));
+
+        // Another directory has no entry and follows the global config.
+        let other = tmp.path().join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        assert!(config.workspace_model_for(&other).is_none());
     }
 
     /// Found in the review: leaving Yolo hardcoded `Suggest`, so a user with

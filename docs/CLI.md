@@ -359,6 +359,7 @@ check. Other ways to select a model:
 - `model = <id>` under `[providers.<id>]` in `~/.codesmith/config.toml`
 - the `CODESMITH_MODEL` environment variable
 - `/model <id>` in the REPL (persisted per provider across restarts)
+- a per-workspace preference in `~/.codesmith/state.db` (`/space-main-model` below), which outranks the per-provider pin and the config default for sessions in that directory
 - `codesmith exec --model <id>` for a single non-interactive run
 
 `codesmith models` lists live models from the configured endpoint, while
@@ -396,6 +397,19 @@ and `/model <id>` switches and persists it. `/models` fetches and lists the
 live models from the active endpoint (`--json` for pretty JSON; providers
 without a `/models` catalog report an empty list) — the same listing as the
 `codesmith models` subcommand.
+
+`/space-main-model [id|clear]` and `/space-assistant-model [id|clear]` set this
+workspace's own models — the main model its sessions run on and the worker
+model its executing sub-agents run on — as its row in `~/.codesmith/state.db`'s
+`workspace_models` table, keyed by the current directory's canonical path.
+A set field outranks the per-provider pin and the config default for every
+session started in that directory; `clear` hands it back to the global
+config; a bare command prints the stored value, or what the field follows.
+The table is shared with the desktop's workspace Preferences dialog, which
+moves its existing sessions
+onto a change; in the REPL the main model switches the current session at
+once, while the worker model is read into the engine at build, so it reaches
+the sub-agents of the next session.
 
 ## Sessions: branching and rollback
 

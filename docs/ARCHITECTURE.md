@@ -67,9 +67,11 @@ in the top-level and `docs/` markdown resolvable, and the JSON Schemas under
   "subagent"`) keep no saved session. Known limitation: single writer per
   session (a CLI and a serve process resuming one conversation
   last-write-win). `codesmith-state` (`~/.codesmith/state.db`, one
-  long-lived connection) is a query index plus two authored tables — the
-  desktop's model catalog and the app-server's job records — and states each
-  table's role in its module docs. A per-session **catalog** (state.db v4,
+  long-lived connection) is a query index plus three authored tables — the
+  desktop's model catalog, the per-workspace model preferences (schema step
+  `0.14.0`; from there the schema version is the release that shipped the
+  latest change) and the app-server's job records — and states each table's
+  role in its module docs. A per-session **catalog** (state.db v4,
   `cli/src/session_catalog.rs`)
   caches each snapshot's metadata for every listing surface — the CLI's
   `sessions list` / resume picker / ACP `session/list` and the runtime API's
@@ -281,7 +283,7 @@ in the top-level and `docs/` markdown resolvable, and the JSON Schemas under
 - **`crates/mcp-client`** - MCP client pool (the general agent's `mcp/*` counterpart, split out of `agent-runtime` in round 9): the connection pool over stdio / Streamable-HTTP / SSE / WebSocket transports, tool discovery, per-call timeouts, reconnect semantics, and the OAuth device flow for HTTP servers. Re-exported as `agent_runtime::{mcp, mcp_oauth}`. (`crates/mcp` — `codesmith-mcp` — is the server side and is unchanged.)
 - **`crates/context`** - Session context plane (the general agent's `context/*` counterpart, split out of `agent-runtime` in round 9): AGENTS/CLAUDE.md project-doc discovery, the working set rendered into `<turn_meta>`, workspace trust and onboarding state, user memory (`MEMORY.md`), knowledge-on-demand, and per-agent memory directories. Re-exported under the historical `agent_runtime::{project_context, claudemd, working_set, workspace_trust, memory, knowledge, agent_memory, onboarding, settings_file, …}` paths.
 - **`crates/session`** - Session data plane (the general agent's `core/session` counterpart, split out of `agent-runtime` in round 9): the `AppendLog` / three-zone request contract, the append-only session journal, the saved-session store and its format governance, the artifact registry and fact ledger. Consumers import it directly (the historical `agent_runtime::{session_store, session_journal, prompt_zones, artifacts}` and CLI `session_manager` paths were removed with the split).
-- **`crates/state`** - SQLite state store (`~/.codesmith/state.db`): derived indexes for the listings plus the authored model catalog and job records; each table's role is stated in the module docs.
+- **`crates/state`** - SQLite state store (`~/.codesmith/state.db`): derived indexes for the listings plus the authored model catalog, the per-workspace model preferences and the job records; each table's role is stated in the module docs.
 - **`crates/tool-impls`** - Concrete model-visible tool implementations.
 - **`crates/tools`** - Shared tool invocation primitives, including tool result/error/capability types used by the CLI runtime.
 

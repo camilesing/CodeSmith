@@ -97,6 +97,13 @@ pub struct ReplState {
     pub awaiting_approval: bool,
     pub model: String,
     pub auto_model: bool,
+    /// This workspace's stored model preference — its `workspace_models` row
+    /// in `~/.codesmith/state.db`, written by `/space-main-model` /
+    /// `/space-assistant-model` and the desktop's Preferences dialog, attached
+    /// by `Config::load_available_models`. The main model was folded into
+    /// `model` at startup; the worker model reaches the engine config over
+    /// the global `[subagents] worker_model`.
+    pub workspace_models: Option<codesmith_state::WorkspaceModel>,
     pub last_effective_model: Option<String>,
     /// Model name carried by the last turn's stream `MessageStart` frame.
     ///
@@ -347,6 +354,15 @@ impl ReplState {
                 }
             })
             .unwrap_or(model);
+        // A workspace model preference (the workspace's `workspace_models` row
+        // in `~/.codesmith/state.db`: the desktop's Preferences dialog or
+        // `/space-main-model`) outranks the per-provider pin and the config
+        // default — this workspace's model over the global one.
+        let workspace_models = config.workspace_model_for(&workspace).cloned();
+        let model = workspace_models
+            .as_ref()
+            .and_then(|preference| preference.main_model.clone())
+            .unwrap_or(model);
         let auto_model = model.trim().eq_ignore_ascii_case("auto");
         let configured_reasoning_effort = settings
             .reasoning_effort
@@ -427,6 +443,7 @@ impl ReplState {
             awaiting_approval: false,
             model,
             auto_model,
+            workspace_models,
             last_effective_model: None,
             reported_model: None,
             failed_attempts: Vec::new(),
@@ -984,7 +1001,13 @@ pub fn build_engine_config(state: &ReplState, config: &Config) -> anyhow::Result
             .lsp
             .clone()
             .map(crate::config::LspConfigToml::into_runtime),
-        subagent_worker_model: config.worker_model(),
+        // The workspace's own worker model (a `/space-assistant-model` or
+        // desktop Preferences choice) over the global key.
+        subagent_worker_model: state
+            .workspace_models
+            .as_ref()
+            .and_then(|preference| preference.worker_model.clone())
+            .or_else(|| config.worker_model()),
         subagent_executor_overrides: config.subagent_executor_overrides(),
         auto_route: config.auto_route_context(),
         subagent_api_timeout: std::time::Duration::from_secs(config.subagent_api_timeout_secs()),

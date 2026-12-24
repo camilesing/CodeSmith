@@ -234,7 +234,11 @@ URL。传入 `--host 127.0.0.1` 可将移动页限制为仅环回访问。如果
 
 `PATCH /v1/threads/{id}` 请求体 —— 每个字段都是可选的，缺失表示
 "无变更"。至少必须存在一个字段。`title` 和 `system_prompt`
-接受空字符串以清除先前设置的值：
+接受空字符串以清除先前设置的值；`model` 与 `worker_model`（线程的副模型，
+创建时也可指定）同样如此：空字符串把该字段恢复为运行时的全局默认
+（`main_model` / `[subagents] worker_model`）——桌面端清空工作区模型偏好时
+发送的正是它。`worker_model` 变更会退掉线程驻留的引擎（空闲的立刻退，正在跑
+回合的在回合结束时退），下一回合以新模型重建：
 
 ```json
 {
@@ -243,6 +247,7 @@ URL。传入 `--host 127.0.0.1` 可将移动页限制为仅环回访问。如果
   "trust_mode": false,
   "auto_approve": false,
   "model": "deepseek-v4-pro",
+  "worker_model": "deepseek-v4-flash",
   "mode": "agent",
   "title": "User-set thread title",
   "system_prompt": "You are a useful assistant."
@@ -423,8 +428,22 @@ flush 也有同样的窗口。
 - `GET /v1/models[?provider=<route>]`
 - `GET /v1/models/catalog`
 - `PUT /v1/models/catalog/{provider}`
+- `GET /v1/workspace/models`
+- `PUT /v1/workspace/models`
 - `GET /v1/presets`
 - `POST /v1/presets/apply`
+
+按工作区的模型偏好（`~/.codesmith/state.db`，表 `workspace_models`）由桌面端
+工作区「偏好设置」对话框与 CLI 的 `/space-main-model` 写入。`GET
+/v1/workspace/models` 返回全部行——`workspace`（规范路径）、`main_model`、
+`worker_model`、`updated_at`——按路径排序。`PUT /v1/workspace/models` 接受
+`{ workspace, main_model?, worker_model? }`：`workspace` 在目录可解析时取规范
+路径，空白的模型视为「跟随全局配置」，两者皆未设置则删除该行（应答 `null`）；
+应答即存储后的行。`POST /v1/threads` 在有存储偏好的工作区里未点名模型时，线程以
+该偏好创建（`model`、`worker_model`）；点名了自己的则保留。移动已有会话是客户端
+的事（桌面端桥在改动时把线程 PATCH 过去）。没有状态库的进程两个端点都应答 503。
+加表的那一步 schema 是 `0.14.0`——自此 schema 版本即引入最新改动的发行版本，
+用 SQLite 自己的版本号编码（`14_000`），此前的步骤仍是普通计数（1–4）。
 
 可用模型目录是桌面 Models 页维护的「每个路由一份」的模型列表
 （`~/.codesmith/state.db`，表 `available_models`）。`GET
@@ -451,7 +470,9 @@ provider 显示的那一行），其 `main_model` / `subagents.worker_model` 键
 
 运行时使用持久的 Thread/Turn/Item 生命周期。
 
-- **ThreadRecord** —— `id`、`created_at`、`updated_at`、`model`、`workspace`、
+- **ThreadRecord** —— `id`、`created_at`、`updated_at`、`model`、`worker_model`
+  （可选：线程自己的执行型子代理副模型，优先于全局 `[subagents] worker_model`；
+  缺省即跟随全局键）、`workspace`、
   `mode`、`task_id`、`coherence_state`、`system_prompt`、`latest_turn_id`、
   `latest_response_bookmark`、`archived`、`queue`、`language`（线程首条用户消息
   判定出的语言主标签——见「审批模型」）

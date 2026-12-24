@@ -286,6 +286,7 @@ provider 作用域槽），因此优先于 config.toml，并满足自定义网�
 - `~/.codesmith/config.toml` 中 `[providers.<id>]` 下的 `model = <id>`
 - `CODESMITH_MODEL` 环境变量
 - REPL 内的 `/model <id>`（按 provider 持久化，重启后仍生效）
+- 按工作区的偏好，存在 `~/.codesmith/state.db`（见下文 `/space-main-model`），对该目录下的会话优先于按 provider 的固定值与配置默认
 - 单次非交互运行用 `codesmith exec --model <id>`
 
 `codesmith models` 列出当前接入点的实时模型；`codesmith model list` 和
@@ -315,6 +316,15 @@ stdin 不会触发询问（此时已有凭据的启动会静默写入标记）�
 端点拉取并列出实时模型（`--json` 输出 pretty JSON；不支持 `/models`
 目录的 provider 会报告空列表）——与 `codesmith models` 子命令同一
 取数路径。
+
+`/space-main-model [id|clear]` 与 `/space-assistant-model [id|clear]` 设置
+本工作区自己的模型——会话使用的主模型、执行型子代理使用的副模型——作为
+`~/.codesmith/state.db` 中 `workspace_models` 表的一行，以当前目录的规范路径为键。
+设置的字段对该目录下启动的每个会话都优先于按 provider 的固定值与配置默认；
+`clear` 交还给全局配置；不带参数则打印已存的值，或该字段当前跟随的是什么。
+该表与桌面端工作区「偏好设置」对话框共用——桌面端改动时会把已有会话一并切换；
+REPL 里主模型立即切换当前会话，副模型在引擎构建时读入，所以从下一个会话
+的子代理开始生效。
 
 ## 会话：分支与回滚
 

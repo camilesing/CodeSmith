@@ -16,6 +16,12 @@
 //!   authoritative, `codesmith update-inner` rebuilds it ahead of time, and a
 //!   listing whose files have changed rebuilds it on the spot
 //!   (`cli/src/session_catalog.rs`).
+//! - **Workspace models** — one row per workspace directory (v0.14.0, the
+//!   first step named by product version — see [`SCHEMA_VERSION`]): the
+//!   per-workspace main/worker model preference the desktop's workspace
+//!   Preferences dialog and the CLI's `/space-main-model` write, keyed by
+//!   canonical path; the runtime reads it when a thread takes its models
+//!   and the REPL at startup.
 //!
 //! # Table roles
 //!
@@ -31,8 +37,9 @@
 //!   `session/list`, or ahead of time by `codesmith update-inner`).
 //! - **Authored, not to be lost** — a user or the runtime wrote them and no
 //!   file regenerates them: `available_models` (the desktop Models page's
-//!   catalog, which `main_model` resolution reads) and `jobs` (the
-//!   app-server's resumable background jobs). Losing the database loses
+//!   catalog, which `main_model` resolution reads), `workspace_models` (the
+//!   per-workspace model preferences) and `jobs` (the app-server's resumable
+//!   background jobs). Losing the database loses
 //!   them; a backup of `~/.codesmith` keeps them.
 //! - **The app-server's own records** — `threads`, `messages`,
 //!   `thread_dynamic_tools` and `checkpoints` (the latter three cascade with
@@ -274,6 +281,40 @@ pub struct AvailableModel {
     pub vision: bool,
     /// List order within the provider, `0` first.
     pub position: i64,
+    /// Unix timestamp (seconds) of the write that last touched the row.
+    pub updated_at: i64,
+}
+
+/// The schema's version: the product version that introduced its latest
+/// change, in SQLite's own version-number encoding (`X*1_000_000 + Y*1_000 +
+/// Z`, the formula behind `SQLITE_VERSION_NUMBER`) — `0.14.0` reads as
+/// `14_000`. `PRAGMA user_version` has to be an integer; this keeps it
+/// readable as a release, and the next schema change moves it to the release
+/// that ships it (`14_001` for 0.14.1, `15_000` for 0.15.0), never merely
+/// "+1". The steps before it keep their plain counters (1–4).
+pub const SCHEMA_VERSION: u32 = schema_version_number(0, 14, 0);
+
+/// SQLite's version-number formula: `X*1_000_000 + Y*1_000 + Z`.
+#[must_use]
+pub const fn schema_version_number(major: u32, minor: u32, patch: u32) -> u32 {
+    major * 1_000_000 + minor * 1_000 + patch
+}
+
+/// One workspace directory's model preference, as the desktop's workspace
+/// Preferences dialog and the CLI's `/space-main-model` /
+/// `/space-assistant-model` author it. `workspace` is the directory's
+/// canonical absolute path (the key); each model is `None` when the
+/// workspace follows the global config for it. A row with both `None` is
+/// never stored — it is removed instead.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WorkspaceModel {
+    /// Canonical absolute path of the workspace directory.
+    pub workspace: String,
+    /// The model the workspace's sessions run on; `None` follows `main_model`.
+    pub main_model: Option<String>,
+    /// The model its executing sub-agents run on; `None` follows
+    /// `[subagents] worker_model`.
+    pub worker_model: Option<String>,
     /// Unix timestamp (seconds) of the write that last touched the row.
     pub updated_at: i64,
 }
@@ -608,6 +649,27 @@ impl StateStore {
             .context("failed to initialize session catalog schema")?;
             conn.pragma_update(None, "user_version", 4)
                 .context("failed to set schema user_version to 4")?;
+        }
+        // v0.14.0: the per-workspace model preferences (see `WorkspaceModel`).
+        // Authored like v3's catalog — the desktop's Preferences dialog and
+        // the CLI's `/space-main-model` write it, the runtime reads it when a
+        // thread takes its models — so it does not degrade past a store that
+        // cannot be opened. From this step on, the version is the release
+        // that shipped the change (`SCHEMA_VERSION`).
+        if user_version < SCHEMA_VERSION {
+            conn.execute_batch(
+                r#"
+                CREATE TABLE IF NOT EXISTS workspace_models (
+                    workspace TEXT PRIMARY KEY,
+                    main_model TEXT,
+                    worker_model TEXT,
+                    updated_at INTEGER NOT NULL
+                );
+                "#,
+            )
+            .context("failed to initialize workspace models schema")?;
+            conn.pragma_update(None, "user_version", SCHEMA_VERSION)
+                .context("failed to set schema user_version to 0.14.0")?;
         }
         Ok(())
     }
@@ -1508,6 +1570,86 @@ impl StateStore {
         self.available_models_for(provider)
     }
 
+    /// Every workspace's model preference (see [`WorkspaceModel`]), in path
+    /// order.
+    pub fn list_workspace_models(&self) -> Result<Vec<WorkspaceModel>> {
+        let conn = self.conn()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT workspace, main_model, worker_model, updated_at
+                 FROM workspace_models ORDER BY workspace",
+            )
+            .context("failed to prepare workspace_models query")?;
+        let rows = stmt
+            .query_map([], workspace_model_of_row)
+            .context("failed to query workspace_models")?
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .context("failed to read workspace_models rows")?;
+        Ok(rows)
+    }
+
+    /// The preference stored for `workspace` (a canonical path), if any.
+    pub fn workspace_model(&self, workspace: &str) -> Result<Option<WorkspaceModel>> {
+        let conn = self.conn()?;
+        let rows = conn
+            .prepare("SELECT workspace, main_model, worker_model, updated_at FROM workspace_models WHERE workspace = ?1")
+            .context("failed to prepare workspace_models lookup")?
+            .query_map([workspace.trim()], workspace_model_of_row)
+            .context("failed to query workspace_models")?
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .context("failed to read workspace_models rows")?;
+        Ok(rows.into_iter().next())
+    }
+
+    /// Store `model` under its `workspace` key, replacing any earlier row
+    /// (and stamping `updated_at`); a preference with neither model set
+    /// removes the entry instead. A blank `workspace` or a blank model id is
+    /// refused before anything is written. Answers what the store holds
+    /// afterwards (`None` for a removal).
+    pub fn upsert_workspace_model(&self, model: &WorkspaceModel) -> Result<Option<WorkspaceModel>> {
+        let workspace = model.workspace.trim();
+        if workspace.is_empty() {
+            anyhow::bail!("a workspace model preference needs a workspace path");
+        }
+        let clean = |value: Option<&str>| {
+            value
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string)
+        };
+        let main_model = clean(model.main_model.as_deref());
+        let worker_model = clean(model.worker_model.as_deref());
+        let now = Utc::now().timestamp();
+        let stored = if main_model.is_none() && worker_model.is_none() {
+            self.conn()?
+                .execute(
+                    "DELETE FROM workspace_models WHERE workspace = ?1",
+                    [workspace],
+                )
+                .context("failed to remove the workspace_models row")?;
+            None
+        } else {
+            self.conn()?
+                .execute(
+                    "INSERT INTO workspace_models (workspace, main_model, worker_model, updated_at)
+                    VALUES (?1, ?2, ?3, ?4)
+                    ON CONFLICT(workspace) DO UPDATE SET
+                        main_model = excluded.main_model,
+                        worker_model = excluded.worker_model,
+                        updated_at = excluded.updated_at",
+                    params![workspace, main_model, worker_model, now],
+                )
+                .context("failed to store the workspace_models row")?;
+            Some(WorkspaceModel {
+                workspace: workspace.to_string(),
+                main_model,
+                worker_model,
+                updated_at: now,
+            })
+        };
+        Ok(stored)
+    }
+
     /// Replace the hot-list index with `workspaces` (one whole reconcile,
     /// in one transaction). Workspaces absent from the input are dropped,
     /// so the index mirrors the files after every call. Known limitation:
@@ -1904,6 +2046,17 @@ fn resolve_state_db_path(home: Option<PathBuf>) -> PathBuf {
     home.join("state.db")
 }
 
+/// One `workspace_models` row off a `SELECT workspace, main_model,
+/// worker_model, updated_at` query.
+fn workspace_model_of_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorkspaceModel> {
+    Ok(WorkspaceModel {
+        workspace: row.get(0)?,
+        main_model: row.get(1)?,
+        worker_model: row.get(2)?,
+        updated_at: row.get(3)?,
+    })
+}
+
 fn bool_to_i64(value: bool) -> i64 {
     if value { 1 } else { 0 }
 }
@@ -2045,6 +2198,119 @@ mod tests {
             latest_turn_id: Some(format!("turn_{id}")),
             latest_turn_status: Some("completed".to_string()),
         }
+    }
+
+    /// The per-workspace model preferences (v0.14.0): a fresh database
+    /// carries the step (and reports the release-numbered version), a v4
+    /// database gains the table on reopen, and the rows round-trip — one
+    /// per canonical path, a preference with neither model removes it, and
+    /// blank input is refused before anything is written.
+    #[test]
+    fn workspace_models_round_trip_and_the_schema_steps_to_0_14_0() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("state.db");
+        let store = StateStore::open(Some(path.clone())).expect("open");
+        assert_eq!(
+            store.user_version().expect("version"),
+            SCHEMA_VERSION,
+            "a fresh database carries the 0.14.0 step"
+        );
+        assert_eq!(SCHEMA_VERSION, 14_000, "0.14.0 in SQLite's encoding");
+        assert!(store.list_workspace_models().expect("list").is_empty());
+
+        let stored = store
+            .upsert_workspace_model(&WorkspaceModel {
+                workspace: "/ws/alpha".to_string(),
+                main_model: Some(" alpha ".to_string()),
+                worker_model: Some("   ".to_string()),
+                updated_at: 0,
+            })
+            .expect("write");
+        assert_eq!(
+            stored,
+            Some(WorkspaceModel {
+                workspace: "/ws/alpha".to_string(),
+                main_model: Some("alpha".to_string()),
+                worker_model: None,
+                updated_at: stored.as_ref().map_or(0, |row| row.updated_at),
+            }),
+            "ids are trimmed and a blank one reads as unset"
+        );
+        assert!(
+            store
+                .upsert_workspace_model(&WorkspaceModel {
+                    workspace: "/ws/beta".to_string(),
+                    main_model: None,
+                    worker_model: Some("beta-worker".to_string()),
+                    updated_at: 0,
+                })
+                .expect("write beta")
+                .is_some()
+        );
+        let listed = store.list_workspace_models().expect("list");
+        assert_eq!(
+            listed
+                .iter()
+                .map(|row| row.workspace.as_str())
+                .collect::<Vec<_>>(),
+            vec!["/ws/alpha", "/ws/beta"],
+            "path order"
+        );
+        assert_eq!(
+            store
+                .workspace_model("/ws/beta")
+                .expect("lookup")
+                .and_then(|row| row.worker_model),
+            Some("beta-worker".to_string())
+        );
+        assert!(
+            store
+                .workspace_model("/ws/gamma")
+                .expect("lookup")
+                .is_none(),
+            "an unconfigured workspace has no row"
+        );
+
+        // Clearing both removes the row; a blank workspace never writes.
+        assert!(
+            store
+                .upsert_workspace_model(&WorkspaceModel {
+                    workspace: "/ws/alpha".to_string(),
+                    main_model: None,
+                    worker_model: None,
+                    updated_at: 0,
+                })
+                .expect("clear")
+                .is_none()
+        );
+        assert!(
+            store
+                .workspace_model("/ws/alpha")
+                .expect("lookup")
+                .is_none()
+        );
+        assert!(
+            store
+                .upsert_workspace_model(&WorkspaceModel {
+                    workspace: "  ".to_string(),
+                    main_model: Some("x".to_string()),
+                    worker_model: None,
+                    updated_at: 0,
+                })
+                .is_err(),
+            "a blank workspace is refused"
+        );
+
+        // A database last written by 0.13 (user_version 4, no table) gains
+        // the step on reopen.
+        drop(store);
+        let conn = rusqlite::Connection::open(&path).expect("reopen");
+        conn.execute_batch("DROP TABLE workspace_models; PRAGMA user_version = 4;")
+            .expect("downgrade");
+        drop(conn);
+        let store = StateStore::open(Some(path)).expect("reopen");
+        assert_eq!(store.user_version().expect("version"), SCHEMA_VERSION);
+        assert!(store.list_workspace_models().expect("list").is_empty());
     }
 
     /// The desktop hot-list index: a whole-index replace round-trips, an
@@ -2538,7 +2804,11 @@ mod tests {
     fn session_catalog_round_trips_and_tracks_the_files() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let store = StateStore::open(Some(tmp.path().join("state.db"))).expect("open");
-        assert_eq!(store.user_version().expect("version"), 4);
+        assert_eq!(
+            store.user_version().expect("version"),
+            SCHEMA_VERSION,
+            "a fresh database carries every step up to 0.14.0"
+        );
         // Never written: the caller builds it from the store. With nothing on
         // disk there is nothing to build — an absent catalog mirrors an empty
         // store; a file the catalog never saw is stale.
@@ -2651,7 +2921,11 @@ mod tests {
                 .expect("rewind");
         }
         let store = StateStore::open(Some(path)).expect("reopen");
-        assert_eq!(store.user_version().expect("version"), 4);
+        assert_eq!(
+            store.user_version().expect("version"),
+            SCHEMA_VERSION,
+            "the rewind replays v4 and the 0.14.0 step alike"
+        );
         assert!(store.session_catalog().expect("catalog").is_none());
     }
 

@@ -56,7 +56,7 @@ macro_rules! command_table {
 }
 
 command_table! {
-    Help, Exit, Clear, Status, Expand, Model, Mode, Permission, Plan,
+    Help, Exit, Clear, Status, Expand, Model, SpaceMainModel, SpaceAssistantModel, Mode, Permission, Plan,
     Agent, Yolo, Preset, Provider, Sessions, Resume, Save, Fork,
     Load, Compact, Purge, New, Export, Rename, Agents, Logout,
     Tokens, Cost, Tools, System, Context, Cache, Diff, Edit,
@@ -235,6 +235,24 @@ impl Command {
             aliases: &[],
             group: Group::Model,
             help: "show or switch the model (`auto` re-enables routing)",
+        },
+        CommandInfo {
+            command: Command::SpaceMainModel,
+            name: "space-main-model",
+            usage: "[id|clear]",
+            args: &[],
+            aliases: &[],
+            group: Group::Model,
+            help: "show or set this workspace's main model (overrides the global main_model; `clear` follows it again)",
+        },
+        CommandInfo {
+            command: Command::SpaceAssistantModel,
+            name: "space-assistant-model",
+            usage: "[id|clear]",
+            args: &[],
+            aliases: &[],
+            group: Group::Model,
+            help: "show or set this workspace's sub-agent model (overrides the global worker_model; `clear` follows it again)",
         },
         CommandInfo {
             command: Command::Mode,

@@ -7,6 +7,7 @@ import { AppWebEntry } from '@codesmith/client-web'
 import * as brandModule from './brand-plugin'
 import { buildBootGraph } from './boot-graph.generated'
 import { create as createPresetCenter } from './preset-center-plugin'
+import { create as createWorkspacePreferences } from './workspace-preferences-plugin'
 import { create as createSubagentCatalog } from './subagent-catalog-plugin'
 import { create as createTicketBoard } from './ticket-board-plugin'
 import { create as createOverview } from './overview-plugin'
@@ -119,6 +120,12 @@ g.__CODESMITH_CLIENT_VERSION__ = __CODESMITH_CLIENT_VERSION__
     id: '@codesmith/desktop-preset-center',
     factory: load => createPresetCenter(load ?? (() => {
       throw new Error('codesmith desktop: preset center requires the client module table')
+    })),
+  })
+  loader.__ModuleLoader__?.load?.({
+    id: '@codesmith/desktop-workspace-preferences',
+    factory: load => createWorkspacePreferences(load ?? (() => {
+      throw new Error('codesmith desktop: workspace preferences require the client module table')
     })),
   })
   loader.__ModuleLoader__?.load?.({

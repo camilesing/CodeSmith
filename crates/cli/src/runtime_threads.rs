@@ -197,6 +197,14 @@ pub struct ThreadRecord {
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub model: String,
+    /// The secondary model this thread's executing sub-agents run on: the
+    /// per-thread selection (`worker_model` on create or `PATCH`), which
+    /// wins over the global `[subagents] worker_model`. `None` — the
+    /// default, and what an empty-string PATCH restores — follows the
+    /// global setting. Additive: records written before it existed carry
+    /// none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_model: Option<String>,
     pub workspace: PathBuf,
     pub mode: String,
     pub allow_shell: bool,
@@ -1007,6 +1015,10 @@ pub enum ThreadListFilter {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CreateThreadRequest {
     pub model: Option<String>,
+    /// The thread's secondary model ([`ThreadRecord::worker_model`]);
+    /// blank or absent follows the global setting.
+    #[serde(default)]
+    pub worker_model: Option<String>,
     pub workspace: Option<PathBuf>,
     pub mode: Option<String>,
     pub allow_shell: Option<bool>,
@@ -1032,6 +1044,10 @@ pub struct UpdateThreadRequest {
     pub trust_mode: Option<bool>,
     pub auto_approve: Option<bool>,
     pub model: Option<String>,
+    /// The thread's secondary model: an id selects it, an empty string
+    /// clears the per-thread choice back to the global setting.
+    #[serde(default)]
+    pub worker_model: Option<String>,
     pub mode: Option<String>,
     pub title: Option<String>,
     pub system_prompt: Option<String>,
@@ -1399,6 +1415,10 @@ struct ActiveThreadState {
     /// result), so an engine reload keeps an active/completed goal; the
     /// pause/blocked/clear controls themselves are process-local.
     goal_state: SharedGoalState,
+    /// A `worker_model` PATCH landed while a turn owned the engine: the
+    /// engine retires when that turn ends, so the next one rebuilds with
+    /// the new model (see `retire_engine_for_worker_model`).
+    retire_at_turn_end: bool,
 }
 
 /// One in-flight runtime turn's row in `codesmith dashboard`, with the
@@ -1922,6 +1942,7 @@ impl RuntimeThreadManager {
             .model
             .filter(|m| !m.trim().is_empty())
             .unwrap_or_else(|| self.config.default_model());
+        let worker_model = clean_model_id(req.worker_model.as_deref());
         let workspace = req.workspace.unwrap_or_else(|| self.workspace.clone());
         let mode = req
             .mode
@@ -1964,6 +1985,7 @@ impl RuntimeThreadManager {
             subagent_mode: None,
             subagent_status: None,
             subagent_descriptor_seq: None,
+            worker_model,
         };
         self.store.save_thread(&thread)?;
         self.emit_event(
@@ -2116,6 +2138,7 @@ impl RuntimeThreadManager {
             && req.trust_mode.is_none()
             && req.auto_approve.is_none()
             && req.model.is_none()
+            && req.worker_model.is_none()
             && req.mode.is_none()
             && req.title.is_none()
             && req.system_prompt.is_none()
@@ -2123,11 +2146,8 @@ impl RuntimeThreadManager {
             bail!("At least one thread field is required");
         }
 
-        if let Some(model) = req.model.as_ref()
-            && model.trim().is_empty()
-        {
-            bail!("model must not be empty");
-        }
+        // An empty `model` or `worker_model` is not refused: it restores the
+        // runtime's global default for that field (see the record update).
         if let Some(mode) = req.mode.as_ref()
             && mode.trim().is_empty()
         {
@@ -2164,11 +2184,28 @@ impl RuntimeThreadManager {
                     thread.auto_approve = auto_approve;
                     changes.insert("auto_approve".to_string(), json!(auto_approve));
                 }
-                if let Some(model) = req.model
-                    && thread.model != model
-                {
-                    thread.model = model.clone();
-                    changes.insert("model".to_string(), json!(model));
+                // An empty `model` restores the runtime's default — the
+                // desktop's "follow the global setting" once a workspace
+                // model preference is cleared.
+                if let Some(model) = req.model.as_deref().map(str::trim) {
+                    let model = if model.is_empty() {
+                        self.config.default_model()
+                    } else {
+                        model.to_string()
+                    };
+                    if thread.model != model {
+                        thread.model = model.clone();
+                        changes.insert("model".to_string(), json!(model));
+                    }
+                }
+                // The secondary model: an id selects it, an empty string
+                // clears the per-thread choice back to the global setting.
+                if let Some(worker_model) = req.worker_model.as_deref().map(str::trim) {
+                    let worker_model = (!worker_model.is_empty()).then(|| worker_model.to_string());
+                    if thread.worker_model != worker_model {
+                        thread.worker_model = worker_model.clone();
+                        changes.insert("worker_model".to_string(), json!(worker_model));
+                    }
                 }
                 if let Some(mode) = req.mode
                     && thread.mode != mode
@@ -2250,6 +2287,13 @@ impl RuntimeThreadManager {
                     );
                 }
             }
+        }
+
+        // The worker model is read into a resident engine's tool context at
+        // build, so the change lands through a rebuild: an idle engine
+        // retires now, one owned by a running turn at that turn's end.
+        if changes.get("worker_model").is_some() {
+            self.retire_engine_for_worker_model(&thread.id).await;
         }
 
         // A loosening PATCH governs the running turn's approval decisions
@@ -3007,6 +3051,7 @@ pub fn thread_record_from_session_meta(
         created_at: meta.created_at,
         updated_at: meta.updated_at,
         model: meta.model.clone(),
+        worker_model: None,
         workspace: meta.workspace.clone(),
         allow_shell: parse_mode(&mode).shell_allowed(),
         trust_mode: false,
@@ -3610,6 +3655,28 @@ impl RuntimeThreadManager {
                 .is_some_and(|t| t.turn_id == turn_id)
         {
             state.active_turn = None;
+        }
+    }
+
+    /// Retire the thread's resident engine so its next turn rebuilds from the
+    /// record. The worker model is read into the engine's tool context at
+    /// build, so a `worker_model` PATCH lands only through a rebuild: an idle
+    /// engine goes now; one owned by a running turn is flagged and retires
+    /// when the idle monitor sees that turn end. The prompt queue lives on
+    /// the record, so nothing is lost.
+    async fn retire_engine_for_worker_model(&self, thread_id: &str) {
+        let mut active = self.active.lock().await;
+        let Some(state) = active.engines.get_mut(thread_id) else {
+            return;
+        };
+        if state.active_turn.is_some() {
+            state.retire_at_turn_end = true;
+            return;
+        }
+        let retired = retire_engine(&mut active, thread_id);
+        drop(active);
+        if let Some(engine) = retired {
+            let _ = engine.send(Op::Shutdown).await;
         }
     }
 
@@ -4351,6 +4418,7 @@ impl RuntimeThreadManager {
                 // idle until the next enqueue or turn end (resume-idle).
                 queue: thread.queue.clone(),
                 goal_state: goal_state.clone(),
+                retire_at_turn_end: false,
             },
         );
         touch_lru(&mut active.lru, &thread.id);
@@ -4478,7 +4546,12 @@ impl RuntimeThreadManager {
                 .max_workspace_gb
                 .saturating_mul(1024 * 1024 * 1024),
             lsp_config,
-            subagent_worker_model: self.config.worker_model(),
+            // The thread's own secondary model (a workspace preference the
+            // desktop applied at create or PATCH) over the global key.
+            subagent_worker_model: thread
+                .worker_model
+                .clone()
+                .or_else(|| self.config.worker_model()),
             subagent_executor_overrides: self.config.subagent_executor_overrides(),
             auto_route: self.config.auto_route_context(),
             subagent_api_timeout: std::time::Duration::from_secs(
@@ -6007,8 +6080,10 @@ impl RuntimeThreadManager {
         }
         .await;
 
+        let mut retired = None;
         {
             let mut active = self.active.lock().await;
+            let mut retire = false;
             if let Some(state) = active.engines.get_mut(&thread_id)
                 && state
                     .active_turn
@@ -6016,8 +6091,17 @@ impl RuntimeThreadManager {
                     .is_some_and(|t| t.turn_id == turn_id)
             {
                 state.active_turn = None;
+                // A worker-model PATCH waited for this turn: retire the engine
+                // so the next one rebuilds with the new model.
+                retire = std::mem::take(&mut state.retire_at_turn_end);
+            }
+            if retire {
+                retired = retire_engine(&mut active, &thread_id);
             }
             touch_lru(&mut active.lru, &thread_id);
+        }
+        if let Some(engine) = retired {
+            let _ = engine.send(Op::Shutdown).await;
         }
 
         // The row goes with the turn rather than expiring as a stale beat.
@@ -6221,6 +6305,7 @@ impl RuntimeThreadManager {
                     active_turn: None,
                     queue: thread.queue.clone(),
                     goal_state: new_shared_goal_state(),
+                    retire_at_turn_end: false,
                 },
             );
             touch_lru(&mut active.lru, thread_id);
@@ -6236,6 +6321,21 @@ impl RuntimeThreadManager {
         );
         Ok(())
     }
+}
+
+/// Remove one thread's resident engine from the active map and the LRU,
+/// handing back its handle for the caller's `Op::Shutdown`.
+fn retire_engine(active: &mut ActiveThreads, thread_id: &str) -> Option<EngineHandle> {
+    active.lru.retain(|id| id != thread_id);
+    active.engines.remove(thread_id).map(|state| state.engine)
+}
+
+/// A model id off the wire: trimmed, and blank reads as unset.
+fn clean_model_id(model: Option<&str>) -> Option<String> {
+    model
+        .map(str::trim)
+        .filter(|model| !model.is_empty())
+        .map(str::to_string)
 }
 
 fn touch_lru(lru: &mut VecDeque<String>, thread_id: &str) {
@@ -6979,6 +7079,7 @@ pub(crate) mod tests {
         let manager = test_manager(dir)?.with_session_store(store.clone());
         let thread = manager
             .create_thread(CreateThreadRequest {
+                worker_model: None,
                 model: Some("test-model".to_string()),
                 workspace: Some(PathBuf::from("/tmp/ui-workspace")),
                 mode: Some("agent".to_string()),
@@ -7099,6 +7200,7 @@ pub(crate) mod tests {
             subagent_mode: None,
             subagent_status: None,
             subagent_descriptor_seq: None,
+            worker_model: None,
         }
     }
 
@@ -7163,6 +7265,7 @@ pub(crate) mod tests {
                 active_turn: None,
                 queue,
                 goal_state: new_shared_goal_state(),
+                retire_at_turn_end: false,
             },
         );
         touch_lru(&mut active.lru, thread_id);
@@ -7357,6 +7460,7 @@ pub(crate) mod tests {
                 }),
                 queue: Vec::new(),
                 goal_state: new_shared_goal_state(),
+                retire_at_turn_end: false,
             },
         );
         active.engines.insert(
@@ -7371,6 +7475,7 @@ pub(crate) mod tests {
                 }),
                 queue: Vec::new(),
                 goal_state: new_shared_goal_state(),
+                retire_at_turn_end: false,
             },
         );
         active.lru.push_back("thr_a".to_string());
@@ -7484,6 +7589,7 @@ pub(crate) mod tests {
         let manager = test_manager(runtime_dir.clone())?;
         let thread = manager
             .create_thread(CreateThreadRequest {
+                worker_model: None,
                 model: None,
                 workspace: None,
                 mode: None,
@@ -7597,6 +7703,7 @@ pub(crate) mod tests {
         let manager = test_manager(runtime_dir)?;
         let thread = manager
             .create_thread(CreateThreadRequest {
+                worker_model: None,
                 model: None,
                 workspace: None,
                 mode: None,
@@ -7765,6 +7872,7 @@ pub(crate) mod tests {
         let manager = test_manager(test_runtime_dir())?;
         let thread = manager
             .create_thread(CreateThreadRequest {
+                worker_model: None,
                 model: None,
                 workspace: None,
                 mode: None,
@@ -7879,6 +7987,7 @@ pub(crate) mod tests {
         let manager = test_manager(test_runtime_dir())?;
         let thread = manager
             .create_thread(CreateThreadRequest {
+                worker_model: None,
                 model: None,
                 workspace: None,
                 mode: None,
@@ -7947,6 +8056,7 @@ pub(crate) mod tests {
         let manager = test_manager(test_runtime_dir())?;
         let thread = manager
             .create_thread(CreateThreadRequest {
+                worker_model: None,
                 model: None,
                 workspace: None,
                 mode: None,
@@ -8075,6 +8185,7 @@ pub(crate) mod tests {
         let manager = test_manager(test_runtime_dir())?;
         let thread = manager
             .create_thread(CreateThreadRequest {
+                worker_model: None,
                 model: None,
                 workspace: None,
                 mode: None,
@@ -8196,11 +8307,108 @@ pub(crate) mod tests {
         Ok(())
     }
 
+    /// The per-thread secondary model: a create stores it trimmed (blank =
+    /// unset), a `PATCH` selects it or clears it with an empty string, and
+    /// because a resident engine reads the worker model into its tool
+    /// context at build, the PATCH retires an idle engine (`Op::Shutdown`) so
+    /// the next turn rebuilds with the new model. An empty `model` PATCH
+    /// restores the runtime's default model — the desktop's "follow the
+    /// global config" once a workspace preference is cleared.
+    #[tokio::test]
+    async fn worker_model_rides_create_and_patch_and_retires_the_idle_engine() -> Result<()> {
+        let manager = test_manager(test_runtime_dir())?;
+        let pinned = manager
+            .create_thread(CreateThreadRequest {
+                worker_model: Some("  beta ".to_string()),
+                ..create_request(None)
+            })
+            .await?;
+        assert_eq!(pinned.worker_model.as_deref(), Some("beta"));
+        let blank = manager
+            .create_thread(CreateThreadRequest {
+                worker_model: Some("   ".to_string()),
+                ..create_request(None)
+            })
+            .await?;
+        assert_eq!(
+            blank.worker_model, None,
+            "a blank create follows the global setting"
+        );
+        assert_eq!(
+            manager
+                .create_thread(create_request(None))
+                .await?
+                .worker_model,
+            None
+        );
+
+        let harness = install_mock_engine(&manager, &blank.id).await;
+        let mut rx_op = harness.rx_op;
+        let patched = manager
+            .update_thread(
+                &blank.id,
+                UpdateThreadRequest {
+                    worker_model: Some("gamma".to_string()),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        assert_eq!(patched.worker_model.as_deref(), Some("gamma"));
+        match tokio::time::timeout(Duration::from_secs(2), rx_op.recv()).await {
+            Ok(Some(Op::Shutdown)) => {}
+            other => panic!("an idle engine retires on a worker-model PATCH, got {other:?}"),
+        }
+        assert!(
+            !manager.active.lock().await.engines.contains_key(&blank.id),
+            "the retired engine left the active map"
+        );
+
+        let cleared = manager
+            .update_thread(
+                &blank.id,
+                UpdateThreadRequest {
+                    worker_model: Some(String::new()),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        assert_eq!(
+            cleared.worker_model, None,
+            "an empty string clears the per-thread choice"
+        );
+        assert_eq!(cleared.model, blank.model, "the main model is untouched");
+
+        let reset = manager
+            .update_thread(
+                &blank.id,
+                UpdateThreadRequest {
+                    model: Some(String::new()),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        assert_eq!(
+            reset.model,
+            manager.config.default_model(),
+            "an empty model restores the runtime default"
+        );
+        assert!(
+            manager
+                .update_thread(&blank.id, UpdateThreadRequest::default())
+                .await
+                .is_err(),
+            "a PATCH naming no field is still refused"
+        );
+
+        Ok(())
+    }
+
     #[tokio::test]
     async fn start_turn_can_override_thread_auto_approve_to_false() -> Result<()> {
         let manager = test_manager(test_runtime_dir())?;
         let thread = manager
             .create_thread(CreateThreadRequest {
+                worker_model: None,
                 model: None,
                 workspace: None,
                 mode: None,
@@ -8307,6 +8515,7 @@ pub(crate) mod tests {
     async fn attachment_thread(manager: &RuntimeThreadManager) -> Result<ThreadRecord> {
         manager
             .create_thread(CreateThreadRequest {
+                worker_model: None,
                 model: None,
                 workspace: None,
                 mode: None,
@@ -9006,6 +9215,7 @@ pub(crate) mod tests {
         let manager = test_manager(test_runtime_dir())?;
         let thread = manager
             .create_thread(CreateThreadRequest {
+                worker_model: None,
                 model: None,
                 workspace: None,
                 mode: None,
@@ -9089,6 +9299,7 @@ pub(crate) mod tests {
         let manager = test_manager(test_runtime_dir())?;
         let thread = manager
             .create_thread(CreateThreadRequest {
+                worker_model: None,
                 model: None,
                 workspace: None,
                 mode: None,
@@ -9146,6 +9357,7 @@ pub(crate) mod tests {
         let manager = test_manager(test_runtime_dir())?;
         let thread = manager
             .create_thread(CreateThreadRequest {
+                worker_model: None,
                 model: None,
                 workspace: None,
                 mode: None,
@@ -9272,6 +9484,7 @@ pub(crate) mod tests {
         let manager = test_manager(test_runtime_dir())?;
         let thread = manager
             .create_thread(CreateThreadRequest {
+                worker_model: None,
                 model: None,
                 workspace: None,
                 mode: None,
@@ -9305,6 +9518,7 @@ pub(crate) mod tests {
         let manager = test_manager(test_runtime_dir())?;
         let thread = manager
             .create_thread(CreateThreadRequest {
+                worker_model: None,
                 model: None,
                 workspace: None,
                 mode: None,
@@ -9355,6 +9569,7 @@ pub(crate) mod tests {
         let manager = test_manager(test_runtime_dir())?;
         let thread = manager
             .create_thread(CreateThreadRequest {
+                worker_model: None,
                 model: None,
                 workspace: None,
                 mode: None,
@@ -9503,6 +9718,7 @@ pub(crate) mod tests {
         ));
         let thread = manager
             .create_thread(CreateThreadRequest {
+                worker_model: None,
                 model: None,
                 workspace: None,
                 mode: None,
@@ -9624,6 +9840,7 @@ pub(crate) mod tests {
 
     fn create_request(auto_approve: Option<bool>) -> CreateThreadRequest {
         CreateThreadRequest {
+            worker_model: None,
             model: None,
             workspace: None,
             mode: None,
@@ -10086,6 +10303,7 @@ pub(crate) mod tests {
         let manager = test_manager(test_runtime_dir())?;
         let thread = manager
             .create_thread(CreateThreadRequest {
+                worker_model: None,
                 model: None,
                 workspace: None,
                 mode: None,
@@ -10180,6 +10398,7 @@ pub(crate) mod tests {
         let manager = test_manager(test_runtime_dir())?;
         let thread = manager
             .create_thread(CreateThreadRequest {
+                worker_model: None,
                 model: None,
                 workspace: None,
                 mode: None,
@@ -10288,6 +10507,7 @@ pub(crate) mod tests {
         let manager = test_manager(test_runtime_dir())?;
         let thread = manager
             .create_thread(CreateThreadRequest {
+                worker_model: None,
                 model: None,
                 workspace: None,
                 mode: None,
@@ -10379,6 +10599,7 @@ pub(crate) mod tests {
         let manager = test_manager(test_runtime_dir())?;
         let thread = manager
             .create_thread(CreateThreadRequest {
+                worker_model: None,
                 model: None,
                 workspace: None,
                 mode: None,
@@ -10486,6 +10707,7 @@ pub(crate) mod tests {
         let manager = test_manager(test_runtime_dir())?;
         let thread = manager
             .create_thread(CreateThreadRequest {
+                worker_model: None,
                 model: None,
                 workspace: None,
                 mode: None,
@@ -10655,6 +10877,7 @@ pub(crate) mod tests {
         let manager = test_manager(test_runtime_dir())?;
         let thread = manager
             .create_thread(CreateThreadRequest {
+                worker_model: None,
                 model: None,
                 workspace: None,
                 mode: None,
@@ -10719,6 +10942,7 @@ pub(crate) mod tests {
         let manager = test_manager(test_runtime_dir())?;
         let thread = manager
             .create_thread(CreateThreadRequest {
+                worker_model: None,
                 model: None,
                 workspace: None,
                 mode: None,
@@ -10828,6 +11052,7 @@ pub(crate) mod tests {
         let manager = test_manager(test_runtime_dir())?;
         let thread = manager
             .create_thread(CreateThreadRequest {
+                worker_model: None,
                 model: None,
                 workspace: None,
                 mode: None,
@@ -10920,6 +11145,7 @@ pub(crate) mod tests {
         let manager = test_manager(test_runtime_dir())?;
         let thread = manager
             .create_thread(CreateThreadRequest {
+                worker_model: None,
                 model: None,
                 workspace: None,
                 mode: None,
@@ -11229,6 +11455,7 @@ pub(crate) mod tests {
         let manager = test_manager(test_runtime_dir())?;
         let thread = manager
             .create_thread(CreateThreadRequest {
+                worker_model: None,
                 model: None,
                 workspace: None,
                 mode: None,
@@ -11351,6 +11578,7 @@ pub(crate) mod tests {
         let manager = test_manager(test_runtime_dir())?;
         let thread = manager
             .create_thread(CreateThreadRequest {
+                worker_model: None,
                 model: None,
                 workspace: None,
                 mode: None,
@@ -11444,6 +11672,7 @@ pub(crate) mod tests {
         let manager = test_manager(test_runtime_dir())?;
         let thread = manager
             .create_thread(CreateThreadRequest {
+                worker_model: None,
                 model: None,
                 workspace: None,
                 mode: None,
@@ -11546,6 +11775,7 @@ pub(crate) mod tests {
         let manager = test_manager(test_runtime_dir())?;
         let thread = manager
             .create_thread(CreateThreadRequest {
+                worker_model: None,
                 model: None,
                 workspace: None,
                 mode: None,
@@ -11754,6 +11984,7 @@ pub(crate) mod tests {
         let manager = test_manager(test_runtime_dir())?;
         let thread = manager
             .create_thread(CreateThreadRequest {
+                worker_model: None,
                 model: None,
                 workspace: None,
                 mode: None,
@@ -11986,6 +12217,7 @@ pub(crate) mod tests {
             subagent_mode: None,
             subagent_status: None,
             subagent_descriptor_seq: None,
+            worker_model: None,
         };
         manager.store.save_thread(&thread)?;
 
@@ -12297,6 +12529,7 @@ pub(crate) mod tests {
         let manager = test_manager(test_runtime_dir())?;
         let thread = manager
             .create_thread(CreateThreadRequest {
+                worker_model: None,
                 model: None,
                 workspace: None,
                 mode: None,
@@ -12333,6 +12566,7 @@ pub(crate) mod tests {
         let manager = test_manager(test_runtime_dir())?;
         let thread = manager
             .create_thread(CreateThreadRequest {
+                worker_model: None,
                 model: None,
                 workspace: None,
                 mode: None,
@@ -12362,6 +12596,7 @@ pub(crate) mod tests {
         let manager = test_manager(test_runtime_dir())?;
         let thread = manager
             .create_thread(CreateThreadRequest {
+                worker_model: None,
                 model: None,
                 workspace: None,
                 mode: None,
@@ -12388,6 +12623,7 @@ pub(crate) mod tests {
         let manager = test_manager(test_runtime_dir())?;
         let thread = manager
             .create_thread(CreateThreadRequest {
+                worker_model: None,
                 model: None,
                 workspace: None,
                 mode: None,
