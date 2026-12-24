@@ -1762,7 +1762,7 @@ async fn session_follow_snapshots_the_journal_and_streams_live_status() {
 
 /// A turn that stops on an error is the user's to retry or abandon, so the
 /// bridge relays it as a session-level `api-session/error` (the client
-/// records it on the Session; the overview files the session under 待确认)
+/// records it on the Session; the overview files the session under 待介入)
 /// instead of leaving it a follow-only `turn/end` row. The running flip and
 /// the activity stamp ride first, as for any turn end.
 #[tokio::test]

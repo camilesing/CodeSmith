@@ -2,7 +2,7 @@
  * Global overview: the sidebar's「全局概览 · Overview」main panel, placed
  * between the Workspace browser and the Automations panel.
  *
- * Every top-level session, by what it is waiting on right now: 待确认 (a
+ * Every top-level session, by what it is waiting on right now: 待介入 (a
  * pending approval, plan review or question the user must answer, or a turn
  * that stopped on an error the user must retry or abandon), 运行中 (an agent
  * still working), 已结束 (everything else that has ever run, listed for three
@@ -121,7 +121,7 @@ interface Card {
   workspace: string
   updatedAt: number
   pendingKind: PendingKind | undefined
-  /** The failure text the bridge relayed for a turn that stopped on an error; such a row waits under 待确认 until the session runs again. */
+  /** The failure text the bridge relayed for a turn that stopped on an error; such a row waits under 待介入 until the session runs again. */
   error: string | undefined
   /** A stop the user has not looked at yet; reads as done rather than idle (the sidebar rows' own rule). */
   completionUnread: boolean
@@ -182,15 +182,15 @@ const EN: Record<string, string> = {
 const ZH: Record<string, string> = {
   panel: '全局概览',
   title: '全局概览',
-  summary: '待确认 {pending} · 运行中 {running} · 已结束 {ended}',
+  summary: '待介入 {pending} · 运行中 {running} · 已结束 {ended}',
   loading: '正在加载会话…',
-  'group.pending': '待确认',
+  'group.pending': '待介入',
   'group.running': '运行中',
   'group.ended': '已结束',
-  'group.pending.hint': 'agent 在等你回答，或会话出错停止；打开会话即可回答或重试。',
+  'group.pending.hint': 'agent 在等待你的介入，打开会话即可处理。',
   'group.running.hint': '仍在持续工作的会话。',
   'group.ended.hint': '近 3 天内结束的会话，更早的不再展示；通过「…」可选择不再呈现，直到再次运行才会回来。',
-  'empty.pending': '没有待确认的会话',
+  'empty.pending': '没有待介入的会话',
   'empty.running': '没有运行中的会话',
   'empty.ended': '近 3 天没有已结束的会话',
   'pending.approval': '等待审批',

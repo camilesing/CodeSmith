@@ -724,7 +724,7 @@ Known limitations of the current implementation:
 - The global overview is a first-party main panel
   (`desktop/ui/src/overview-plugin.ts`, the fifth first-party plugin row): a
   sidebar launcher between the Workspace browser and Automations that lists
-  every top-level session in three status columns — 待确认 (a pending
+  every top-level session in three status columns — 待介入 (a pending
   approval, plan review or question, or a turn that stopped on an error),
   运行中 (an agent still working), 已结束 (everything else that has ever
   run, for three days after its last run) — each row opening its
@@ -737,7 +737,7 @@ Known limitations of the current implementation:
   bridge's own: a followed session's turn that settles with the runtime's
   `error`/`failed` status pushes an `api-session/error` emit on `$events`
   with `(sessionId, turn.error)` — the inlet the client's session controller
-  records as `lastAgentError` — and the page files the session under 待确认,
+  records as `lastAgentError` — and the page files the session under 待介入,
   the text as its tooltip, until the session runs again (the failed ids stay
   in page memory, not localStorage: the Session object's copy dies with its
   binding once the user navigates away, and a restart forgets the mark like

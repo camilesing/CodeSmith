@@ -104,7 +104,7 @@ fn session_activity_frame(session_id: &str, updated_at_ms: i64) -> Value {
 /// followed session's turn settles with the runtime's `error` / `failed`
 /// status — the turn the mapper closes as `turn/end {kind:'error'}` — so a
 /// stop the user must retry or abandon is a session-level fact, not only a
-/// transcript row: the global overview files such sessions under 待确认.
+/// transcript row: the global overview files such sessions under 待介入.
 fn session_error_frame(session_id: &str, message: &str) -> Value {
     json!({
         "type": "emit",
@@ -373,7 +373,7 @@ pub async fn follow(
                         .await;
                         // A turn that stopped on an error is the user's to
                         // retry or abandon: the client's error relay and the
-                        // overview's 待确认 column read this session-level
+                        // overview's 待介入 column read this session-level
                         // emit, not the follow-only `turn/end` row.
                         if super::mapper::turn_end_reason(envelope.pointer("/payload/turn"))
                             == Some("error")

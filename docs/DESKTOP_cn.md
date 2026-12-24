@@ -571,16 +571,16 @@ fail-loud 并附构建指引；`[desktop] enabled = false` 显式退出。被拉
   `goal/rejected` 拒绝，不会静默忽略。
 - 全局概览是第一方主面板（`desktop/ui/src/overview-plugin.ts`，第五个第一方
   插件 row）：侧栏入口位于工作区浏览与自动化任务之间，把所有顶层会话按三种
-  状态分列——待确认（等待审批、计划待审或等待回答，或出错停止的会话）、
+  状态分列——待介入（等待审批、计划待审或等待回答，或出错停止的会话）、
   运行中（agent 仍在工作）、已结束（其余所有跑过的会话，最近一次运行后
   三天内）——每行经 `uiWorkspace.openSession` 打开对话，与工作区行的导航
   一致。页面自身不发 RPC：行来自客户端的 `sessions.list` 目录，状态事实来自
   `uiSession.sessionStatus`（`running` 与 pending interaction）——正是工作区
-  行状态点读取的来源，因此侧栏行显示等待时这里就归入待确认。出错停止由桥
+  行状态点读取的来源，因此侧栏行显示等待时这里就归入待介入。出错停止由桥
   自己上报：被跟随的会话某一轮以运行时的 `error`/`failed` 状态收尾时，桥在
   `$events` 上推一条 `api-session/error`（参数 `(sessionId, turn.error)`，
   即客户端 session controller 记为 `lastAgentError` 的入口），页面把该会话
-  归入待确认、以错误文本作 tooltip，直到会话再次运行（失败 id 只记在页面
+  归入待介入、以错误文本作 tooltip，直到会话再次运行（失败 id 只记在页面
   内存里，不进 localStorage：Session 对象上的那份随 binding 释放而消失，
   重启后也像 `completionUnread` 一样忘掉）。已结束行的「…」菜单提供
   「不再呈现」：记录该行的 `updatedAt` 水位到 localStorage 的
