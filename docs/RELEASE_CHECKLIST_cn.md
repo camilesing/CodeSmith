@@ -36,6 +36,9 @@ v0.8.21/v0.8.22 之间 CHANGELOG 的空档证明我们需要这样一份打标�
       固定版本都与新的工作区版本一致。
 - [ ] `npm/codesmith/package.json` 的 `version` 与 `codesmithBinaryVersion`
       都已提升。
+- [ ] `desktop/src-tauri/Cargo.toml` 的 `[package] version` 与 `tauri.conf.json`
+      的 `version` 与新的工作区版本一致（独立 cargo 项目，`check-versions.sh`
+      会守卫这两处）。
 - [ ] `Cargo.lock` 已刷新（`cargo update --workspace --offline`）。
 - [ ] `./scripts/release/check-versions.sh` 报告
       `Version state OK: workspace=X.Y.Z, npm=X.Y.Z, lockfile in sync.`

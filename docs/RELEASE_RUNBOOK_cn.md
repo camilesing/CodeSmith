@@ -38,6 +38,7 @@ npm 包装器的权威依据。
 - Rust crate 继承 [Cargo.toml](../Cargo.toml) 中的共享工作区版本。
 - 内部路径依赖的版本应与共享工作区版本一致；一旦工作区版本变动，陈旧的旧版本锁定会成为发布阻塞项。
 - npm 包装器的版本位于 [npm/codesmith/package.json](../npm/codesmith/package.json)。
+- 桌面壳（`desktop/src-tauri`）是独立 cargo 项目、有自己的 `Cargo.lock`，其 `[package] version` 与 `tauri.conf.json` 的 `version` 是字面量固定值，必须与共享工作区版本一致；`check-versions.sh` 会守卫这两处。
 - `codesmithBinaryVersion` 决定 npm 包装器下载哪个 GitHub release 二进制文件。
 - 允许仅打包的 npm 发布：
   - 提升 npm 包版本

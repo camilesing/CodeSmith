@@ -38,6 +38,9 @@ publish-crates), see [`RELEASE_RUNBOOK.md`](RELEASE_RUNBOOK.md).
       pins match the new workspace version.
 - [ ] `npm/codesmith/package.json` `version` AND `codesmithBinaryVersion`
       are both bumped.
+- [ ] `desktop/src-tauri/Cargo.toml` `[package] version` and `tauri.conf.json`
+      `version` match the new workspace version (standalone cargo project;
+      `check-versions.sh` guards both).
 - [ ] `Cargo.lock` is refreshed (`cargo update --workspace --offline`).
 - [ ] `./scripts/release/check-versions.sh` reports
       `Version state OK: workspace=X.Y.Z, npm=X.Y.Z, lockfile in sync.`

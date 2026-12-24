@@ -16,6 +16,9 @@
 #   7. `SECURITY.md` keeps the dedicated security contact.
 #   8. `Cargo.lock` is in sync with the manifests (`cargo metadata --locked`
 #      fails if not).
+#   9. The desktop shell's literal pins — `desktop/src-tauri/Cargo.toml`
+#      `[package] version` and `tauri.conf.json` `version` — match the
+#      workspace version (that crate is its own workspace and cannot inherit).
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -142,6 +145,25 @@ if ! metadata_err="$(cargo metadata --locked --format-version 1 --no-deps 2>&1 >
   echo "${metadata_err}" >&2
   fail=1
 fi
+
+# 9) Desktop shell pins. `desktop/src-tauri` is a standalone cargo project (an
+#    empty [workspace] table keeps it off the root workspace), so its package
+#    version cannot inherit `version.workspace = true`, and tauri.conf.json
+#    carries its own literal that tauri-build bakes into the bundle. Both must
+#    track the workspace version.
+desktop_manifest_version="$(awk '/^\[package\]/{in_pkg=1; next} /^\[/{in_pkg=0} in_pkg && /^version = "/{sub(/^version = "/, ""); sub(/"$/, ""); print; exit}' desktop/src-tauri/Cargo.toml || true)"
+desktop_config_version="$(node -p "require('./desktop/src-tauri/tauri.conf.json').version" 2>/dev/null || true)"
+check_desktop_pin() {
+  if [[ -z "$2" ]]; then
+    echo "::error::Could not determine desktop shell version from $1." >&2
+    fail=1
+  elif [[ "$2" != "${workspace_version}" ]]; then
+    echo "::error::$1 version ($2) does not match workspace Cargo.toml (${workspace_version})." >&2
+    fail=1
+  fi
+}
+check_desktop_pin desktop/src-tauri/Cargo.toml "${desktop_manifest_version}"
+check_desktop_pin desktop/src-tauri/tauri.conf.json "${desktop_config_version}"
 
 if [[ "${fail}" -eq 0 ]]; then
   echo "Version state OK: workspace=${workspace_version}, npm=${npm_version}, lockfile in sync."

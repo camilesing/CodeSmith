@@ -35,6 +35,7 @@ Current packaging note:
 - Rust crates inherit the shared workspace version from [Cargo.toml](../Cargo.toml).
 - Internal path dependency versions should match the shared workspace version; stale older pins are release blockers once the workspace version moves.
 - The npm wrapper version lives in [npm/codesmith/package.json](../npm/codesmith/package.json).
+- The desktop shell (`desktop/src-tauri`) is a standalone cargo project with its own `Cargo.lock`, so its `[package] version` and the `version` in `tauri.conf.json` are literal pins that must match the workspace version; `check-versions.sh` guards both.
 - `codesmithBinaryVersion` controls which GitHub release binaries the npm wrapper downloads.
 - Packaging-only npm releases are allowed:
   - bump the npm package version

@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "CodeSmith",
-  "version": "0.1.0",
+  "version": "0.14.0",
   "identifier": "dev.codesmith.desktop",
   "build": {
     "frontendDist": "../ui/dist",

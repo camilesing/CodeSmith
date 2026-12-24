@@ -1,6 +1,9 @@
 [package]
 name = "codesmith-desktop"
-version = "0.1.0"
+# Mirrors the root workspace version: this crate is standalone (see [workspace]
+# below), so it cannot inherit `version.workspace = true`. tauri.conf.json
+# carries the same literal; scripts/release/check-versions.sh #9 guards both.
+version = "0.14.0"
 description = "CodeSmith Desktop — Tauri shell over the vendored client UI"
 edition = "2021"
 
