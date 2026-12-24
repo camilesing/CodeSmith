@@ -189,7 +189,7 @@ const ZH: Record<string, string> = {
   'group.ended': '已结束',
   'group.pending.hint': 'agent 在等待你的介入，打开会话即可处理。',
   'group.running.hint': '仍在持续工作的会话。',
-  'group.ended.hint': '近 3 天内结束的会话，更早的不再展示；通过「…」可选择不再呈现，直到再次运行才会回来。',
+  'group.ended.hint': '近 3 天内结束的会话，可通过「…」操作不再呈现，直到再次运行才会回来。',
   'empty.pending': '没有待介入的会话',
   'empty.running': '没有运行中的会话',
   'empty.ended': '近 3 天没有已结束的会话',
