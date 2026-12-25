@@ -2328,21 +2328,29 @@ async fn preferred_workspace_models(
 ) -> Option<codesmith_state::WorkspaceModel> {
     let store = state.state_store.clone()?;
     let workspace = workspace.to_path_buf();
-    tokio::task::spawn_blocking(move || {
+    // Both failure layers reach the log below: a store error, and a join
+    // failure (the blocking task panicked or was cancelled at shutdown) —
+    // the latter used to leave through `.ok()?` silently.
+    let read = tokio::task::spawn_blocking(move || {
         let key = std::fs::canonicalize(&workspace).unwrap_or(workspace);
-        store.workspace_model(&key.to_string_lossy())
+        store
+            .workspace_model(&key.to_string_lossy())
+            .map_err(|err| format!("{err:#}"))
     })
     .await
-    .ok()?
-    .map_err(|err| {
-        tracing::warn!(
-            target: "codesmith::runtime_api",
-            %err,
-            "workspace models unavailable; the thread takes the config default"
-        )
-    })
-    .ok()
-    .flatten()
+    .map_err(|err| format!("workspace models read join failed: {err}"))
+    .and_then(|read| read);
+    match read {
+        Ok(row) => row,
+        Err(err) => {
+            tracing::warn!(
+                target: "codesmith::runtime_api",
+                %err,
+                "workspace models unavailable; the thread takes the config default"
+            );
+            None
+        }
+    }
 }
 
 /// `GET /v1/models/catalog` — the whole available-models catalog, providers
