@@ -90,6 +90,8 @@ interface UiWorkspaceService {
 interface WorkspaceItem {
   path: string
   title: string
+  /** Sessions the Workspace accounts for — the sidebar's own grouping key. */
+  sessionIds: readonly string[]
 }
 
 interface WorkspacesService {
@@ -489,6 +491,14 @@ export function create(load: Load): { inject: string[]; apply: (ctx: PluginConte
         const marks = failures.getSnapshot()
         const archived = new Set(workspaces.archivedSessionIds)
         const titles = new Map(workspaces.items.map(item => [item.path, item.title]))
+        // Session membership is the sidebar's grouping key; a session created
+        // in a Workspace reaches the client first as a placeholder without
+        // `cwd`, so `cwd` alone would file it as 「无工作区」 here while its
+        // sidebar row sits in the Workspace.
+        const owners = new Map<string, WorkspaceItem>()
+        for (const item of workspaces.items) {
+          for (const sessionId of item.sessionIds) owners.set(sessionId, item)
+        }
         const groups: Derived = { pending: [], running: [], ended: [] }
         for (const id of list.ids) {
           const row = list.byId[id]
@@ -501,12 +511,15 @@ export function create(load: Load): { inject: string[]; apply: (ctx: PluginConte
           // A pending interaction outranks a relayed error on the row; the
           // mark itself waits for the next run like any other.
           const error = pendingKind === undefined ? marks[id] : undefined
+          const owner = owners.get(id)
           const card: Card = {
             id,
             title: row.title?.trim() || t('untitled'),
-            workspace: row.cwd === undefined || row.cwd === ''
-              ? t('noWorkspace')
-              : (titles.get(row.cwd) ?? basename(row.cwd)),
+            workspace: owner !== undefined
+              ? owner.title
+              : row.cwd === undefined || row.cwd === ''
+                ? t('noWorkspace')
+                : (titles.get(row.cwd) ?? basename(row.cwd)),
             updatedAt: row.updatedAt,
             pendingKind,
             error,
