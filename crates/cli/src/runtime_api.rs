@@ -1483,6 +1483,26 @@ fn reconcile_workspace_index(
     store.replace_workspace_index(&workspaces, indexed_at)
 }
 
+/// The turn a thread row's fallback title reads: the latest turn the user
+/// prompted, else the latest turn at all. A host-originated turn (`/compact`,
+/// an idle wake) carries only its internal reason as its summary and files no
+/// user message, so it never names the thread — the rule the desktop bridge
+/// applies to its own title projection (`host::sessions::session_title`); a
+/// list row and a followed session must not disagree.
+fn titled_turn(detail: &ThreadDetail) -> Option<&TurnRecord> {
+    detail
+        .turns
+        .iter()
+        .rev()
+        .find(|turn| {
+            detail
+                .items
+                .iter()
+                .any(|item| item.turn_id == turn.id && item.kind == TurnItemKind::UserMessage)
+        })
+        .or_else(|| detail.turns.last())
+}
+
 /// The scan path behind the index-backed fast path: read every runtime
 /// thread record, overlay the saved sessions' metadata ([`saved_sessions`]
 /// — the catalog, so no snapshot file is parsed for a row), and project —
@@ -1560,7 +1580,7 @@ async fn build_thread_summaries_from_scan(
                 .filter(|t| !t.is_empty())
                 .map(|t| truncate_text(t, 72))
                 .unwrap_or_else(|| {
-                    latest_turn
+                    titled_turn(&detail)
                         .map(|turn| {
                             if turn.input_summary.trim().is_empty() {
                                 "New Thread".to_string()
@@ -6005,6 +6025,100 @@ mod tests {
         assert_eq!(
             row["latest_turn_status"], "in_progress",
             "a live turn must read in the wire vocabulary, not Debug's: {row}"
+        );
+
+        handle.abort();
+        Ok(())
+    }
+
+    /// Found in the desktop once list rows carry the runtime's title: a
+    /// thread whose latest turn was `/compact` read as its internal reason.
+    /// The bridge's title projection skips a host-originated turn (one with
+    /// no user message); the list row reads the same turn.
+    #[tokio::test]
+    async fn summary_title_skips_a_host_originated_latest_turn() -> Result<()> {
+        use crate::runtime_threads::{
+            RuntimeThreadStore, RuntimeTurnStatus, TurnItemKind, TurnItemLifecycleStatus,
+            TurnItemRecord, TurnRecord,
+        };
+        let root = std::env::temp_dir().join(format!("deepseek-summary-title-{}", Uuid::new_v4()));
+        let sessions_dir = root.join("sessions");
+        fs::create_dir_all(&sessions_dir)?;
+        let (addr, runtime_threads, handle) =
+            spawn_test_server_with_root(root.clone(), sessions_dir.clone()).await?;
+        let client = loopback_client();
+        let thread = runtime_threads
+            .create_thread(CreateThreadRequest {
+                worker_model: None,
+                model: Some(DEFAULT_TEXT_MODEL.to_string()),
+                workspace: Some(root.clone()),
+                mode: Some("agent".to_string()),
+                allow_shell: None,
+                trust_mode: None,
+                auto_approve: None,
+                archived: false,
+                system_prompt: None,
+                task_id: None,
+            })
+            .await?;
+        let store = RuntimeThreadStore::open(root.join("runtime"))?;
+        let now = Utc::now();
+        let turn = |summary: &str, at: chrono::DateTime<Utc>| TurnRecord {
+            schema_version: 2,
+            id: format!("turn_{}", &Uuid::new_v4().to_string()[..8]),
+            thread_id: thread.id.clone(),
+            status: RuntimeTurnStatus::Completed,
+            input_summary: summary.to_string(),
+            created_at: at,
+            started_at: Some(at),
+            ended_at: Some(at),
+            duration_ms: None,
+            usage: None,
+            error: None,
+            end_reason: None,
+            item_ids: Vec::new(),
+            steer_count: 0,
+            tool_catalog: None,
+            base_url: None,
+            model: None,
+        };
+        let item = |turn_id: &str, kind: TurnItemKind| TurnItemRecord {
+            schema_version: 2,
+            id: format!("item_{}", &Uuid::new_v4().to_string()[..8]),
+            turn_id: turn_id.to_string(),
+            kind,
+            status: TurnItemLifecycleStatus::Completed,
+            summary: String::new(),
+            detail: None,
+            metadata: None,
+            artifact_refs: Vec::new(),
+            started_at: Some(now),
+            ended_at: Some(now),
+        };
+        // The prompted turn, then the compaction the user ran afterwards.
+        let prompted = turn("fix the dashboard", now);
+        store.save_item(&item(&prompted.id, TurnItemKind::UserMessage))?;
+        store.save_turn(&prompted)?;
+        let compaction = turn("Manual context compaction", now + chrono::Duration::seconds(1));
+        store.save_item(&item(&compaction.id, TurnItemKind::ContextCompaction))?;
+        store.save_turn(&compaction)?;
+
+        let summaries: serde_json::Value = client
+            .get(format!("http://{addr}/v1/threads/summary?limit=500"))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()?
+            .json()
+            .await
+            .unwrap();
+        let row = summaries
+            .as_array()
+            .and_then(|rows| rows.iter().find(|row| row["id"] == thread.id))
+            .expect("the runtime thread in the summary list");
+        assert_eq!(
+            row["title"], "fix the dashboard",
+            "the latest prompted turn names the thread, not the compaction: {row}"
         );
 
         handle.abort();
