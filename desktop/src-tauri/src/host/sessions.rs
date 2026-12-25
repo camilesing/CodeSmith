@@ -395,7 +395,15 @@ pub async fn follow(
                     // count).
                     Some("turn.started") => {
                         ensure_waterfall_watcher(host, &session_id).await;
-                        push_agent_activity(host, &session_id, turn_open).await;
+                        // The full control refresh carries the agent activity
+                        // this start used to push alone — and the title: the
+                        // runtime files the turn (its input summary, the user
+                        // item) before it emits `turn.started`, so the sidebar
+                        // row is titled from the prompt the moment the turn
+                        // starts. Refreshing only when a turn settled (below)
+                        // left a new session reading "untitled" for as long
+                        // as its first turn ran.
+                        push_control_projection(host, &session_id).await;
                     }
                     // A child appeared or finished on its own.
                     Some("agent.spawned") | Some("agent.completed") => {

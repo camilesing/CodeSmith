@@ -805,6 +805,10 @@ pub(super) fn decode_utf8_prefix(carry: &mut Vec<u8>, bytes: &[u8]) -> String {
 #[derive(serde::Deserialize)]
 struct ThreadSummary {
     id: String,
+    /// The title the runtime derived for the row: the user's rename, else the
+    /// latest prompted turn's summary (`New Thread` when there is neither).
+    #[serde(default)]
+    title: Option<String>,
     #[serde(default)]
     latest_turn_id: Option<String>,
     #[serde(default)]
@@ -842,7 +846,16 @@ fn session_row(t: ThreadSummary, cwd: &std::path::Path) -> Value {
     // `migration-required`), never a turn marker: the client's strict codec
     // rejects an unknown value and drops the whole page. CodeSmith threads
     // are written in the current format, so every row reports `current`.
-    let row = json!({
+    // The runtime already derived the row's title. It rides as a `cached`
+    // projection hint, which the client lands only where no live (sequenced)
+    // title exists: the control baseline titles just the 20 most recent
+    // sessions, so an older row read "untitled" until it was opened. The
+    // runtime's "no title" sentinel is not a title — an untitled row is the
+    // client's to localize.
+    let title = t
+        .title
+        .filter(|title| !title.trim().is_empty() && title != "New Thread");
+    let mut row = json!({
         "sessionId": t.id,
         "updatedAt": updated_ms,
         "running": running,
@@ -851,6 +864,13 @@ fn session_row(t: ThreadSummary, cwd: &std::path::Path) -> Value {
         "formatStatus": "current",
         "cwd": cwd.to_string_lossy(),
     });
+    if let Some(title) = title {
+        row["projections"] = json!({
+            "kind": "cached",
+            "asOfSeq": 0,
+            "values": { "title": title },
+        });
+    }
     row
 }
 
@@ -1438,10 +1458,11 @@ mod tests {
     }
 
     #[test]
-    fn session_rows_carry_the_threads_workspace_and_status_fields() {
+    fn session_rows_carry_the_threads_workspace_status_fields_and_title() {
         let active = session_row(
             ThreadSummary {
                 id: "thr_1".into(),
+                title: Some("fix the dashboard".into()),
                 latest_turn_id: Some("turn_1".into()),
                 latest_turn_status: Some("queued".into()),
                 updated_at: "2026-11-06T10:00:00Z".into(),
@@ -1458,10 +1479,23 @@ mod tests {
             "formatStatus is the persistence-format enum, not a turn marker"
         );
         assert!(active["updatedAt"].as_i64().unwrap() > 0);
+        // Found in the desktop: every session beyond the control baseline's 20
+        // most recent read "untitled" in the sidebar until it was opened —
+        // the list row dropped the title the runtime had already derived. It
+        // rides as a `cached` hint, which the client lands only where no live
+        // (sequenced) title exists.
+        assert_eq!(
+            active["projections"],
+            json!({ "kind": "cached", "asOfSeq": 0, "values": { "title": "fix the dashboard" } }),
+            "{active}"
+        );
 
         let blank = session_row(
             ThreadSummary {
                 id: "thr_2".into(),
+                // The runtime's "no title" sentinel is not a title: no hint
+                // at all, so the client localizes the row as untitled.
+                title: Some("New Thread".into()),
                 latest_turn_id: None,
                 latest_turn_status: None,
                 updated_at: "2026-11-06T10:00:00Z".into(),
@@ -1471,6 +1505,7 @@ mod tests {
         assert_eq!(blank["blank"], true);
         assert_eq!(blank["running"], false);
         assert_eq!(blank["formatStatus"], "current");
+        assert!(blank.get("projections").is_none(), "{blank}");
     }
 
     // === Dispatch contract tests (fake runtime) ===

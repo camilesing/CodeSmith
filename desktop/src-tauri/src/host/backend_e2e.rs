@@ -717,6 +717,81 @@ async fn queued_prompt_parks_and_runs_after_the_running_turn_ends() {
     drop(env);
 }
 
+// === C5: the sidebar row is titled the moment the turn starts ===
+
+/// Found in the desktop: a new task's row read "untitled" for as long as its
+/// first turn ran — the title projection was refreshed only when a turn
+/// settled. The refresh now rides `turn.started` too: the runtime files the
+/// turn (its input summary, the user item) before it emits the event, so the
+/// title the follow stream pushes is the prompt itself, while the scripted
+/// model still holds the turn open.
+#[tokio::test]
+#[ignore = "needs target/debug/codesmith — cargo build --locked -p codesmith-cli, then run with --ignored"]
+async fn a_followed_session_is_titled_as_soon_as_its_turn_starts() {
+    let (env, client, base, _script, workspace, process) = real_stack(
+        "c5",
+        vec![(
+            "alpha-unique",
+            LlmAnswer::Held {
+                hold: Duration::from_secs(6),
+                answer: "first turn answer",
+            },
+        )],
+    )
+    .await;
+    let session = create_session(&client, &base, &workspace).await;
+
+    // The sidebar's control stream, then the session's own follow stream —
+    // what the client opens for the session it shows.
+    let mut control = open_mux_stream(&base, "control", "session/control", json!({ "args": {} })).await;
+    let baseline = next_frame(&mut control).await;
+    assert_eq!(baseline["value"]["type"], json!("baseline"), "{baseline}");
+    let mut follow = open_mux_stream(
+        &base,
+        "follow",
+        "session/follow",
+        json!({ "args": { "request": { "address": { "sessionId": session } } } }),
+    )
+    .await;
+    let snapshot = next_frame(&mut follow).await;
+    assert_eq!(snapshot["value"]["type"], json!("snapshot"), "{snapshot}");
+
+    send_prompt(&client, &base, &session, "alpha-unique first").await;
+
+    // Well inside the hold: the title change reaches the control stream
+    // before any settled-turn refresh could.
+    let titled = tokio::time::timeout(Duration::from_secs(4), async {
+        loop {
+            let frame = next_frame(&mut control).await;
+            let value = &frame["value"];
+            if value["type"] != json!("projection") || value["sessionId"] != json!(session) {
+                continue;
+            }
+            if let Some(title) = value["changes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|change| change["key"] == json!("title"))
+            {
+                break title["val"].clone();
+            }
+        }
+    })
+    .await;
+    let title = titled.expect("the title must land while the turn is still held");
+    assert_eq!(title, json!("alpha-unique first"), "{title}");
+
+    // …and the turn is indeed still running: this is the start's refresh,
+    // not the settled turn's.
+    let detail = runtime_get(&client, &process, &format!("/v1/threads/{session}")).await;
+    assert_eq!(
+        detail.pointer("/turns/0/status"),
+        Some(&json!("in_progress")),
+        "the title must land before the turn settles: {detail}"
+    );
+    drop(env);
+}
+
 // === C-real: the user's actual configured model, one turn ===
 
 /// One real chat turn over the user's real provider config (network +
