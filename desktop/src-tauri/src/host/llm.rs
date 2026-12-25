@@ -15,8 +15,11 @@
 //!   builtin, present on a custom route only when that route actually has a
 //!   credential (an inline `api_key` the runtime reads, or a store/env
 //!   secret under its slot) — a keyless gateway keeps the create card's
-//!   provider-native-auth posture instead of showing the missing-key dot.
-//!   `api` is the single protocol CodeSmith custom gateways speak, and
+//!   provider-native-auth posture instead of showing the missing-key dot).
+//!   `api` is the route's wire protocol — a `CustomApi` identifier, persisted
+//!   as the entry's `api` (a route declared before the field existed reads as
+//!   `openai-completions`) and the value the runtime builds the route's client
+//!   from — and
 //!   `models` carries the route's available-models catalog (the backend's
 //!   `GET /v1/models/catalog`, rows in stored order — the first is the
 //!   route's default). A route with no catalog rows shows config.toml's
@@ -48,9 +51,12 @@
 //! snapshot of them — a new row resolves after a restart, like provider
 //! edits; provider edits are
 //! load-time state for the runtime, so a running `codesmith serve` sees them
-//! only after a restart; a hand-declared custom route needs a provider
-//! factory (`providers.toml` or an extension) before the runtime can serve
-//! it. Credential precedence is the runtime's (config.toml's inline
+//! only after a restart; a hand-declared custom route is served by the
+//! backend its `api` names — `resolve_llm_client` falls back to
+//! `codesmith-providers::custom` when the registry holds no factory for the
+//! id, so no `providers.toml` entry is needed (an `anthropic-messages` route
+//! reports `provider_name` `anthropic`, its shaper's family, not its id).
+//! Credential precedence is the runtime's (config.toml's inline
 //! `api_key`, then the environment, then the credential store): a key saved
 //! on the Models page is live for the next backend start — see
 //! `credentials.rs`.
@@ -63,8 +69,8 @@ use serde_json::{Map, Value, json};
 use toml_edit::{DocumentMut, Item, Table};
 
 use codesmith_config::{
-    ProviderKind, ProvidersToml, custom_endpoint_provider_default, provider_accepts_root_api_key,
-    provider_is_self_hosted, resolve_config_path,
+    CustomApi, ProviderKind, ProvidersToml, custom_endpoint_provider_default,
+    provider_accepts_root_api_key, provider_is_self_hosted, resolve_config_path,
 };
 use codesmith_secrets::Secrets;
 
@@ -74,10 +80,24 @@ use super::{HostState, rpc_error, rpc_ok};
 /// The settings namespace the vendored page's editor layout is keyed on.
 pub const NS: &str = "llm-pi-ai";
 
-/// The only wire protocol CodeSmith custom gateways speak (the
-/// `openai-compat` provider backend); the page's protocol picker offers it
-/// alone.
-const CUSTOM_PROTOCOL: &str = "openai-completions";
+/// The wire protocols a custom route may declare — `CustomApi`'s
+/// identifiers, in the picker's order: the schema union lists them, the
+/// config write stores one, and the runtime builds the matching backend.
+const CUSTOM_PROTOCOLS: [CustomApi; 4] = CustomApi::ALL;
+
+/// The schema identifier of one protocol.
+fn protocol_id(api: CustomApi) -> &'static str {
+    api.as_str()
+}
+
+/// The protocol a profile's `api` value names; `None` for a value outside the
+/// union (the write is refused, never coerced).
+fn protocol_of(value: &Value) -> Option<CustomApi> {
+    let text = value.as_str()?;
+    CUSTOM_PROTOCOLS
+        .into_iter()
+        .find(|api| api.as_str() == text)
+}
 
 /// One row of the backend's available-models catalog (`GET/PUT
 /// /v1/models/catalog`; `codesmith_state::AvailableModel` on the wire):
@@ -141,7 +161,7 @@ const SCHEMA: &str = r#"{"uid":1,"refs":{
 "4":{"type":"object","meta":{"default":{}},"dict":{"apiKeyEnv":5,"displayName":6,"api":7,"baseURL":8,"models":9}},
 "5":{"type":"string","meta":{"role":"credential-ref"}},
 "6":{"type":"string","meta":{}},
-"7":{"type":"union","meta":{},"list":[10]},
+"7":{"type":"union","meta":{},"list":[10,20,21,22]},
 "8":{"type":"string","meta":{}},
 "9":{"type":"array","meta":{"default":[]},"inner":11},
 "10":{"type":"const","meta":{"required":true},"value":"openai-completions"},
@@ -153,7 +173,10 @@ const SCHEMA: &str = r#"{"uid":1,"refs":{
 "16":{"type":"array","meta":{"default":[]},"inner":17},
 "17":{"type":"union","meta":{},"list":[18,19]},
 "18":{"type":"const","meta":{"required":true},"value":"text"},
-"19":{"type":"const","meta":{"required":true},"value":"image"}
+"19":{"type":"const","meta":{"required":true},"value":"image"},
+"20":{"type":"const","meta":{"required":true},"value":"openai-responses"},
+"21":{"type":"const","meta":{"required":true},"value":"anthropic-messages"},
+"22":{"type":"const","meta":{"required":true},"value":"google-gemini"}
 }}"#;
 
 /// The config.toml the bridge reads and writes (the same resolution
@@ -287,7 +310,7 @@ fn providers_value(
         if let Some(name) = non_empty(custom.display_name.as_deref()) {
             profile.insert("displayName".into(), json!(name));
         }
-        profile.insert("api".into(), json!(CUSTOM_PROTOCOL));
+        profile.insert("api".into(), json!(protocol_id(custom.api())));
         if let Some(url) = non_empty(custom.base_url.as_deref()) {
             profile.insert("baseURL".into(), json!(url));
         }
@@ -733,14 +756,24 @@ fn write_profile_fields(
             "baseURL" => set_optional_string(table, "base_url", Some(value)),
             "models" => models = Some(write_models(table, value)?),
             "displayName" if custom => set_optional_string(table, "display_name", Some(value)),
-            "api" if custom => {
-                if value.as_str() != Some(CUSTOM_PROTOCOL) {
+            "api" if custom => match protocol_of(value) {
+                Some(api) => table["api"] = toml_edit::value(protocol_id(api)),
+                // An unset (the editor's per-field op) clears the stored
+                // protocol; the route falls back to the default on read.
+                None if value.is_null() => {
+                    table.remove("api");
+                }
+                None => {
                     return Err(format!(
-                        "providers.{route}.api must be {CUSTOM_PROTOCOL:?} (the one protocol CodeSmith gateways speak)"
+                        "providers.{route}.api must be one of {} (the protocols CodeSmith custom routes speak)",
+                        CUSTOM_PROTOCOLS
+                            .iter()
+                            .map(|api| protocol_id(*api))
+                            .collect::<Vec<_>>()
+                            .join(", ")
                     ));
                 }
-                // Derived on read; never stored.
-            }
+            },
             other => {
                 return Err(format!(
                     "providers.{route}.{other} has no config.toml mapping"
@@ -759,10 +792,11 @@ fn set_profile_field(
     field: &str,
     value: Option<&Value>,
 ) -> Result<Option<Vec<CatalogRow>>, String> {
-    // The page's derived fields: their ops are no-ops on config.
-    if field == "apiKeyEnv" || (field == "api" && custom_ids(doc).iter().any(|id| id == route)) {
+    // The page's derived credential reference: its ops are no-ops on config.
+    if field == "apiKeyEnv" {
         return Ok(None);
     }
+    let custom = custom_ids(doc).iter().any(|id| id == route);
     // An unset becomes the write that clears the field's config keys.
     let mut single = Map::new();
     match (field, value) {
@@ -775,8 +809,11 @@ fn set_profile_field(
         ("models", None) => {
             single.insert("models".into(), json!([]));
         }
-        ("displayName", None) if custom_ids(doc).iter().any(|id| id == route) => {
+        ("displayName", None) if custom => {
             single.insert("displayName".into(), Value::String(String::new()));
+        }
+        ("api", None) if custom => {
+            single.insert("api".into(), Value::Null);
         }
         (other, None) => {
             return Err(format!(
@@ -944,7 +981,7 @@ pub async fn list_providers(host: &HostState) -> Value {
 /// parameters (`settingsNs`, `request`), and the gateway packs a client's
 /// args object-keyed, so the draft rides under `request` — reading it off the
 /// top level always finds an empty draft.
-fn discovery_draft(args: &Value) -> (Option<&str>, Option<&str>, Option<&str>) {
+fn discovery_draft(args: &Value) -> (Option<&str>, Option<&str>, Option<&str>, Option<&str>) {
     let request = args.get("request");
     let provider = request
         .and_then(|r| r.get("provider"))
@@ -957,7 +994,13 @@ fn discovery_draft(args: &Value) -> (Option<&str>, Option<&str>, Option<&str>) {
     let api_key = request
         .and_then(|r| r.get("apiKey"))
         .and_then(Value::as_str);
-    (provider, base_url, api_key)
+    // The create card's protocol picker: which listing dialect to speak.
+    let api = request
+        .and_then(|r| r.get("api"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|api| !api.is_empty());
+    (provider, base_url, api_key, api)
 }
 
 /// `llm/discoverModels` — one endpoint interrogation. With a `baseURL` the
@@ -976,7 +1019,7 @@ pub async fn discover_models(host: &HostState, args: &Value) -> Value {
             format!("llm/discoverModels: unknown settings namespace {ns:?}"),
         );
     }
-    let (provider, base_url, api_key) = discovery_draft(args);
+    let (provider, base_url, api_key, api) = discovery_draft(args);
     let Some(base_url) = base_url else {
         let Some(provider) = provider else {
             return rpc_error(
@@ -1021,15 +1064,134 @@ pub async fn discover_models(host: &HostState, args: &Value) -> Value {
             ),
         };
     };
-    interrogate_endpoint(base_url, provider, api_key).await
+    interrogate_endpoint(base_url, provider, api_key, api).await
 }
 
-/// GET `{base}/models` with the key the form typed, else the named route's
-/// stored credential.
+/// The model-listing endpoint and the headers the key travels in, per
+/// protocol. OpenAI's two dialects share `GET {base}/models` with a Bearer;
+/// Anthropic lists at `GET {base}/v1/models` behind `x-api-key` and its
+/// version header; Gemini at `GET {base}/v1beta/models` behind `x-goog-api-key`
+/// (a header, so the key never lands in a URL or a log line). The Anthropic
+/// and Gemini roots are normalized the way the runtime's factories normalize
+/// them, so a pasted `/v1`, `/v1beta` or `/messages` suffix does not double.
+/// A missing key sends no auth header: the endpoint's own refusal answers.
+fn listing_endpoint(
+    base_url: &str,
+    api: Option<&str>,
+    api_key: Option<&str>,
+) -> (String, Vec<(&'static str, String)>) {
+    let root = base_url.trim().trim_end_matches('/');
+    let key = |header: &'static str| api_key.map(|key| (header, key.to_string()));
+    match api {
+        Some("anthropic-messages") => {
+            let root = ["/v1/messages", "/messages", "/v1"]
+                .iter()
+                .find_map(|suffix| root.strip_suffix(suffix))
+                .unwrap_or(root);
+            (
+                format!("{root}/v1/models"),
+                key("x-api-key")
+                    .into_iter()
+                    .chain([("anthropic-version", "2023-06-01".to_string())])
+                    .collect(),
+            )
+        }
+        Some("google-gemini") => {
+            let root = ["/v1beta", "/v1"]
+                .iter()
+                .find_map(|suffix| root.strip_suffix(suffix))
+                .unwrap_or(root);
+            (
+                format!("{root}/v1beta/models"),
+                key("x-goog-api-key").into_iter().collect(),
+            )
+        }
+        _ => (
+            format!("{root}/models"),
+            key("authorization")
+                .map(|(header, value)| (header, format!("Bearer {value}")))
+                .into_iter()
+                .collect(),
+        ),
+    }
+}
+
+/// The model rows of one listing body, per protocol. OpenAI-compatible and
+/// Anthropic listings carry `{data: [{id, display_name?, context_length?}]}`;
+/// ollama spells the window `context_window`. Gemini carries
+/// `{models: [{name: "models/<id>", displayName?, inputTokenLimit?,
+/// supportedGenerationMethods?}]}`, kept to the rows that answer
+/// `generateContent` when the listing says. A listed `max_tokens` is
+/// deliberately not advertised (the page's model row would adopt a draft
+/// config.toml refuses — no per-model output-cap key).
+fn parse_listing(body: &Value, api: Option<&str>) -> Result<Vec<Value>, String> {
+    if api == Some("google-gemini") {
+        let rows = body
+            .get("models")
+            .and_then(Value::as_array)
+            .ok_or_else(|| "listed no models array".to_string())?;
+        return Ok(rows
+            .iter()
+            .filter(|row| {
+                row.get("supportedGenerationMethods")
+                    .and_then(Value::as_array)
+                    .is_none_or(|methods| {
+                        methods
+                            .iter()
+                            .any(|method| method.as_str() == Some("generateContent"))
+                    })
+            })
+            .filter_map(|row| {
+                let id = row
+                    .get("name")
+                    .and_then(Value::as_str)?
+                    .strip_prefix("models/")?;
+                let mut discovered = json!({ "id": id });
+                if let Some(name) = row.get("displayName").and_then(Value::as_str) {
+                    discovered["name"] = json!(name);
+                }
+                if let Some(window) = row.get("inputTokenLimit").and_then(Value::as_u64) {
+                    discovered["contextWindow"] = json!(window);
+                }
+                Some(discovered)
+            })
+            .collect());
+    }
+    let rows = body
+        .get("data")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "listed no models data array".to_string())?;
+    Ok(rows
+        .iter()
+        .filter_map(|row| {
+            let id = row.get("id").and_then(Value::as_str)?;
+            let mut discovered = json!({ "id": id });
+            if let Some(name) = row
+                .get("display_name")
+                .or_else(|| row.get("name"))
+                .and_then(Value::as_str)
+            {
+                discovered["name"] = json!(name);
+            }
+            for key in ["context_length", "context_window"] {
+                if let Some(window) = row.get(key).and_then(Value::as_u64) {
+                    discovered["contextWindow"] = json!(window);
+                    break;
+                }
+            }
+            Some(discovered)
+        })
+        .collect())
+}
+
+/// The protocol's listing endpoint with the key the form typed, else the
+/// named route's stored credential (`listing_endpoint` names the URL and the
+/// header; `parse_listing` reads the answer).
 async fn interrogate_endpoint(
     base_url: &str,
     provider: Option<&str>,
     api_key: Option<&str>,
+    api: Option<&str>,
 ) -> Value {
     let typed_key = api_key.map(str::trim).filter(|key| !key.is_empty());
     let api_key = match typed_key {
@@ -1046,14 +1208,14 @@ async fn interrogate_endpoint(
             None => None,
         },
     };
-    let url = format!("{}/models", base_url.trim_end_matches('/'));
+    let (url, headers) = listing_endpoint(base_url, api, api_key.as_deref());
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(30))
         .build()
         .expect("static reqwest client config");
     let mut request = client.get(&url);
-    if let Some(key) = api_key.as_deref() {
-        request = request.bearer_auth(key);
+    for (name, value) in &headers {
+        request = request.header(*name, value);
     }
     let response = match request.send().await {
         Ok(response) => response,
@@ -1079,39 +1241,16 @@ async fn interrogate_endpoint(
             );
         }
     };
-    // OpenAI-compatible listings carry `{data: [{id, display_name?,
-    // context_length?}]}`; ollama spells the window `context_window`. A
-    // listed `max_tokens` is deliberately not advertised: the page's model
-    // row would adopt it into a draft whose write config.toml refuses
-    // (no per-model output-cap key), so discovery returns only what the
-    // bridge can persist.
-    let Some(rows) = body.get("data").and_then(Value::as_array) else {
-        return rpc_error(
-            "llm/model-discovery-rejected",
-            format!("llm/discoverModels: {url} listed no models data array"),
-        );
+    // Only what the bridge can persist is advertised (see parse_listing).
+    let models = match parse_listing(&body, api) {
+        Ok(models) => models,
+        Err(reason) => {
+            return rpc_error(
+                "llm/model-discovery-rejected",
+                format!("llm/discoverModels: {url} {reason}"),
+            );
+        }
     };
-    let models: Vec<Value> = rows
-        .iter()
-        .filter_map(|row| {
-            let id = row.get("id").and_then(Value::as_str)?;
-            let mut discovered = json!({ "id": id });
-            if let Some(name) = row
-                .get("display_name")
-                .or_else(|| row.get("name"))
-                .and_then(Value::as_str)
-            {
-                discovered["name"] = json!(name);
-            }
-            for key in ["context_length", "context_window"] {
-                if let Some(window) = row.get(key).and_then(Value::as_u64) {
-                    discovered["contextWindow"] = json!(window);
-                    break;
-                }
-            }
-            Some(discovered)
-        })
-        .collect();
     rpc_ok(Value::Array(models))
 }
 
@@ -1151,18 +1290,147 @@ mod tests {
                 "provider": "openai",
                 "baseURL": " http://127.0.0.1:18080/v1 ",
                 "apiKey": "sk-typed",
+                "api": " anthropic-messages ",
             },
         });
-        let (provider, base_url, api_key) = discovery_draft(&args);
+        let (provider, base_url, api_key, api) = discovery_draft(&args);
         assert_eq!(provider, Some("openai"));
         assert_eq!(base_url, Some("http://127.0.0.1:18080/v1"));
         assert_eq!(api_key, Some("sk-typed"));
+        assert_eq!(api, Some("anthropic-messages"));
         // A draft with no fields (the add card's first probe) exposes none.
         let empty = json!({ "settingsNs": NS, "request": { "baseURL": "  " } });
-        let (provider, base_url, api_key) = discovery_draft(&empty);
+        let (provider, base_url, api_key, api) = discovery_draft(&empty);
         assert!(provider.is_none());
         assert!(base_url.is_none());
         assert!(api_key.is_none());
+        assert!(api.is_none());
+    }
+
+    /// The listing dialect follows the picker: Anthropic and Gemini normalize
+    /// a pasted version suffix away and authenticate with their own header,
+    /// OpenAI's dialects share the Bearer `{base}/models`; each body shape
+    /// reads into the same discovered rows.
+    #[test]
+    fn listing_follows_the_protocol() {
+        let (url, headers) = listing_endpoint(
+            "https://api.anthropic.com/v1/",
+            Some("anthropic-messages"),
+            Some("sk-ant"),
+        );
+        assert_eq!(url, "https://api.anthropic.com/v1/models");
+        assert_eq!(headers[0].0, "x-api-key");
+        assert_eq!(headers[1], ("anthropic-version", "2023-06-01".to_string()));
+        let (url, headers) = listing_endpoint(
+            "https://generativelanguage.googleapis.com/v1beta",
+            Some("google-gemini"),
+            Some("g-key"),
+        );
+        assert_eq!(
+            url,
+            "https://generativelanguage.googleapis.com/v1beta/models"
+        );
+        assert_eq!(headers, vec![("x-goog-api-key", "g-key".to_string())]);
+        for api in [None, Some("openai-completions"), Some("openai-responses")] {
+            let (url, headers) = listing_endpoint("https://gw.example/v1/", api, Some("sk"));
+            assert_eq!(url, "https://gw.example/v1/models");
+            assert_eq!(headers, vec![("authorization", "Bearer sk".to_string())]);
+        }
+        // A keyless probe sends no auth header.
+        let (_, headers) = listing_endpoint("https://gw.example", None, None);
+        assert!(headers.is_empty());
+
+        let gemini = json!({ "models": [
+            { "name": "models/gemini-2.5-flash", "displayName": "Gemini 2.5 Flash", "inputTokenLimit": 1048576,
+              "supportedGenerationMethods": ["generateContent", "countTokens"] },
+            { "name": "models/text-embedding-004", "supportedGenerationMethods": ["embedContent"] },
+            { "name": "models/gemini-2.5-pro" },
+        ] });
+        assert_eq!(
+            json!(parse_listing(&gemini, Some("google-gemini")).unwrap()),
+            json!([
+                { "id": "gemini-2.5-flash", "name": "Gemini 2.5 Flash", "contextWindow": 1048576 },
+                { "id": "gemini-2.5-pro" },
+            ])
+        );
+        let anthropic = json!({ "data": [{ "type": "model", "id": "claude-sonnet-4-5", "display_name": "Claude Sonnet 4.5" }], "has_more": false });
+        assert_eq!(
+            json!(parse_listing(&anthropic, Some("anthropic-messages")).unwrap()),
+            json!([{ "id": "claude-sonnet-4-5", "name": "Claude Sonnet 4.5" }])
+        );
+        // A Gemini-shaped answer to an OpenAI-dialect probe is a refusal, not
+        // an empty list the page would read as "no models".
+        assert!(parse_listing(&gemini, None).is_err());
+        assert!(parse_listing(&anthropic, Some("google-gemini")).is_err());
+    }
+
+    /// The protocol picker's value is stored as the entry's `api`, reads back
+    /// through the view, unsets to the default, and refuses anything outside
+    /// the union — while a builtin route still cannot carry one.
+    #[test]
+    fn custom_route_api_round_trips() {
+        let path = temp_config("api-round-trip");
+        std::fs::write(&path, "").unwrap();
+        let ops = [json!({
+            "op": "set", "path": ["providers", "claude-relay"],
+            "value": { "baseURL": "https://relay.example", "api": "anthropic-messages", "models": [{ "id": "claude-sonnet-4-5" }] },
+        })];
+        apply_ops_at(&path, &ops).unwrap();
+        let doc = read_config(&path).unwrap();
+        assert_eq!(
+            custom_table(&doc, "claude-relay")
+                .unwrap()
+                .get("api")
+                .unwrap()
+                .as_str(),
+            Some("anthropic-messages")
+        );
+        let view = namespace_view_at(&path, 1, &|_| false, &[]).unwrap();
+        assert_eq!(
+            view["value"]["providers"]["claude-relay"]["api"],
+            "anthropic-messages"
+        );
+
+        // A per-field edit switches the protocol; an unset clears the stored
+        // key, and the view then reads the default.
+        let ops = [
+            json!({ "op": "set", "path": ["providers", "claude-relay", "api"], "value": "google-gemini" }),
+        ];
+        apply_ops_at(&path, &ops).unwrap();
+        let doc = read_config(&path).unwrap();
+        assert_eq!(
+            custom_table(&doc, "claude-relay")
+                .unwrap()
+                .get("api")
+                .unwrap()
+                .as_str(),
+            Some("google-gemini")
+        );
+        let ops = [json!({ "op": "unset", "path": ["providers", "claude-relay", "api"] })];
+        apply_ops_at(&path, &ops).unwrap();
+        let doc = read_config(&path).unwrap();
+        assert!(
+            custom_table(&doc, "claude-relay")
+                .unwrap()
+                .get("api")
+                .is_none()
+        );
+        let view = namespace_view_at(&path, 2, &|_| false, &[]).unwrap();
+        assert_eq!(
+            view["value"]["providers"]["claude-relay"]["api"],
+            "openai-completions"
+        );
+
+        let before = std::fs::read_to_string(&path).unwrap();
+        let ops =
+            [json!({ "op": "set", "path": ["providers", "claude-relay", "api"], "value": "grpc" })];
+        let err = apply_ops_at(&path, &ops).unwrap_err();
+        assert!(
+            err.contains("google-gemini"),
+            "the refusal names the choices: {err}"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]
@@ -1176,7 +1444,15 @@ mod tests {
             .iter()
             .map(|uid| envelope["refs"][uid.to_string()]["value"].as_str().unwrap())
             .collect();
-        assert_eq!(choices, vec!["openai-completions"]);
+        assert_eq!(
+            choices,
+            vec![
+                "openai-completions",
+                "openai-responses",
+                "anthropic-messages",
+                "google-gemini"
+            ]
+        );
         // The reasoning-efforts probe finds no node, so the page hides the
         // per-model reasoning column (CodeSmith configures none).
         let levels = node_at(

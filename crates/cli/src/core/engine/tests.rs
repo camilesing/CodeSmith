@@ -797,15 +797,13 @@ fn seam_resolution_sends_a_dedicated_same_provider_utility_to_its_own_client() {
     );
 }
 
-/// §D2 — `resolve_llm_client` routes a `custom_provider` selection to
-/// `ProviderId::Custom(id)`, which reaches `default_registry().build()`. Since
-/// "acme" is not a registered factory, the build fails with the registry's
-/// "no provider factory registered for 'acme'" error — a network-free proof that
-/// the custom id flows all the way to the registry (not silently mapped to a
-/// builtin). The entry supplies a remote base_url + api_key so accessor
-/// resolution succeeds and the failure is squarely at registry dispatch.
+/// §D2 — a `custom_provider` selection the shared registry holds no factory
+/// for is built from the entry's `api` protocol (`custom_factory`), so a route
+/// declared on the desktop Models page serves without a `providers.toml`
+/// entry. Network-free: the factory only constructs the rig client, and the
+/// handle reports the route id, endpoint, and model the entry named.
 #[test]
-fn resolve_llm_client_custom_provider_routes_by_id_to_registry() {
+fn resolve_llm_client_custom_provider_builds_from_its_protocol() {
     let _guard = lock_test_env();
     let cfg = Config {
         custom_provider: Some("acme".to_string()),
@@ -815,21 +813,73 @@ fn resolve_llm_client_custom_provider_routes_by_id_to_registry() {
                 api_key: Some("acme-key".to_string()),
                 base_url: Some("https://gateway.acme.example/v1".to_string()),
                 model: Some("acme-flagship".to_string()),
+                api: Some(codesmith_config::CustomApi::OpenaiResponses),
                 ..Default::default()
             }],
             ..Default::default()
         }),
         ..Config::default()
     };
-    // `.err()` (not `expect_err`) — `LlmClientHandle` is `Arc<dyn LlmClient>`
-    // and the trait has no `Debug` supertrait, so the `Ok` variant isn't Debug.
-    let err = super::resolve_llm_client_with_secrets(&cfg, &crate::no_keyring_secrets())
-        .err()
-        .expect("an unregistered custom provider should not build");
-    let msg = format!("{err}");
-    assert!(
-        msg.contains("no provider factory registered for 'acme'"),
-        "expected the custom id to reach the registry; got: {msg}"
+    let client = super::resolve_llm_client_with_secrets(&cfg, &crate::no_keyring_secrets())
+        .expect("the declared protocol builds the client");
+    assert_eq!(client.provider_name(), "acme");
+    assert_eq!(client.base_url(), "https://gateway.acme.example/v1");
+    assert_eq!(client.model(), "acme-flagship");
+}
+
+/// Every protocol the picker offers reaches its own backend: an
+/// `anthropic-messages` route is built by the anthropic factory (whose shaper
+/// reports the protocol family, not the route id), and a `google-gemini` one
+/// keeps the API root — a pasted `/v1beta` suffix is normalized away because
+/// rig appends the version path itself.
+#[test]
+fn resolve_llm_client_custom_provider_protocols_reach_their_backends() {
+    let _guard = lock_test_env();
+    let entry = |id: &str, api: codesmith_config::CustomApi, base_url: &str| {
+        crate::config::CustomProviderConfig {
+            id: id.to_string(),
+            api_key: Some("key".to_string()),
+            base_url: Some(base_url.to_string()),
+            model: Some("m".to_string()),
+            api: Some(api),
+            ..Default::default()
+        }
+    };
+    let cfg = Config {
+        custom_provider: Some("claude-relay".to_string()),
+        providers: Some(crate::config::ProvidersConfig {
+            custom: vec![entry(
+                "claude-relay",
+                codesmith_config::CustomApi::AnthropicMessages,
+                "https://relay.example",
+            )],
+            ..Default::default()
+        }),
+        ..Config::default()
+    };
+    let client = super::resolve_llm_client_with_secrets(&cfg, &crate::no_keyring_secrets())
+        .expect("anthropic-messages builds through the anthropic factory");
+    assert_eq!(client.provider_name(), "anthropic");
+    assert_eq!(client.base_url(), "https://relay.example");
+
+    let cfg = Config {
+        custom_provider: Some("gemini".to_string()),
+        providers: Some(crate::config::ProvidersConfig {
+            custom: vec![entry(
+                "gemini",
+                codesmith_config::CustomApi::GoogleGemini,
+                "https://generativelanguage.googleapis.com/v1beta",
+            )],
+            ..Default::default()
+        }),
+        ..Config::default()
+    };
+    let client = super::resolve_llm_client_with_secrets(&cfg, &crate::no_keyring_secrets())
+        .expect("google-gemini builds through the gemini factory");
+    assert_eq!(client.provider_name(), "gemini");
+    assert_eq!(
+        client.base_url(),
+        "https://generativelanguage.googleapis.com"
     );
 }
 
@@ -865,8 +915,8 @@ fn resolve_llm_client_reads_key_from_secret_store() {
 
 /// A custom route reads the store under its `[[providers.custom]]` id: the
 /// entry carries no key, so resolution only passes once the store holds one
-/// — after which the failure moves to the (intentionally unregistered)
-/// factory, proving the key gate was passed.
+/// — after which the protocol factory builds, proving the key gate was
+/// passed with the store's value.
 #[test]
 fn resolve_llm_client_custom_provider_reads_key_from_store() {
     let _guard = lock_test_env();
@@ -895,13 +945,9 @@ fn resolve_llm_client_custom_provider_reads_key_from_store() {
     secrets
         .set("acme", "custom-store-key")
         .expect("store write");
-    let err = super::resolve_llm_client_with_secrets(&cfg, &secrets)
-        .err()
-        .expect("an unregistered custom provider should not build");
-    assert!(
-        format!("{err}").contains("no provider factory registered for 'acme'"),
-        "the store key must clear the key gate; got: {err}"
-    );
+    let client = super::resolve_llm_client_with_secrets(&cfg, &secrets)
+        .expect("the store key must clear the key gate and build the client");
+    assert_eq!(client.provider_name(), "acme");
 }
 
 #[test]

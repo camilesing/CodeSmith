@@ -652,8 +652,29 @@ pub(crate) fn resolve_llm_client_with_secrets(
         http_headers: api_config.http_headers(),
     };
     // Route A — build through the shared registry so extension-registered
-    // providers (registered since process start) are selectable by id.
-    let client = shared_providers().build(&cfg)?;
+    // providers (registered since process start) are selectable by id. A
+    // `[[providers.custom]]` id the registry does not know is none of theirs:
+    // it is a config.toml route the user described by protocol, and
+    // `custom_factory` builds the backend its `api` names — so a route declared
+    // on the desktop Models page serves without a `providers.toml` entry. A
+    // registered id (an extension's factory, a manifest override) still wins.
+    let unregistered_custom = match api_config.custom_provider() {
+        Some(id) => shared_providers()
+            .resolve(&cfg.provider)
+            .is_none()
+            .then_some(id),
+        None => None,
+    };
+    let client = match unregistered_custom {
+        Some(id) => {
+            let api = api_config
+                .custom_provider_entry()
+                .map(crate::config::CustomProviderConfig::api)
+                .unwrap_or_default();
+            codesmith_providers::custom::custom_factory(id, api).build(&cfg)?
+        }
+        None => shared_providers().build(&cfg)?,
+    };
     // Non-streaming calls (compaction summaries, sub-agent steps, utility
     // assists) get the configured `[retry]` policy here; streaming stays
     // un-wrapped because the engine's transparent stream retry owns it.

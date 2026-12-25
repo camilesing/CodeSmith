@@ -8,6 +8,7 @@ const PROTOCOL_LABEL_KEYS = {
     'openai-completions': 'protocolOpenAiCompletions',
     'openai-responses': 'protocolOpenAiResponses',
     'anthropic-messages': 'protocolAnthropicMessages',
+    'google-gemini': 'protocolGoogleGemini',
 };
 /**
  * The picker text for one protocol identifier.

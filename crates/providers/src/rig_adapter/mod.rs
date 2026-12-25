@@ -48,9 +48,13 @@ pub(crate) use fim_translate::resolve_base_url;
 pub(crate) use http_fallback::H2FallbackClient;
 #[cfg(feature = "anthropic")]
 pub(crate) use shaper::AnthropicShaper;
+#[cfg(feature = "google-gemini")]
+pub(crate) use shaper::GeminiShaper;
 #[cfg(any(feature = "openai", feature = "deepseek", feature = "openai-compat"))]
 pub(crate) use shaper::GenericShaper;
 pub(crate) use shaper::RequestShaper;
+#[cfg(feature = "openai-responses")]
+pub(crate) use shaper::ResponsesShaper;
 
 /// Monotonic counter for synthetic message IDs. rig doesn't always surface a
 /// provider message ID (and the streaming `MessageStart` fires before the

@@ -265,6 +265,7 @@ model = "glm-5"
 # vision = true                           # optional; default false
 # display_model = "GLM-4.6 (BigModel)"    # optional; printed verbatim by the REPL
 # context_window = 131072                 # optional; tokens the backend really accepts
+# api = "openai-completions"              # wire protocol; see below
 ```
 
 Rules: `id` is required and must be unique; it must not collide with a
@@ -273,8 +274,27 @@ entry is self-contained (own credentials, endpoint, model, headers), and
 setting `custom_provider` overrides `provider` for that process. Custom
 gateways have no entry in the static vision matrix, so inline images need
 an explicit `vision = true`. Individual fields can be written with
-`codesmith config set providers.custom.<id>.<field> <value>`; whole-table
+`codesmith config set providers.custom.<id>.<field> <value>` (`api`
+included; a value outside the list below is refused by name); whole-table
 rewrites are not supported.
+
+`api` names the wire protocol the endpoint speaks, and the runtime builds
+the route's client from it — no `providers.toml` entry or extension factory
+is needed for a custom route. `openai-completions` (the default when the
+key is absent) is the OpenAI `/chat/completions` shape every custom gateway
+spoke before the key existed; `openai-responses` is OpenAI's Responses API
+(`/responses`); `anthropic-messages` is Anthropic `/v1/messages` — the real
+API or any Anthropic-compatible relay; `google-gemini` is Gemini
+`generateContent` (its key also falls back to `GEMINI_API_KEY` /
+`GOOGLE_API_KEY`). Base URLs normalize the way each backend does: a
+trailing `/v1` is accepted for Anthropic, `/v1beta` or `/v1` for Gemini,
+because the client appends its version path itself. What the key does not
+do: the Responses and Gemini dialects forward neither `thinking` nor
+`reasoning_effort` as written — Responses maps its own tiers
+(`minimal`/`low`/`medium`/`high`/`xhigh`) onto `reasoning.effort`, Gemini
+sends no reasoning config — and neither carries `function.strict`. An
+`anthropic-messages` route reports `provider_name` `anthropic` (its shaper's
+family) rather than its route id.
 
 Local HTTP endpoints such as Ollama, SGLang, and vLLM are allowed by default
 when they use localhost or loopback addresses. Non-local `http://` base URLs

@@ -338,7 +338,7 @@ impl ApiProvider {
         match self {
             Self::Deepseek => "DeepSeek",
             Self::NvidiaNim => "NVIDIA NIM",
-            Self::Openai => "OpenAI-compatible",
+            Self::Openai => "OpenAI",
             Self::Atlascloud => "AtlasCloud",
             Self::WanjieArk => "Wanjie Ark",
             Self::Volcengine => "Volcengine Ark",

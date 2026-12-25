@@ -18,6 +18,11 @@
 //! | `anthropic`    | [`anthropic::AnthropicFactory`] — Claude                 | yes     |
 //! | `deepseek`     | [`deepseek::DeepSeekFactory`] — DeepSeek + FIM/translate | yes     |
 //! | `openai-compat`| [`openai_compat`] — OpenRouter, vLLM, Ollama, … (×13)    | yes     |
+//! | `openai-responses` | [`openai_responses`] — OpenAI Responses API (`/responses`) | yes |
+//! | `google-gemini`| [`gemini`] — Google Gemini `generateContent`                | yes     |
+//!
+//! A `[[providers.custom]]` route (config.toml, not the manifest) is served by
+//! [`custom::custom_factory`] under the backend its `api` protocol names.
 //!
 //! # Registering providers
 //!
@@ -55,12 +60,20 @@ pub(crate) mod rig_adapter;
 
 #[cfg(feature = "anthropic")]
 pub mod anthropic;
+/// The factory behind a `[[providers.custom]]` route, keyed by its `api`
+/// protocol. Compiled in every feature configuration: with no provider
+/// feature enabled it yields the diagnostic stub for every protocol.
+pub mod custom;
 #[cfg(feature = "deepseek")]
 pub mod deepseek;
+#[cfg(feature = "google-gemini")]
+pub mod gemini;
 #[cfg(feature = "openai")]
 pub mod openai;
 #[cfg(feature = "openai-compat")]
 pub mod openai_compat;
+#[cfg(feature = "openai-responses")]
+pub mod openai_responses;
 
 use std::sync::{Arc, OnceLock};
 
@@ -200,6 +213,28 @@ fn build_registry_from(manifest: &ProvidersManifest) -> ProviderRegistry {
             )));
             continue;
         }
+        #[cfg(feature = "openai-responses")]
+        if desc.backend == FactoryBackend::OpenaiResponses {
+            let name = leak_str(&desc.id);
+            registry.register(Arc::new(openai_responses::OpenAiResponsesFactory::new(
+                id.clone(),
+                name,
+                desc.base_url.clone(),
+                desc.model.clone(),
+            )));
+            continue;
+        }
+        #[cfg(feature = "google-gemini")]
+        if desc.backend == FactoryBackend::GoogleGemini {
+            let name = leak_str(&desc.id);
+            registry.register(Arc::new(gemini::GeminiFactory::new(
+                id.clone(),
+                name,
+                desc.base_url.clone(),
+                desc.model.clone(),
+            )));
+            continue;
+        }
         // No arm matched: the entry's backend feature isn't compiled in.
         // Register a diagnostic stub so resolving this id errors clearly
         // (naming the missing feature) rather than the generic "not registered".
@@ -208,11 +243,15 @@ fn build_registry_from(manifest: &ProvidersManifest) -> ProviderRegistry {
     registry
 }
 
-/// Leak a `&str` to `&'static str` for the `GenericShaper`'s `provider_name`.
+/// Leak a `&str` to `&'static str` for a shaper's `provider_name`.
 /// Bounded: called only inside the registry's `OnceLock` init, once per
-/// `openai-compat` entry. The registry lives for the process, so the leaked
-/// name lives exactly as long.
-#[cfg(feature = "openai-compat")]
+/// `openai-compat` / `openai-responses` / `google-gemini` entry. The registry
+/// lives for the process, so the leaked name lives exactly as long.
+#[cfg(any(
+    feature = "openai-compat",
+    feature = "openai-responses",
+    feature = "google-gemini"
+))]
 fn leak_str(s: &str) -> &'static str {
     Box::leak(s.to_owned().into_boxed_str())
 }
@@ -306,6 +345,95 @@ impl ProviderFactory for UncompiledBackendFactory {
             feature,
             feature
         )
+    }
+}
+
+/// `D2 — the protocol-keyed factory behind a `[[providers.custom]]` route.
+#[cfg(all(
+    test,
+    any(
+        feature = "openai-compat",
+        feature = "anthropic",
+        feature = "openai-responses",
+        feature = "google-gemini"
+    )
+))]
+mod custom_factory_tests {
+    use super::*;
+    use codesmith_agent::llm_client::RetryConfig;
+    use codesmith_config::CustomApi;
+    use std::collections::HashMap;
+
+    fn cfg_for(id: &str) -> ProviderConfig {
+        ProviderConfig {
+            provider: ProviderId::Custom(id.to_string()),
+            api_key: String::from("dummy-key"),
+            base_url: String::from("https://example.test/v1"),
+            default_model: String::from("m"),
+            retry: RetryConfig::disabled(),
+            http_headers: HashMap::new(),
+        }
+    }
+
+    /// Every protocol builds under the route's own id when its backend
+    /// feature is compiled in, and names the missing feature when it is not.
+    /// The `openai-compat` / `openai-responses` / `google-gemini` shapers
+    /// report the route id; the anthropic shaper its protocol family. rig
+    /// appends the version path itself for both Anthropic (`/v1/messages`) and
+    /// Gemini (`/v1beta/…`), so those factories normalize the test's `/v1`
+    /// suffix away and report the root.
+    #[test]
+    fn custom_factory_builds_each_protocol_under_the_route_id() {
+        let cases: [(CustomApi, bool, &str, &str); 4] = [
+            (
+                CustomApi::OpenaiCompletions,
+                cfg!(feature = "openai-compat"),
+                "acme",
+                "https://example.test/v1",
+            ),
+            (
+                CustomApi::AnthropicMessages,
+                cfg!(feature = "anthropic"),
+                "anthropic",
+                "https://example.test",
+            ),
+            (
+                CustomApi::OpenaiResponses,
+                cfg!(feature = "openai-responses"),
+                "acme",
+                "https://example.test/v1",
+            ),
+            (
+                CustomApi::GoogleGemini,
+                cfg!(feature = "google-gemini"),
+                "acme",
+                "https://example.test",
+            ),
+        ];
+        for (api, compiled, provider_name, base_url) in cases {
+            let factory = custom::custom_factory("acme", api);
+            assert_eq!(factory.id(), ProviderId::Custom("acme".to_string()));
+            match (compiled, factory.build(&cfg_for("acme"))) {
+                (true, Ok(handle)) => {
+                    assert_eq!(handle.provider_name(), provider_name, "{api:?}");
+                    assert_eq!(handle.base_url(), base_url, "{api:?}");
+                    assert_eq!(handle.model(), "m", "{api:?}");
+                }
+                (true, Err(err)) => panic!("{api:?} is compiled in but did not build: {err:#}"),
+                (false, Err(err)) => {
+                    let feature = api.factory_backend().as_str();
+                    let msg = format!("{err}");
+                    assert!(
+                        msg.contains(&format!("--features {feature}")),
+                        "{api:?} should name its missing feature: {msg}"
+                    );
+                }
+                (false, Ok(_)) => panic!("{api:?} built although its feature is off"),
+            }
+        }
+        // The same route resolves to the same leaked name every time.
+        let again = custom::custom_factory("acme", CustomApi::OpenaiCompletions);
+        assert_eq!(again.id(), ProviderId::Custom("acme".to_string()));
     }
 }
 

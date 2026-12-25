@@ -452,20 +452,29 @@ Known limitations of the current implementation:
   first row mirrored into `[providers.<route>]` as `id→model`,
   `name→display_model`, `contextWindow→context_window`, `input` naming
   `image→vision=true`. The schemastery envelope carries the
-  `providers.<route>.api` protocol union the page probes — with exactly one
-  choice, `openai-completions` (CodeSmith custom gateways ride the
-  openai-compat backend) — while `models[].reasoningEfforts` is
+  `providers.<route>.api` protocol union the page probes — the four `CustomApi`
+  protocols in picker order, `openai-completions` / `openai-responses` /
+  `anthropic-messages` / `google-gemini`, stored as the entry's `api` (absent
+  reads as `openai-completions`; the runtime builds the route's client from
+  it, see the limitation note below) — while `models[].reasoningEfforts` is
   deliberately absent: CodeSmith configures no per-model reasoning levels,
   so the page hides that column instead of editing a field nothing reads.
   `llm/listConfigurableProviders` builds the directory from config (the 16
-  builtins plus custom entries, customs flagged `declared: true`),
+  builtins under `ProviderKind::display_name` — the `openai` route reads
+  `OpenAI`, re-pointable at any OpenAI-compatible endpoint — plus custom
+  entries, customs flagged `declared: true`; a builtin that is already
+  configured is a row above the add card, not an addable entry),
   `llm/listProviders` comes from the runtime's `/v1/models`, and
   `llm/discoverModels` answers a named route from the runtime catalog or
-  reqwest-GETs `{base_url}/models` with the key (the one the form just
-  typed, else the route's stored credential; OpenAI-compatible
-  `{data: […]}`; its two-parameter remote packs its args object-keyed, so
-  the draft rides under `request` — `{settingsNs, request: {provider?,
-  baseURL?, apiKey?}}`). `credentials/describe|set|unset` map onto the
+  reqwest-GETs the protocol's listing with the key (the one the form just
+  typed, else the route's stored credential): `{base_url}/models` with a
+  Bearer for the two OpenAI dialects, `{base}/v1/models` with `x-api-key`
+  for Anthropic, `{base}/v1beta/models` with `x-goog-api-key` for Gemini — a
+  pasted version suffix is normalized away — reading `{data: […]}` or
+  Gemini's `{models: […]}` (kept to `generateContent` models); its
+  two-parameter remote packs its args object-keyed, so the draft rides
+  under `request` — `{settingsNs, request: {provider?, baseURL?, apiKey?,
+  api?}}`). `credentials/describe|set|unset` map onto the
   keyring (`crates/secrets`; a reference's slot is the lowercase
   `codesmith login` provider slug), describe answering only
   `{configured, source?, writable}` — never the value — and set/unset
@@ -508,8 +517,13 @@ Known limitations of the current implementation:
   store before the environment, so that route still reads as saved — the
   env var is what the runtime sends); provider edits are load-time state
   for the runtime, so a running `codesmith serve` needs a restart; a
-  hand-declared custom route still needs a provider factory (`providers.toml`
-  or an extension) before the runtime can serve it; the first-run onboarding
+  hand-declared custom route is served by the backend its `api` names —
+  `resolve_llm_client` builds it through `codesmith-providers::custom` when
+  the registry holds no factory for the id, so no `providers.toml` entry is
+  needed (an `anthropic-messages` route reports `provider_name` `anthropic`,
+  its shaper's family, not its id; the Responses and Gemini dialects forward
+  neither `thinking` nor `reasoning_effort` — Responses maps its own effort
+  tiers onto `reasoning.effort`); the first-run onboarding
   dialog depends on a `llm-deepseek` namespace (not served) and never
   appears.
 - Work-step display (Settings → General, `ui-chat.transcriptView`: `compact`,

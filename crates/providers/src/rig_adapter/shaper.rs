@@ -22,9 +22,21 @@ use super::convert;
 // with the same cfg so the `anthropic`-only Lego build stays warning-free.
 #[cfg(any(feature = "openai", feature = "deepseek", feature = "openai-compat"))]
 use super::reasoning;
-#[cfg(any(feature = "openai", feature = "deepseek", feature = "openai-compat"))]
+#[cfg(any(
+    feature = "openai",
+    feature = "deepseek",
+    feature = "openai-compat",
+    feature = "openai-responses",
+    feature = "google-gemini"
+))]
 use rig_core::OneOrMany;
-#[cfg(any(feature = "openai", feature = "deepseek", feature = "openai-compat"))]
+#[cfg(any(
+    feature = "openai",
+    feature = "deepseek",
+    feature = "openai-compat",
+    feature = "openai-responses",
+    feature = "google-gemini"
+))]
 use rig_core::completion::message::AssistantContent;
 
 /// Strategy for folding CodeSmith's provider-specific request fields into rig's
@@ -71,6 +83,60 @@ pub(crate) trait RequestShaper: Send + Sync {
     fn shape_max_tokens(&self, req: &MessageRequest) -> MaxTokensSpec {
         MaxTokensSpec::MaxTokens(u64::from(req.max_tokens))
     }
+}
+
+/// The system prompt as one plain text preamble: `Text` verbatim, `Blocks`
+/// joined with a blank line between them (the per-block `cache_control`
+/// breakpoints are given up — only `AnthropicShaper` forwards them). Shared by
+/// every shaper whose dialect takes a plain preamble.
+#[cfg(any(
+    feature = "openai",
+    feature = "deepseek",
+    feature = "openai-compat",
+    feature = "openai-responses",
+    feature = "google-gemini"
+))]
+pub(crate) fn system_text(system: &SystemPrompt) -> String {
+    match system {
+        SystemPrompt::Text(s) => s.clone(),
+        SystemPrompt::Blocks(blocks) => blocks
+            .iter()
+            .map(|b| b.text.clone())
+            .collect::<Vec<_>>()
+            .join("\n\n"),
+    }
+}
+
+/// Drop every `Reasoning` block from the assistant turns, and a turn left
+/// empty with it. The OpenAI Responses API wants a replayed reasoning item to
+/// carry the `encrypted_content` of the response it came from, and Gemini
+/// wants a thought's `thoughtSignature` — CodeSmith's transcript stores
+/// neither, so a replayed block is a 400 on both; the text and tool calls of
+/// the turn stay.
+#[cfg(any(feature = "openai-responses", feature = "google-gemini"))]
+pub(crate) fn strip_reasoning(messages: &mut Vec<RigMessage>) {
+    let mut rebuilt: Vec<RigMessage> = Vec::with_capacity(messages.len());
+    for msg in messages.drain(..) {
+        let kept = match msg {
+            RigMessage::Assistant { id, content } => {
+                let items: Vec<AssistantContent> = content
+                    .into_iter()
+                    .filter(|item| !matches!(item, AssistantContent::Reasoning(_)))
+                    .collect();
+                // `OneOrMany::many` refuses an empty vec: a reasoning-only
+                // turn is dropped outright rather than left as an empty
+                // assistant message rig would reject on serialization.
+                OneOrMany::many(items)
+                    .ok()
+                    .map(|content| RigMessage::Assistant { id, content })
+            }
+            other => Some(other),
+        };
+        if let Some(msg) = kept {
+            rebuilt.push(msg);
+        }
+    }
+    *messages = rebuilt;
 }
 
 /// Per-provider `max_tokens` wire shape. `build_request` matches on this to
@@ -171,17 +237,7 @@ impl RequestShaper for GenericShaper {
     }
 
     fn system_message(&self, system: &SystemPrompt) -> Option<String> {
-        match system {
-            SystemPrompt::Text(s) => Some(s.clone()),
-            SystemPrompt::Blocks(blocks) => {
-                let text = blocks
-                    .iter()
-                    .map(|b| b.text.clone())
-                    .collect::<Vec<_>>()
-                    .join("\n\n");
-                Some(text)
-            }
-        }
+        Some(system_text(system))
     }
 
     fn additional_params(&self, req: &MessageRequest) -> Option<serde_json::Value> {
@@ -401,6 +457,267 @@ impl RequestShaper for AnthropicShaper {
 
     fn shape_tool_choice(&self, tc: &serde_json::Value) -> Option<ToolChoice> {
         convert::tool_choice_to_rig(tc)
+    }
+}
+
+/// Shaper for the OpenAI Responses API (`/responses`): a plain preamble, the
+/// typed tool path, and `additional_params` in the Responses dialect —
+/// `reasoning_effort` becomes `reasoning.effort` (the tiers the API names,
+/// verbatim; anything else, `off` included, sends nothing and leaves the
+/// model's default), `metadata` rides as the string-valued map the API
+/// accepts, and `thinking` is dropped (the API has no such field — reasoning
+/// is the effort dial). What this shaper does not do: carry `function.strict`
+/// (rig's typed tools have no `strict` slot) or replay reasoning items (see
+/// [`strip_reasoning`]).
+#[cfg(feature = "openai-responses")]
+pub(crate) struct ResponsesShaper {
+    name: &'static str,
+}
+
+#[cfg(feature = "openai-responses")]
+impl ResponsesShaper {
+    pub(crate) fn new(name: &'static str) -> Self {
+        Self { name }
+    }
+}
+
+#[cfg(feature = "openai-responses")]
+impl RequestShaper for ResponsesShaper {
+    fn provider_name(&self) -> &'static str {
+        self.name
+    }
+
+    fn system_message(&self, system: &SystemPrompt) -> Option<String> {
+        Some(system_text(system))
+    }
+
+    fn additional_params(&self, req: &MessageRequest) -> Option<serde_json::Value> {
+        let mut map = serde_json::Map::new();
+        if let Some(metadata) = req.metadata.as_ref().and_then(|value| value.as_object()) {
+            let strings: serde_json::Map<String, serde_json::Value> = metadata
+                .iter()
+                .filter(|(_, value)| value.is_string())
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect();
+            if !strings.is_empty() {
+                map.insert("metadata".to_string(), serde_json::Value::Object(strings));
+            }
+        }
+        // rig adds `include: [reasoning.encrypted_content]` beside a `reasoning`
+        // param on its own; the tiers are the API's own vocabulary, so they
+        // pass through unchanged rather than being re-scaled per model.
+        if let Some(effort) = req.reasoning_effort.as_deref().map(str::trim)
+            && matches!(effort, "minimal" | "low" | "medium" | "high" | "xhigh")
+        {
+            map.insert(
+                "reasoning".to_string(),
+                serde_json::json!({ "effort": effort }),
+            );
+        }
+        if map.is_empty() {
+            None
+        } else {
+            Some(serde_json::Value::Object(map))
+        }
+    }
+
+    fn shape_tools(&self, tools: &[Tool]) -> (Vec<ToolDefinition>, Option<serde_json::Value>) {
+        (convert::tools_to_rig(tools), None)
+    }
+
+    fn shape_tool_choice(&self, tc: &serde_json::Value) -> Option<ToolChoice> {
+        convert::tool_choice_to_rig(tc)
+    }
+
+    fn shape_messages(&self, messages: &mut Vec<RigMessage>, _req: &MessageRequest) {
+        strip_reasoning(messages);
+    }
+}
+
+/// Shaper for Google Gemini `generateContent`: a plain preamble (rig lifts it
+/// into `systemInstruction`), the typed tool path, and one `additional_params`
+/// job — rig applies the typed `temperature` / `max_tokens` onto
+/// `generationConfig` only when that object exists, so it is always emitted,
+/// carrying `topP` (rig's builder has no `top_p` setter). What this shaper
+/// does not do: forward `thinking` / `metadata` / `reasoning_effort` (the API
+/// rejects unknown top-level fields, and CodeSmith's effort tiers have no
+/// Gemini generation-config spelling) or replay thought blocks (see
+/// [`strip_reasoning`]).
+#[cfg(feature = "google-gemini")]
+pub(crate) struct GeminiShaper {
+    name: &'static str,
+}
+
+#[cfg(feature = "google-gemini")]
+impl GeminiShaper {
+    pub(crate) fn new(name: &'static str) -> Self {
+        Self { name }
+    }
+}
+
+#[cfg(feature = "google-gemini")]
+impl RequestShaper for GeminiShaper {
+    fn provider_name(&self) -> &'static str {
+        self.name
+    }
+
+    fn system_message(&self, system: &SystemPrompt) -> Option<String> {
+        Some(system_text(system))
+    }
+
+    fn additional_params(&self, req: &MessageRequest) -> Option<serde_json::Value> {
+        let mut generation = serde_json::Map::new();
+        if let Some(top_p) = req.top_p {
+            generation.insert("topP".to_string(), serde_json::json!(f64::from(top_p)));
+        }
+        Some(serde_json::json!({ "generationConfig": generation }))
+    }
+
+    fn shape_tools(&self, tools: &[Tool]) -> (Vec<ToolDefinition>, Option<serde_json::Value>) {
+        (convert::tools_to_rig(tools), None)
+    }
+
+    fn shape_tool_choice(&self, tc: &serde_json::Value) -> Option<ToolChoice> {
+        convert::tool_choice_to_rig(tc)
+    }
+
+    fn shape_messages(&self, messages: &mut Vec<RigMessage>, _req: &MessageRequest) {
+        strip_reasoning(messages);
+    }
+}
+
+/// `strip_reasoning`: a reasoning block leaves its turn, a reasoning-only
+/// turn leaves the history, and every other turn is untouched.
+#[cfg(all(test, any(feature = "openai-responses", feature = "google-gemini")))]
+mod strip_tests {
+    use super::*;
+
+    fn assistant(items: Vec<AssistantContent>) -> RigMessage {
+        RigMessage::Assistant {
+            id: None,
+            content: OneOrMany::many(items).expect("a non-empty assistant turn"),
+        }
+    }
+
+    #[test]
+    fn strip_reasoning_keeps_text_and_drops_reasoning_only_turns() {
+        let mut mixed = vec![
+            assistant(vec![
+                AssistantContent::reasoning("hidden"),
+                AssistantContent::text("answer"),
+            ]),
+            RigMessage::user("question"),
+        ];
+        strip_reasoning(&mut mixed);
+        assert_eq!(mixed.len(), 2, "a turn with text survives the strip");
+        let RigMessage::Assistant { content, .. } = &mixed[0] else {
+            panic!("the assistant turn stays an assistant turn");
+        };
+        assert!(
+            content
+                .iter()
+                .all(|item| !matches!(item, AssistantContent::Reasoning(_))),
+            "the reasoning block is gone"
+        );
+        assert!(matches!(mixed[1], RigMessage::User { .. }));
+
+        let mut reasoning_only = vec![
+            assistant(vec![AssistantContent::reasoning("hidden")]),
+            RigMessage::user("question"),
+        ];
+        strip_reasoning(&mut reasoning_only);
+        assert_eq!(reasoning_only.len(), 1, "a reasoning-only turn is dropped");
+        assert!(matches!(reasoning_only[0], RigMessage::User { .. }));
+    }
+}
+
+/// The Responses dialect of `additional_params`.
+#[cfg(all(test, feature = "openai-responses"))]
+mod responses_shaper_tests {
+    use super::*;
+
+    fn req(effort: Option<&str>, thinking: Option<serde_json::Value>) -> MessageRequest {
+        MessageRequest {
+            model: "gpt-5".to_string(),
+            messages: Vec::new(),
+            max_tokens: 16,
+            system: None,
+            tools: None,
+            tool_choice: None,
+            metadata: Some(serde_json::json!({ "session": "s-1", "count": 7 })),
+            thinking,
+            reasoning_effort: effort.map(str::to_string),
+            stream: None,
+            temperature: None,
+            top_p: None,
+        }
+    }
+
+    /// Effort tiers the API names pass through as `reasoning.effort`; the
+    /// engine's `off` and unknown tiers send nothing. `thinking` is dropped,
+    /// `metadata` keeps its string-valued keys only.
+    #[test]
+    fn responses_shaper_maps_effort_and_filters_metadata() {
+        let shaper = ResponsesShaper::new("acme");
+        let params = shaper
+            .additional_params(&req(
+                Some(" high "),
+                Some(serde_json::json!({ "type": "enabled" })),
+            ))
+            .unwrap();
+        assert_eq!(params["reasoning"], serde_json::json!({ "effort": "high" }));
+        assert_eq!(params["metadata"], serde_json::json!({ "session": "s-1" }));
+        assert!(params.get("thinking").is_none());
+        let params = shaper.additional_params(&req(Some("off"), None)).unwrap();
+        assert_eq!(
+            params,
+            serde_json::json!({ "metadata": { "session": "s-1" } })
+        );
+        assert!(shaper.additional_params(&req(None, None)).is_some());
+        let mut bare = req(None, None);
+        bare.metadata = None;
+        assert!(shaper.additional_params(&bare).is_none());
+        assert_eq!(shaper.provider_name(), "acme");
+    }
+}
+
+/// The Gemini dialect of `additional_params`.
+#[cfg(all(test, feature = "google-gemini"))]
+mod gemini_shaper_tests {
+    use super::*;
+
+    fn req(top_p: Option<f32>) -> MessageRequest {
+        MessageRequest {
+            model: "gemini-2.5-flash".to_string(),
+            messages: Vec::new(),
+            max_tokens: 16,
+            system: None,
+            tools: None,
+            tool_choice: None,
+            metadata: Some(serde_json::json!({ "session": "s-1" })),
+            thinking: Some(serde_json::json!({ "type": "enabled" })),
+            reasoning_effort: Some("high".to_string()),
+            stream: None,
+            temperature: None,
+            top_p,
+        }
+    }
+
+    /// `generationConfig` is always present (rig applies the typed
+    /// temperature / max_tokens only onto an existing config), carrying
+    /// `topP` when set; nothing else CodeSmith carries is forwarded.
+    #[test]
+    fn gemini_shaper_always_emits_generation_config() {
+        let shaper = GeminiShaper::new("gemini");
+        assert_eq!(
+            shaper.additional_params(&req(None)).unwrap(),
+            serde_json::json!({ "generationConfig": {} })
+        );
+        assert_eq!(
+            shaper.additional_params(&req(Some(0.5))).unwrap()["generationConfig"]["topP"],
+            serde_json::json!(0.5)
+        );
+        assert_eq!(shaper.provider_name(), "gemini");
     }
 }
 

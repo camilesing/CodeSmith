@@ -1547,6 +1547,22 @@ pub struct CustomProviderConfig {
     pub display_model: Option<String>,
     /// Context-window override in tokens; see [`ProviderConfig::context_window`].
     pub context_window: Option<u32>,
+    /// The wire protocol the endpoint speaks (the desktop Models page's
+    /// protocol picker: `openai-completions` / `openai-responses` /
+    /// `anthropic-messages` / `google-gemini`). Absent means
+    /// `openai-completions`; `resolve_llm_client` builds the route's client
+    /// from it when the provider registry holds no factory for the id.
+    #[serde(default)]
+    pub api: Option<codesmith_config::CustomApi>,
+}
+
+impl CustomProviderConfig {
+    /// The protocol this entry speaks: its declared `api`, else the
+    /// `openai-completions` default.
+    #[must_use]
+    pub fn api(&self) -> codesmith_config::CustomApi {
+        self.api.unwrap_or_default()
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize, serde::Serialize, schemars::JsonSchema)]

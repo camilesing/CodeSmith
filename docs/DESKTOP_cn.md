@@ -368,17 +368,24 @@ fail-loud 并附构建指引；`[desktop] enabled = false` 显式退出。被拉
   config.toml 落盘后整表 `PUT /v1/models/catalog/{route}`，第一行镜像进
   `[providers.<route>]`：`id→model`、`name→display_model`、
   `contextWindow→context_window`、`input 含 image→vision=true`。schema 信封
-  带页面要探测的 `providers.<route>.api` 协议 union——只有
-  `openai-completions` 一个选项（CodeSmith 的自定义网关走 openai-compat
-  后端），`models[].reasoningEfforts` 刻意缺席：CodeSmith 没有按模型的
+  带页面要探测的 `providers.<route>.api` 协议 union——即 `CustomApi` 的四个
+  协议，按选择器顺序 `openai-completions` / `openai-responses` /
+  `anthropic-messages` / `google-gemini`，落盘为条目的 `api`（缺省读作
+  `openai-completions`；运行时据此构造该路由的客户端，见下方限制），
+  `models[].reasoningEfforts` 刻意缺席：CodeSmith 没有按模型的
   推理档位配置，页面因此隐藏该列而不是让它编辑一个无人读取的字段。
-  目录 `llm/listConfigurableProviders` 由 config 生成（16 个内置 +
-  custom 条目，custom 标 declared=true），`llm/listProviders` 取自运行时
+  目录 `llm/listConfigurableProviders` 由 config 生成（16 个内置，显示名取
+  `ProviderKind::display_name`——`openai` 路由显示为 `OpenAI`，可指向任意
+  OpenAI 兼容端点——加 custom 条目，custom 标 declared=true；已配置的内置
+  是添加卡片上方的一行，而不是可添加项），`llm/listProviders` 取自运行时
   `/v1/models`，`llm/discoverModels` 无 baseURL 时以命名路由查运行时目
-  录、有 baseURL 时 reqwest 携 key GET `{base_url}/models`（OpenAI 兼容
-  `{data:[…]}`，键取表单现填的或该路由已存的；这个双参数 remote 的 args
-  按参数名打包，草稿在 `request` 下——`{settingsNs, request: {provider?,
-  baseURL?, apiKey?}}`）。`credentials/describe|set|unset` 映射到
+  录、有 baseURL 时 reqwest 按协议携 key（表单现填的或该路由已存的）GET
+  模型列表：OpenAI 两种方言 `{base_url}/models` 配 Bearer，Anthropic
+  `{base}/v1/models` 配 `x-api-key`，Gemini `{base}/v1beta/models` 配
+  `x-goog-api-key`——粘贴进来的版本后缀会被归一化——读取 `{data:[…]}` 或
+  Gemini 的 `{models:[…]}`（只保留支持 `generateContent` 的模型）；这个双
+  参数 remote 的 args 按参数名打包，草稿在 `request` 下——`{settingsNs,
+  request: {provider?, baseURL?, apiKey?, api?}}`）。`credentials/describe|set|unset` 映射到
   keyring（`crates/secrets`，slot 即 `codesmith login` 的 provider_slot
   小写 slug），describe 只回 `{configured, source?, writable}` 绝不回
   值，set/unset 后推 `credentials/record-updated` 事件帧；`source` 为
@@ -410,8 +417,12 @@ fail-loud 并附构建指引；`[desktop] enabled = false` 显式退出。被拉
   （页面自己的凭据视图先查存储再查环境变量，所以该路由仍显示为"已保存"
   ——真正发出去的是环境变量里的 key）；
   provider 改动是运行时加载期状态，需重启 serve 才生
-  效；手工声明的自定义路由还需 providers.toml/扩展注册 factory 才能真正
-  服务；页面首启 onboarding 弹窗依赖 `llm-deepseek` namespace（不服务）
+  效；手工声明的自定义路由由其 `api` 指定的后端服务——注册表里没有该 id 的
+  factory 时，`resolve_llm_client` 通过 `codesmith-providers::custom` 构造，
+  无需 `providers.toml` 条目（`anthropic-messages` 路由的 `provider_name`
+  报 `anthropic`，即其 shaper 的协议族而非路由 id；Responses 与 Gemini 方
+  言不转发 `thinking` 与 `reasoning_effort`——Responses 把自己的档位映射到
+  `reasoning.effort`）；页面首启 onboarding 弹窗依赖 `llm-deepseek` namespace（不服务）
   因而永不出现。
 - 工作步骤展示（设置 → 通用，`ui-chat.transcriptView`：`compact`、`standard`、
   `detailed`、`verbose`）对从未选择过档位的文档默认 `compact`——默认值由桥接层的

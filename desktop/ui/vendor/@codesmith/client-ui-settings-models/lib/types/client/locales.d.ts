@@ -120,6 +120,7 @@ export declare const en: {
     protocolOpenAiCompletions: string;
     protocolOpenAiResponses: string;
     protocolAnthropicMessages: string;
+    protocolGoogleGemini: string;
     customNeedsBaseUrl: string;
     customBaseUrlInvalid: string;
     customNeedsModels: string;
@@ -266,6 +267,7 @@ export declare const ja: {
     protocolOpenAiCompletions: string;
     protocolOpenAiResponses: string;
     protocolAnthropicMessages: string;
+    protocolGoogleGemini: string;
     customNeedsBaseUrl: string;
     customBaseUrlInvalid: string;
     customNeedsModels: string;
@@ -406,6 +408,7 @@ export declare const es: {
     protocolOpenAiCompletions: string;
     protocolOpenAiResponses: string;
     protocolAnthropicMessages: string;
+    protocolGoogleGemini: string;
     customNeedsBaseUrl: string;
     customBaseUrlInvalid: string;
     customNeedsModels: string;
@@ -546,6 +549,7 @@ export declare const fr: {
     protocolOpenAiCompletions: string;
     protocolOpenAiResponses: string;
     protocolAnthropicMessages: string;
+    protocolGoogleGemini: string;
     customNeedsBaseUrl: string;
     customBaseUrlInvalid: string;
     customNeedsModels: string;
@@ -686,6 +690,7 @@ export declare const de: {
     protocolOpenAiCompletions: string;
     protocolOpenAiResponses: string;
     protocolAnthropicMessages: string;
+    protocolGoogleGemini: string;
     customNeedsBaseUrl: string;
     customBaseUrlInvalid: string;
     customNeedsModels: string;
@@ -826,6 +831,7 @@ export declare const ru: {
     protocolOpenAiCompletions: string;
     protocolOpenAiResponses: string;
     protocolAnthropicMessages: string;
+    protocolGoogleGemini: string;
     customNeedsBaseUrl: string;
     customBaseUrlInvalid: string;
     customNeedsModels: string;
@@ -966,6 +972,7 @@ export declare const pt: {
     protocolOpenAiCompletions: string;
     protocolOpenAiResponses: string;
     protocolAnthropicMessages: string;
+    protocolGoogleGemini: string;
     customNeedsBaseUrl: string;
     customBaseUrlInvalid: string;
     customNeedsModels: string;

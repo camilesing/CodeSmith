@@ -238,6 +238,7 @@ model = "glm-5"
 # vision = true                           # 可选；默认 false
 # display_model = "GLM-4.6 (BigModel)"    # 可选；REPL 原样打印
 # context_window = 131072                 # 可选；后端真正接受的 token 数
+# api = "openai-completions"              # 线路协议；见下文
 ```
 
 规则：`id` 必填且唯一；不得与内置 provider 名冲突——内置选择器保持
@@ -245,7 +246,22 @@ model = "glm-5"
 `custom_provider` 后对该进程覆盖 `provider`。自定义网关在静态视觉
 矩阵中没有条目，因此内联图片需要显式 `vision = true`。可通过
 `codesmith config set providers.custom.<id>.<field> <value>` 逐字段
-写入；不支持整表重写。
+写入（含 `api`；不在下表中的值会按名拒绝）；不支持整表重写。
+
+`api` 声明端点使用的线路协议，运行时据此构造该路由的客户端——自定义路
+由无需 `providers.toml` 条目或扩展 factory。`openai-completions`（键缺省
+时的默认值）是该键出现前所有自定义网关使用的 OpenAI `/chat/completions`
+形态；`openai-responses` 是 OpenAI 的 Responses API（`/responses`）；
+`anthropic-messages` 是 Anthropic `/v1/messages`——官方 API 或任何
+Anthropic 兼容中转；`google-gemini` 是 Gemini `generateContent`（其 key 还
+可回退到 `GEMINI_API_KEY` / `GOOGLE_API_KEY`）。base URL 按各后端自己的方
+式归一化：Anthropic 接受带 `/v1` 的尾缀，Gemini 接受 `/v1beta` 或 `/v1`，
+因为客户端会自行拼接版本路径。该键不做的事：Responses 与 Gemini 方言不
+会原样转发 `thinking` 与 `reasoning_effort`——Responses 把自己的档位
+（`minimal`/`low`/`medium`/`high`/`xhigh`）映射到 `reasoning.effort`，
+Gemini 不发送推理配置——两者也都不携带 `function.strict`。
+`anthropic-messages` 路由的 `provider_name` 报 `anthropic`（其 shaper 的协
+议族）而非路由 id。
 
 当 Ollama、SGLang 和 vLLM 等本地 HTTP 端点使用 localhost 或环回地址时，
 默认是允许的。面向自托管或局域网运行时的非本地 `http://` base URL

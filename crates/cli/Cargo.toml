@@ -47,7 +47,7 @@ codesmith-protocol.workspace = true
 # Provider implementations (rig-backed). The workspace root keeps
 # `default-features = false` (mock stays out); the four rig features select
 # every provider the engine routes config to via `default_registry()`.
-codesmith-providers = { workspace = true, features = ["openai", "anthropic", "deepseek", "openai-compat"] }
+codesmith-providers = { workspace = true, features = ["openai", "anthropic", "deepseek", "openai-compat", "openai-responses", "google-gemini"] }
 codesmith-release.workspace = true
 codesmith-secrets.workspace = true
 codesmith-state.workspace = true

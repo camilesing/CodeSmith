@@ -1932,10 +1932,47 @@
           ],
           "format": "uint32",
           "minimum": 0
+        },
+        "api": {
+          "description": "The wire protocol the endpoint speaks (the desktop Models page's\nprotocol picker: `openai-completions` / `openai-responses` /\n`anthropic-messages` / `google-gemini`). Absent means\n`openai-completions`; `resolve_llm_client` builds the route's client\nfrom it when the provider registry holds no factory for the id.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CustomApi"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
         "id"
+      ]
+    },
+    "CustomApi": {
+      "description": "The wire protocol a `[[providers.custom]]` endpoint speaks — the values\nthe desktop Models page's protocol picker offers, spelled as its schema\nidentifiers so config.toml, the page, and the runtime name one string.",
+      "oneOf": [
+        {
+          "description": "OpenAI `/chat/completions` (the openai-compat backend).",
+          "type": "string",
+          "const": "openai-completions"
+        },
+        {
+          "description": "OpenAI `/responses` (the openai-responses backend).",
+          "type": "string",
+          "const": "openai-responses"
+        },
+        {
+          "description": "Anthropic `/v1/messages` (the anthropic backend).",
+          "type": "string",
+          "const": "anthropic-messages"
+        },
+        {
+          "description": "Google Gemini `generateContent` (the google-gemini backend).",
+          "type": "string",
+          "const": "google-gemini"
+        }
       ]
     },
     "NetworkPolicyToml": {

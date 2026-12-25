@@ -7,6 +7,7 @@ use std::sync::OnceLock;
 use anyhow::{Context, Result, bail};
 use codesmith_secrets::SecretSource;
 pub use codesmith_secrets::Secrets;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 #[cfg(unix)]
@@ -141,7 +142,7 @@ impl ProviderKind {
         match self {
             Self::Deepseek => "DeepSeek",
             Self::NvidiaNim => "NVIDIA NIM",
-            Self::Openai => "OpenAI-compatible",
+            Self::Openai => "OpenAI",
             Self::Atlascloud => "AtlasCloud",
             Self::WanjieArk => "Wanjie Ark",
             Self::Volcengine => "Volcengine Ark",
@@ -302,8 +303,72 @@ pub struct CustomProviderToml {
     /// per-route label). Presentation only — the runtime addresses the entry
     /// by `id` and never reads this.
     pub display_name: Option<String>,
+    /// The wire protocol the endpoint speaks (`api = "anthropic-messages"`,
+    /// the desktop Models page's protocol picker); absent means
+    /// `openai-completions`, the protocol every custom route spoke before
+    /// the field existed. Read it through [`CustomProviderToml::api`].
+    pub api: Option<CustomApi>,
     #[serde(default)]
     pub http_headers: BTreeMap<String, String>,
+}
+
+impl CustomProviderToml {
+    /// The protocol this entry's endpoint speaks: its declared `api`, else
+    /// the `openai-completions` default (every custom route is an
+    /// OpenAI-compatible gateway unless it says otherwise).
+    #[must_use]
+    pub fn api(&self) -> CustomApi {
+        self.api.unwrap_or_default()
+    }
+}
+
+/// The wire protocol a `[[providers.custom]]` endpoint speaks — the values
+/// the desktop Models page's protocol picker offers, spelled as its schema
+/// identifiers so config.toml, the page, and the runtime name one string.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, Hash, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum CustomApi {
+    /// OpenAI `/chat/completions` (the openai-compat backend).
+    #[default]
+    OpenaiCompletions,
+    /// OpenAI `/responses` (the openai-responses backend).
+    OpenaiResponses,
+    /// Anthropic `/v1/messages` (the anthropic backend).
+    AnthropicMessages,
+    /// Google Gemini `generateContent` (the google-gemini backend).
+    GoogleGemini,
+}
+
+impl CustomApi {
+    /// Every protocol, in the picker's order.
+    pub const ALL: [CustomApi; 4] = [
+        CustomApi::OpenaiCompletions,
+        CustomApi::OpenaiResponses,
+        CustomApi::AnthropicMessages,
+        CustomApi::GoogleGemini,
+    ];
+
+    /// The config.toml / schema spelling.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::OpenaiCompletions => "openai-completions",
+            Self::OpenaiResponses => "openai-responses",
+            Self::AnthropicMessages => "anthropic-messages",
+            Self::GoogleGemini => "google-gemini",
+        }
+    }
+
+    /// The provider factory backend that speaks this protocol.
+    #[must_use]
+    pub fn factory_backend(self) -> FactoryBackend {
+        match self {
+            Self::OpenaiCompletions => FactoryBackend::OpenaiCompat,
+            Self::OpenaiResponses => FactoryBackend::OpenaiResponses,
+            Self::AnthropicMessages => FactoryBackend::Anthropic,
+            Self::GoogleGemini => FactoryBackend::GoogleGemini,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -398,9 +463,12 @@ impl ProvidersToml {
 /// `providers.toml` declares a catalog of built-in providers; each entry's
 /// `backend` names which compiled-in factory constructs its client. The set
 /// mirrors the Cargo features of `codesmith-providers` (`mock`, `openai`,
-/// `anthropic`, `deepseek`, `openai-compat`): a runtime manifest can only
-/// select among factories that are compiled in, so a descriptor whose backend
-/// isn't compiled in fails at registry-build time (slice 44 wires that check).
+/// `anthropic`, `deepseek`, `openai-compat`, `openai-responses`,
+/// `google-gemini`): a runtime manifest can only select among factories that
+/// are compiled in, so a descriptor whose backend isn't compiled in fails at
+/// registry-build time (slice 44 wires that check). A `[[providers.custom]]`
+/// route's `api` protocol maps onto the same backends through
+/// [`CustomApi::factory_backend`].
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "kebab-case")]
 pub enum FactoryBackend {
@@ -409,6 +477,10 @@ pub enum FactoryBackend {
     Anthropic,
     Deepseek,
     OpenaiCompat,
+    /// OpenAI Responses API (`/responses`).
+    OpenaiResponses,
+    /// Google Gemini `generateContent`.
+    GoogleGemini,
 }
 
 impl FactoryBackend {
@@ -420,6 +492,8 @@ impl FactoryBackend {
             Self::Anthropic => "anthropic",
             Self::Deepseek => "deepseek",
             Self::OpenaiCompat => "openai-compat",
+            Self::OpenaiResponses => "openai-responses",
+            Self::GoogleGemini => "google-gemini",
         }
     }
 }
@@ -1078,6 +1152,7 @@ impl ConfigToml {
                         Some("model") => entry.model.clone(),
                         Some("auth_mode") => entry.auth_mode.clone(),
                         Some("http_headers") => serialize_http_headers(&entry.http_headers),
+                        Some("api") => Some(entry.api().as_str().to_string()),
                         // split_custom_provider_key only yields known fields.
                         _ => None,
                     }
@@ -1406,6 +1481,7 @@ impl ConfigToml {
                     "model" => entry.model = Some(value.to_string()),
                     "auth_mode" => entry.auth_mode = Some(value.to_string()),
                     "http_headers" => entry.http_headers = parse_http_headers(value)?,
+                    "api" => entry.api = Some(parse_custom_api(value)?),
                     // `id` rejected above; split_custom_provider_key only
                     // yields known fields.
                     _ => unreachable!("split_custom_provider_key guards the field set"),
@@ -1584,6 +1660,11 @@ impl ConfigToml {
                         Some("http_headers") => {
                             if let Some(e) = self.providers.custom.iter_mut().find(|e| e.id == id) {
                                 e.http_headers.clear();
+                            }
+                        }
+                        Some("api") => {
+                            if let Some(e) = self.providers.custom.iter_mut().find(|e| e.id == id) {
+                                e.api = None;
                             }
                         }
                         // split_custom_provider_key only yields known fields.
@@ -2955,7 +3036,24 @@ const CUSTOM_PROVIDER_FIELDS: &[&str] = &[
     "model",
     "auth_mode",
     "http_headers",
+    "api",
 ];
+
+/// Parse one `providers.custom.<id>.api` value: a protocol identifier
+/// (`anthropic-messages`), refused by name when it is not one.
+fn parse_custom_api(value: &str) -> Result<CustomApi> {
+    let known = CustomApi::ALL
+        .into_iter()
+        .map(CustomApi::as_str)
+        .collect::<Vec<_>>()
+        .join(", ");
+    CustomApi::ALL
+        .into_iter()
+        .find(|api| api.as_str() == value.trim())
+        .ok_or_else(|| {
+            anyhow::anyhow!("'{value}' is not a custom provider protocol; one of: {known}")
+        })
+}
 
 /// Split the `<rest>` of a `providers.custom.<rest>` key into `(id, field)`.
 ///
@@ -2988,6 +3086,7 @@ pub fn is_sensitive_config_key(key: &str) -> bool {
             && !key.ends_with(".model")
             && !key.ends_with(".auth_mode")
             && !key.ends_with(".http_headers")
+            && !key.ends_with(".api")
             && !key.ends_with(".id"))
 }
 
@@ -5680,6 +5779,7 @@ model = "b-1"
             model: Some("acme-pro".to_string()),
             auth_mode: None,
             display_name: None,
+            api: None,
             http_headers: BTreeMap::new(),
         });
 
@@ -5727,6 +5827,7 @@ model = "b-1"
             model: Some("acme-pro".to_string()),
             auth_mode: None,
             display_name: None,
+            api: None,
             http_headers: BTreeMap::new(),
         });
         config
@@ -5932,6 +6033,7 @@ model = "b-1"
             model: None,
             auth_mode: None,
             display_name: None,
+            api: None,
             http_headers: BTreeMap::new(),
         });
 
@@ -5946,6 +6048,7 @@ model = "b-1"
             model: Some("acme-pro".to_string()),
             auth_mode: None,
             display_name: None,
+            api: None,
             http_headers: BTreeMap::new(),
         });
         user.merge_project_overrides(project);
@@ -6137,7 +6240,7 @@ backend = "openai-compat"
     fn provider_kind_display_name_covers_every_builtin() {
         let expected: [(ProviderKind, &str); 16] = [
             (ProviderKind::Deepseek, "DeepSeek"),
-            (ProviderKind::Openai, "OpenAI-compatible"),
+            (ProviderKind::Openai, "OpenAI"),
             (ProviderKind::Anthropic, "Anthropic"),
             (ProviderKind::NvidiaNim, "NVIDIA NIM"),
             (ProviderKind::Atlascloud, "AtlasCloud"),
@@ -6261,6 +6364,7 @@ backend = "openai-compat"
             model: Some("acme-pro".to_string()),
             auth_mode: Some("api_key".to_string()),
             display_name: None,
+            api: None,
             http_headers: headers,
         });
 
@@ -6284,6 +6388,44 @@ backend = "openai-compat"
         assert!(entry.auth_mode.is_none());
         assert!(entry.http_headers.is_empty());
         assert_eq!(entry.api_key.as_deref(), Some("sk-acme"));
+    }
+
+    /// §D2 — a custom entry's wire protocol is one of the `CustomApi`
+    /// identifiers: set parses it, get reads the effective value (the default
+    /// while unset), unset clears it, and an unknown protocol is refused by
+    /// name with the stored value untouched. The key is not a secret.
+    #[test]
+    fn custom_provider_api_sets_reads_and_unsets() {
+        let mut config = ConfigToml::default();
+        config
+            .set_value("providers.custom.acme.base_url", "https://api.acme.dev/v1")
+            .expect("create entry");
+        assert_eq!(
+            config.get_value("providers.custom.acme.api").as_deref(),
+            Some("openai-completions"),
+            "an entry without a protocol reads as the default"
+        );
+        config
+            .set_value("providers.custom.acme.api", " anthropic-messages ")
+            .expect("set protocol");
+        assert_eq!(
+            config.get_value("providers.custom.acme.api").as_deref(),
+            Some("anthropic-messages")
+        );
+        let err = config
+            .set_value("providers.custom.acme.api", "grpc")
+            .expect_err("an unknown protocol is refused");
+        assert!(err.to_string().contains("google-gemini"), "{err:#}");
+        assert_eq!(
+            config.providers.custom[0].api(),
+            CustomApi::AnthropicMessages,
+            "the refused write changed nothing"
+        );
+        config
+            .unset_value("providers.custom.acme.api")
+            .expect("unset protocol");
+        assert_eq!(config.providers.custom[0].api, None);
+        assert!(!is_sensitive_config_key("providers.custom.acme.api"));
     }
 
     #[test]

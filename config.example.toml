@@ -505,10 +505,13 @@ sandbox_mode = "workspace-write" # read-only | workspace-write | danger-full-acc
 # ─────────────────────────────────────────────────────────────────────────────────
 # Custom providers (escape hatch — `[[providers.custom]]`, ROADMAP §D2)
 # ─────────────────────────────────────────────────────────────────────────────────
-# For OpenAI-compatible gateways that don't fit a built-in provider table, register
-# one or more custom providers here and select one with the top-level
-# `custom_provider = "<id>"` field (see the top of this file). Each entry needs a
-# unique `id`; the remaining fields mirror the built-in `[providers.*]` tables.
+# For gateways that don't fit a built-in provider table, register one or more
+# custom providers here and select one with the top-level `custom_provider = "<id>"`
+# field (see the top of this file). Each entry needs a unique `id`; the remaining
+# fields mirror the built-in `[providers.*]` tables. `api` names the wire protocol
+# the endpoint speaks — `openai-completions` (default), `openai-responses`,
+# `anthropic-messages`, or `google-gemini` — and the runtime builds the client
+# from it, so no providers.toml entry is needed.
 # When `custom_provider` is set it takes precedence over `provider`.
 #
 # `[[providers.custom]]` is an array of tables, so multiple entries are allowed.
@@ -532,6 +535,13 @@ sandbox_mode = "workspace-write" # read-only | workspace-write | danger-full-acc
 # id = "internal"
 # base_url = "http://localhost:8080/v1"   # localhost: no api_key needed
 # model = "internal-dev"
+#
+# [[providers.custom]]                     # another dialect: Anthropic Messages
+# id = "claude-relay"
+# api = "anthropic-messages"              # or openai-responses / google-gemini
+# api_key = "YOUR_ANTHROPIC_API_KEY"
+# base_url = "https://api.anthropic.com"  # a trailing /v1 is accepted too
+# model = "claude-sonnet-4-5"
 #
 # Then activate one (uncomment the top-level selector):
 # custom_provider = "acme"

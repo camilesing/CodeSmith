@@ -947,6 +947,7 @@ dependencies = [
  "anyhow",
  "codesmith-secrets",
  "dirs",
+ "schemars",
  "serde",
  "tempfile",
  "toml",

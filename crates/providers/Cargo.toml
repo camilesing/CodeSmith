@@ -71,3 +71,9 @@ openai = ["rig"]
 anthropic = ["rig"]
 deepseek = ["rig"]
 openai-compat = ["rig"]
+# OpenAI Responses API (`/responses`): the backend a `[[providers.custom]]`
+# route with `api = "openai-responses"` resolves to (`custom::custom_factory`),
+# and the `openai-responses` manifest backend.
+openai-responses = ["rig"]
+# Google Gemini `generateContent`: the backend for `api = "google-gemini"`.
+google-gemini = ["rig"]

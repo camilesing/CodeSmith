@@ -2218,6 +2218,71 @@ def vendored_package_json(src: Path, vendored: set[str]) -> tuple[bytes, list[st
     return json.dumps(pkg, indent=2, ensure_ascii=False).encode() + b"\n", pruned
 
 
+# CodeSmith: the Models page's custom-API protocol picker names the four
+# protocols the bridge's `llm-pi-ai` schema union lists (DESKTOP.md, desktop
+# `host::llm`; `CustomApi` in crates/config). Upstream names three; the fourth —
+# Google Gemini, the `google-gemini` backend — would otherwise show its raw
+# identifier in the picker. The label key joins the identifier table and every
+# copy dictionary (the brand reads the same in each language); the `lib`
+# entries are the built bundle's spelling, applied to src and lib alike.
+VENDOR_PATCHES.extend(
+    [
+        {
+            "package": "@deepseek-ai/dsh-client-ui-settings-models",
+            "files": ["src/client/protocol-label.ts"],
+            "find": "  'anthropic-messages': 'protocolAnthropicMessages',\n}",
+            "replace": "  'anthropic-messages': 'protocolAnthropicMessages',\n  'google-gemini': 'protocolGoogleGemini',\n}",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-settings-models",
+            "files": ["lib/types/client/protocol-label.js"],
+            "find": "    'anthropic-messages': 'protocolAnthropicMessages',\n};",
+            "replace": "    'anthropic-messages': 'protocolAnthropicMessages',\n    'google-gemini': 'protocolGoogleGemini',\n};",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-settings-models",
+            "files": ["lib/client.js"],
+            "find": "\t\t\t\"anthropic-messages\": \"protocolAnthropicMessages\"\n\t\t};",
+            "replace": "\t\t\t\"anthropic-messages\": \"protocolAnthropicMessages\",\n\t\t\t\"google-gemini\": \"protocolGoogleGemini\"\n\t\t};",
+        },
+        {
+            "package": "@deepseek-ai/dsh-client-ui-settings-models",
+            "files": ["lib/types/client/locales.d.ts"],
+            "find": "    protocolAnthropicMessages: string;\n",
+            "replace": "    protocolAnthropicMessages: string;\n    protocolGoogleGemini: string;\n",
+        },
+    ]
+)
+# The dictionaries: each language's Anthropic Messages entry, in the three
+# spellings the vendored tree carries (source, tsc output, bundle); the ja
+# dictionary quotes its keys, in each file's own quote style.
+for _rel, _indent, _quote, _quoted_key in (
+    ("src/client/locales.ts", "  ", "'", "'protocolAnthropicMessages'"),
+    ("lib/types/client/locales.js", "    ", "'", "'protocolAnthropicMessages'"),
+    ("lib/client.js", "\t\t\t", '"', '"protocolAnthropicMessages"'),
+):
+    for _label, _key in (
+        ("Anthropic Messages", "protocolAnthropicMessages"),
+        ("Anthropic Messages", _quoted_key),
+        ("Mensajes antrópicos", "protocolAnthropicMessages"),
+        ("Messages anthropiques", "protocolAnthropicMessages"),
+        ("Anthropische Botschaften", "protocolAnthropicMessages"),
+        ("Антропные сообщения", "protocolAnthropicMessages"),
+        ("Mensagens Antrópicas", "protocolAnthropicMessages"),
+    ):
+        _new_key = _key.replace("protocolAnthropicMessages", "protocolGoogleGemini")
+        VENDOR_PATCHES.append(
+            {
+                "package": "@deepseek-ai/dsh-client-ui-settings-models",
+                "files": [_rel],
+                "find": f"{_indent}{_key}: {_quote}{_label}{_quote},\n",
+                "replace": f"{_indent}{_key}: {_quote}{_label}{_quote},\n"
+                           f"{_indent}{_new_key}: {_quote}Google Gemini{_quote},\n",
+            }
+        )
+del _rel, _indent, _quote, _quoted_key, _label, _key, _new_key
+
+
 def apply_patches(name: str, files: dict[str, bytes], pkg_dir: Path) -> list[str]:
     patched: list[str] = []
     for patch in VENDOR_PATCHES:

@@ -35,7 +35,7 @@ construct it, consumers take it by value).
 | `KeyringStore` | `secrets` | `cli`, `secrets` | `secrets` |
 | `LlmClient` | `agent` | `agent`, `agent-runtime`, `cli`, `extensions`, `providers`, `tool-impls` | `agent`, `agent-runtime` |
 | `OpenTicketsNote` | `agent-runtime` | `cli` | `agent-runtime` |
-| `ProviderFactory` | `agent` | `agent`, `extensions`, `providers` | `agent`, `extensions` |
+| `ProviderFactory` | `agent` | `agent`, `extensions`, `providers` | `agent`, `extensions`, `providers` |
 | `Retriever` | `agent` | `agent` | `—` |
 | `SandboxBackend` | `sandbox` | `agent-runtime`, `cli` | `agent-runtime`, `cli` |
 | `ScriptCompactionStrategy` (data) | `extensions` | `extensions` | `agent-runtime`, `extensions` |
