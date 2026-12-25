@@ -538,7 +538,8 @@ impl SessionMapper {
                 )));
             }
             "turn.completed" | "turn.failed" => {
-                let reason = turn_end_reason(payload.pointer("/turn")).unwrap_or("completed");
+                let turn = payload.pointer("/turn");
+                let reason = turn_end_reason(turn).unwrap_or("completed");
                 // The turn's changed-files announcement precedes its end:
                 // the deliverables card anchors on this event's seq and the
                 // bridge's /api/changes.* routes serve its summary from the
@@ -554,7 +555,7 @@ impl SessionMapper {
                 self.turn_has_file_changes = false;
                 frames.push(Frame::Event(self.seq.event(
                     "turn/end",
-                    json!({ "turn": self.turn_no, "reason": end_reason_value(reason) }),
+                    json!({ "turn": self.turn_no, "reason": end_reason_value(turn, reason) }),
                     false,
                     time,
                 )));
@@ -1227,12 +1228,33 @@ pub(super) fn turn_end_reason(turn: Option<&Value>) -> Option<&'static str> {
 
 /// The `turn/end` reason object for one kind: `aborted` names its cause
 /// (`AgentCancelCause`), a bare `{ kind }` there would crash the client's
-/// failure fold.
-fn end_reason_value(kind: &str) -> Value {
+/// failure fold. An `error` carries the runtime's `turn.error` text as the
+/// client's `LlmFailure` — its `turn-error` row renders that message; a bare
+/// `{ kind: "error" }` leaves `reason.error` undefined and the client drops
+/// the notice, so a failed turn reads as a silent stop.
+fn end_reason_value(turn: Option<&Value>, kind: &str) -> Value {
     match kind {
         "aborted" => json!({ "kind": "aborted", "reason": { "kind": "user" } }),
+        "error" => json!({
+            "kind": "error",
+            "error": { "message": turn_error_text(turn) },
+        }),
         _ => json!({ "kind": kind }),
     }
+}
+
+/// The caller-visible failure text of a turn that ended in `error` /
+/// `failed`: the runtime's `turn.error`, or a fixed line when the record
+/// carries none (the overview shows it as a tooltip, the transcript as the
+/// turn-error row's message).
+pub(super) fn turn_error_text(turn: Option<&Value>) -> String {
+    turn
+        .and_then(|turn| turn.get("error"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|error| !error.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| "turn failed".to_string())
 }
 
 pub fn replay_events_sourced(detail: &Value, provider: &str, model: &str) -> Vec<Value> {
@@ -1546,7 +1568,7 @@ pub fn replay_events_sourced(detail: &Value, provider: &str, model: &str) -> Vec
         if let Some(reason) = turn_end_reason(Some(turn)) {
             events.push(seq.event(
                 "turn/end",
-                json!({ "turn": turn_no, "reason": end_reason_value(reason) }),
+                json!({ "turn": turn_no, "reason": end_reason_value(Some(turn), reason) }),
                 false,
                 // The runtime stamps `ended_at` on every terminal turn.
                 record_time(turn, &["ended_at"]).unwrap_or(turn_start),
@@ -2100,6 +2122,50 @@ mod tests {
         assert_eq!(replay(plain.clone()), completed, "replay: an ordinary completion");
         assert_eq!(live(unknown.clone()), completed, "live: an unknown end reason");
         assert_eq!(replay(unknown.clone()), completed, "replay: an unknown end reason");
+    }
+
+    /// A turn that stopped on an error carries the runtime's `turn.error`
+    /// text on its `turn/end` reason as the client's `LlmFailure` — live and
+    /// replayed. The client's `turn-error` row only matches when
+    /// `reason.error` exists; a bare `{ kind: "error" }` dropped the notice
+    /// and the failed turn read as a silent stop.
+    #[test]
+    fn a_failed_turn_ends_with_its_error_message_live_and_replayed() {
+        let live = |turn: Value| {
+            let mut mapper = SessionMapper::default();
+            let _ = mapper.map_envelope(&json!({
+                "event": "turn.started", "turn_id": "turn_1", "timestamp": "2026-11-06T10:00:00Z", "payload": {}
+            }));
+            mapper
+                .map_envelope(&json!({
+                    "event": "turn.completed", "turn_id": "turn_1", "timestamp": "2026-11-06T10:00:03Z",
+                    "payload": { "turn": turn }
+                }))
+                .into_iter()
+                .find_map(|frame| match frame {
+                    Frame::Event(event) if event["type"] == "turn/end" => {
+                        Some(event["data"]["reason"].clone())
+                    }
+                    _ => None,
+                })
+                .expect("turn/end")
+        };
+        let replay = |turn: Value| {
+            replay_events(&json!({ "turns": [turn], "items": [] }))
+                .into_iter()
+                .find(|event| event["type"] == "turn/end")
+                .map(|event| event["data"]["reason"].clone())
+                .expect("replayed turn/end")
+        };
+        let error = "reasoning repetition loop: the last 256 bytes of reasoning recurred 8+ times within 64 KiB; aborting the stream";
+        let failed = json!({ "id": "turn_1", "status": "failed", "error": error });
+        let expected = json!({ "kind": "error", "error": { "message": error } });
+        assert_eq!(live(failed.clone()), expected, "live: a failed turn carries its error text");
+        assert_eq!(replay(failed), expected, "replay: a failed turn carries its error text");
+        let bare = json!({ "id": "turn_1", "status": "error" });
+        let fallback = json!({ "kind": "error", "error": { "message": "turn failed" } });
+        assert_eq!(live(bare.clone()), fallback, "live: an error stop with no text still renders");
+        assert_eq!(replay(bare), fallback, "replay: an error stop with no text still renders");
     }
 
     #[test]

@@ -593,7 +593,9 @@ fail-loud 并附构建指引；`[desktop] enabled = false` 显式退出。被拉
   即客户端 session controller 记为 `lastAgentError` 的入口），页面把该会话
   归入待介入、以错误文本作 tooltip，直到会话再次运行（失败 id 只记在页面
   内存里，不进 localStorage：Session 对象上的那份随 binding 释放而消失，
-  重启后也像 `completionUnread` 一样忘掉）。已结束行的「…」菜单提供
+  重启后也像 `completionUnread` 一样忘掉）。同一失败文本也随该轮的
+  `turn/end` 原因（`reason.error`，客户端的 `LlmFailure`）进入对话转录，
+  渲染为「本轮运行失败」行（实时与回放一致）。已结束行的「…」菜单提供
   「不再呈现」：记录该行的 `updatedAt` 水位到 localStorage 的
   `cds.overview.dismissed.v1`（经 client-store 的 persist），该行离开概览，
   直到会话再次运行——应用打开期间观察到它重新运行或等待输入即删除记录；

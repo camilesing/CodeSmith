@@ -117,13 +117,7 @@ fn session_error_frame(session_id: &str, message: &str) -> Value {
 /// `failed`: the runtime's `turn.error`, or a fixed line when the record
 /// carries none (the grouping reads presence, the text is a tooltip).
 fn turn_error_message(envelope: &Value) -> String {
-    envelope
-        .pointer("/payload/turn/error")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|error| !error.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| "turn failed".to_string())
+    super::mapper::turn_error_text(envelope.pointer("/payload/turn"))
 }
 
 /// The settled turn's `ended_at` from a `turn.completed` / `turn.failed`

@@ -1804,6 +1804,19 @@ async fn session_follow_relays_a_failed_turn_on_the_client_error_channel() {
         "{}",
         relayed
     );
+    // The follow stream's turn/end carries the same failure on its reason:
+    // the client's turn-error row renders that message, and a bare
+    // `{ kind: "error" }` (no `error` object) left the failed turn a silent
+    // stop in the transcript.
+    let _started_frame = next_frame(&mut ws).await;
+    let ended_frame = next_frame(&mut ws).await;
+    let ended_event = &ended_frame["value"]["event"];
+    assert_eq!(ended_event["type"], json!("turn/end"), "{ended_frame}");
+    assert_eq!(
+        ended_event["data"]["reason"],
+        json!({ "kind": "error", "error": { "message": "provider 502: upstream unavailable" } }),
+        "{ended_frame}"
+    );
     drop(home);
 }
 

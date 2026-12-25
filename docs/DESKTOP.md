@@ -756,7 +756,10 @@ Known limitations of the current implementation:
   the text as its tooltip, until the session runs again (the failed ids stay
   in page memory, not localStorage: the Session object's copy dies with its
   binding once the user navigates away, and a restart forgets the mark like
-  `completionUnread`). An ended row's「…」menu offers「不再呈现」: the
+  `completionUnread`). The same failure text rides the turn's `turn/end` reason
+  as the client's `LlmFailure` (`reason.error`), so the conversation's
+  turn-error row ("This turn failed") renders it live and on replay. An
+  ended row's「…」menu offers「不再呈现」: the
   dismissal records the row's `updatedAt` watermark under
   `cds.overview.dismissed.v1` in localStorage (client-store's persist) and
   the row leaves the overview until the session runs again — a dismissed
