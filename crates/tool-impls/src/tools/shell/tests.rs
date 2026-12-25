@@ -416,6 +416,54 @@ fn a_read_only_command_naming_the_control_plane_keeps_the_sandbox_auto() {
     }
 }
 
+/// The read-only exemption composes across a compound command: the status
+/// check that asked for approval in thr_3331a55a — a `;` chain with a pipe
+/// and a `$(git config --get ...)` substitution whose only control-plane
+/// mention is `ls .git/hooks` — cannot write the control plane and keeps
+/// the sandbox auto-allow. A writable member or nested body naming one still
+/// keeps its prompt.
+#[cfg(unix)]
+#[test]
+fn compound_read_only_command_naming_the_control_plane_keeps_the_sandbox_auto() {
+    use codesmith_agent_runtime::mode::AppMode;
+
+    let _guard = lock_test_env();
+    let _restore = EnvRestore::new(&["CODESMITH_HOME"]);
+    let home = tempdir().expect("tempdir");
+    // SAFETY: held under lock_test_env; restored by EnvRestore on drop.
+    unsafe { std::env::set_var("CODESMITH_HOME", home.path()) };
+
+    let tmp = tempdir().expect("tempdir");
+    let tool = ExecShellTool;
+    let confined = ToolContext::new(tmp.path())
+        .with_mode(AppMode::Agent)
+        .with_elevated_sandbox_policy(ExecutionSandboxPolicy::ExternalSandbox {
+            network_access: true,
+        })
+        .with_sandbox_backend(std::sync::Arc::new(StubSandboxBackend));
+
+    let reported = r##"echo "== staged =="; git diff --cached --name-status; echo "== status =="; git status --porcelain=v1 -b; echo "== log =="; git log -6 --format='--- %h | %an | %ad%n%s%n%b' --date=short; echo "== panel diff =="; git diff -- frontend/src/views/system/semantic/SuggestionPanel.vue; echo "== hooks =="; ls .git/hooks 2>/dev/null | grep -v '\.sample$'; ls -d .husky 2>/dev/null; echo "hooksPath=$(git config --get core.hooksPath)""##;
+    for command in [reported, "ls .git/hooks && echo ok"] {
+        assert_eq!(
+            tool.approval_requirement_for_input(&json!({ "command": command }), &confined),
+            ApprovalRequirement::Auto,
+            "{command}"
+        );
+    }
+    for command in [
+        "echo \"== hooks ==\"; ls .git/hooks; tee .git/hooks/pre-commit",
+        "echo \"== hooks ==\"; echo x > .git/hooks/pre-commit",
+        "ls .git/hooks | xargs rm",
+        "cat $(tee .git/config)",
+    ] {
+        assert_eq!(
+            tool.approval_requirement_for_input(&json!({ "command": command }), &confined),
+            ApprovalRequirement::Required,
+            "{command}"
+        );
+    }
+}
+
 /// An execpolicy `AskUser` decision must reach the user: the predictive
 /// sandbox Auto path defers to the policy, and an unattended
 /// (auto-approve) run is blocked instead of silently executing (OCR

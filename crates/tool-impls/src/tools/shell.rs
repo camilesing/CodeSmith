@@ -94,39 +94,13 @@ fn auto_approved_by_sandbox(context: &ToolContext, command: &str) -> bool {
     context.mode.shell_allowed() && command_would_be_sandboxed(context, command)
 }
 
-/// Whether a shell command names the agent control plane — a `.git/`
-/// path, `AGENTS.md`, `.claude/`, … — and so keeps its prompt even when
-/// the sandbox would confine it.
-///
-/// The sandbox does not confine these: `.git` stays writable because git
-/// itself writes there, and a hook planted through it runs outside the
-/// sandbox at the user's next git command; the other control files are
-/// read-only under seatbelt only, and creating a missing one still passes on
-/// the other backends. The names are the approval gate's own
-/// ([`is_agent_control_plane`]), so the promise the model is given — a write
-/// to `.git/` or the control files always asks — holds for the shell too.
-///
-/// Known limitation: a name match over the command text. A control-plane
-/// path reached through a variable, a command substitution or an archive
-/// extraction is not resolved here and still rides the sandbox auto-allow,
-/// and a commit message that names a control file keeps the prompt as well.
-/// The approval gate consults this only for commands that are not read-only
-/// ([`is_read_only_command`]): a read-only command cannot write the control
-/// plane, so a control-plane name in its arguments (a `--exclude-dir=.git`
-/// search) still rides the sandbox auto-allow.
-fn command_names_agent_control_plane(command: &str) -> bool {
-    command
-        .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '.' | '/' | '\\' | '-' | '_'))
-        .filter(|token| !token.is_empty())
-        .any(|token| {
-            codesmith_sandbox::runtime::is_agent_control_plane(Path::new(&token.replace('\\', "/")))
-        })
-}
-
 // === ToolSpec Implementations ===
 
 use async_trait::async_trait;
-use codesmith_agent_runtime::command_safety::{SafetyLevel, analyze_command, is_read_only_command};
+use codesmith_agent_runtime::command_safety::{
+    SafetyLevel, analyze_command, command_may_write_agent_control_plane,
+    command_names_agent_control_plane, is_read_only_command,
+};
 use codesmith_agent_runtime::execpolicy::{
     ExecPolicyDecision, default_execpolicy_path, load_default_policy, load_policy_at,
 };
@@ -785,20 +759,20 @@ impl ToolSpec for ExecShellTool {
         {
             return ApprovalRequirement::Required;
         }
-        // A command — or a `cwd` — that names the agent control plane keeps
-        // its prompt whatever the sandbox prediction says: the sandbox does
-        // not confine it (see [`command_names_agent_control_plane`]). A
-        // read-only command cannot write the control plane, so a name that
-        // merely appears in its arguments — grep's `--exclude-dir=.git`, a
-        // search for `AGENTS.md` — is not a write to it and keeps the
-        // auto-allow.
-        let names_control_plane = !is_read_only_command(command)
-            && (command_names_agent_control_plane(command)
-                || input
-                    .get("cwd")
-                    .or_else(|| input.get("working_dir"))
-                    .and_then(serde_json::Value::as_str)
-                    .is_some_and(command_names_agent_control_plane));
+        // A command — or a `cwd` — that may write the agent control plane
+        // keeps its prompt whatever the sandbox prediction says: the sandbox
+        // does not confine it (see `command_may_write_agent_control_plane`).
+        // A compound command whose members only read cannot write it either,
+        // so `echo …; ls .git/hooks | grep …` keeps the auto-allow; a `cwd`
+        // inside the control plane keeps the strict `is_read_only_command`
+        // exemption.
+        let names_control_plane = command_may_write_agent_control_plane(command)
+            || (input
+                .get("cwd")
+                .or_else(|| input.get("working_dir"))
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(command_names_agent_control_plane)
+                && !is_read_only_command(command));
         if auto_approved_by_sandbox(context, command) && !names_control_plane {
             ApprovalRequirement::Auto
         } else {

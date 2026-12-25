@@ -1750,19 +1750,94 @@ pub fn is_read_only_command(command: &str) -> bool {
         return false;
     };
     let members = pipeline_members(&facts);
-    !members.is_empty()
-        && members.iter().all(|segment| {
-            // argv drops prefix assignments, so the bare-spelling check
-            // below cannot see them: refuse them here, as the doc promises.
-            if !segment.assignments.is_empty() {
-                return false;
-            }
-            let argv = &segment.argv;
-            primary_token_index(argv) == Some(0)
-                && READ_ONLY_COMMANDS
-                    .iter()
-                    .any(|read_only| tokens_start_with(argv, 0, read_only))
-                && !argv.iter().any(|arg| arg.starts_with("--output"))
+    !members.is_empty() && members.iter().all(|segment| segment_reads_only(segment))
+}
+
+/// Whether one segment only reads: a bare [`READ_ONLY_COMMANDS`] member (no
+/// leading assignment, no `--output` file flag) whose output redirections —
+/// if any — target only the benign `/dev/null`-style sinks.
+fn segment_reads_only(segment: &crate::bash_ast::facts::CommandSegment) -> bool {
+    // argv drops prefix assignments, so the bare-spelling check below
+    // cannot see them: refuse them here, as the doc promises.
+    if !segment.assignments.is_empty() {
+        return false;
+    }
+    if !segment
+        .redirects
+        .iter()
+        .all(|redirect| REDIRECT_BENIGN_TARGETS.contains(&redirect.target.as_str()))
+    {
+        return false;
+    }
+    let argv = &segment.argv;
+    primary_token_index(argv) == Some(0)
+        && READ_ONLY_COMMANDS
+            .iter()
+            .any(|read_only| tokens_start_with(argv, 0, read_only))
+        && !argv.iter().any(|arg| arg.starts_with("--output"))
+}
+
+/// Whether a command (or a `cwd` value) names the agent control plane — a
+/// `.git/` path, `AGENTS.md`, `.claude/`, … — by token.
+///
+/// The sandbox does not confine these: `.git` stays writable because git
+/// itself writes there, and a hook planted through it runs outside the
+/// sandbox at the user's next git command; the other control files are
+/// read-only under seatbelt only, and creating a missing one still passes on
+/// the other backends. The names are the approval gate's own
+/// ([`is_agent_control_plane`]), so the promise the model is given — a write
+/// to `.git/` or the control files always asks — holds for the shell too.
+///
+/// Known limitation: a name match over the text. A control-plane path
+/// reached through a variable, a command substitution or an archive
+/// extraction is not resolved here and still rides the sandbox auto-allow,
+/// and a commit message that names a control file keeps the prompt as well.
+///
+/// [`is_agent_control_plane`]: crate::runtime::is_agent_control_plane
+pub fn command_names_agent_control_plane(text: &str) -> bool {
+    text.split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '.' | '/' | '\\' | '-' | '_'))
+        .filter(|token| !token.is_empty())
+        .any(|token| {
+            crate::runtime::is_agent_control_plane(std::path::Path::new(&token.replace('\\', "/")))
+        })
+}
+
+/// Whether `command` may write the agent control plane by name: it names a
+/// control-plane path ([`command_names_agent_control_plane`]) and is not a
+/// command that only reads.
+///
+/// Unlike [`is_read_only_command`] — the conservative verdict an unattended
+/// gate acts on — the read-only exemption composes across lists, pipelines
+/// and substitutions: a compound inspection (`echo …; ls .git/hooks | grep …`)
+/// only reads and keeps its promptless sandbox run, while a writable member
+/// that names a control-plane path, a redirection into one, or a writable
+/// nested body (command substitution, compound statement) that names one
+/// keeps its prompt. Unparseable input and top-level statements without a
+/// segment form (compound statements, subshells) conservatively fall back to
+/// the plain name scan.
+pub fn command_may_write_agent_control_plane(command: &str) -> bool {
+    if !command_names_agent_control_plane(command) {
+        return false;
+    }
+    let Ok(facts) = crate::bash_ast::BashFacts::parse(command) else {
+        return true;
+    };
+    if facts.unrepresented_top_level_statements || facts.has_command_substitution {
+        return true;
+    }
+    let Some(top) = facts.top_level_segments() else {
+        return true;
+    };
+    if top.is_empty() || !top.iter().all(|segment| segment_reads_only(segment)) {
+        return true;
+    }
+    facts
+        .segments
+        .iter()
+        .filter(|segment| segment.is_nested)
+        .any(|segment| {
+            command_names_agent_control_plane(&segment.command_string())
+                && !segment_reads_only(segment)
         })
 }
 
@@ -2527,6 +2602,39 @@ mod tests {
             "cat \"unterminated",
         ] {
             assert!(!is_read_only_command(refused), "{refused}");
+        }
+    }
+
+    /// The control-plane name gate composes read-only members across a
+    /// compound command; writable or nested writers still count.
+    #[test]
+    fn control_plane_name_gate_composes_read_only_members() {
+        use super::{command_may_write_agent_control_plane, command_names_agent_control_plane};
+
+        assert!(command_names_agent_control_plane("ls .git/hooks"));
+        assert!(command_names_agent_control_plane("src/AGENTS.md"));
+        assert!(!command_names_agent_control_plane(".gitignore"));
+
+        for read_only in [
+            "ls .git/hooks",
+            "echo ok; ls .git/hooks 2>/dev/null | grep -v x",
+            "echo ok && cat .git/config",
+            "grep -rn AGENTS.md src/",
+        ] {
+            assert!(
+                !command_may_write_agent_control_plane(read_only),
+                "{read_only}"
+            );
+        }
+        for writer in [
+            "cp evil .git/config",
+            "echo ok; tee .git/hooks/pre-commit",
+            "echo ok; ls .git/hooks | xargs rm",
+            "cat $(tee .git/config)",
+            "echo x > .git/hooks/pre-commit",
+            "echo .git/hooks \"unterminated",
+        ] {
+            assert!(command_may_write_agent_control_plane(writer), "{writer}");
         }
     }
 
