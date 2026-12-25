@@ -63,19 +63,18 @@ g.__CODESMITH_CLIENT_VERSION__ = __CODESMITH_CLIENT_VERSION__
   }
 }
 
+// `__TAURI__` is the Tauri global API (`app.withGlobalTauri`); the browser
+// preview runs without the shell and skips both native-chrome syncs below.
+type TauriInvoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>
+const invoke = (globalThis as { __TAURI__?: { core?: { invoke?: TauriInvoke } } }).__TAURI__?.core?.invoke
+
 // Native window chrome follows the app theme: the vendored theme presenter
 // writes the resolved scheme to `html[data-ds-theme-source]` (`light`, `dark`,
 // or `system`). That drives the CSS palette, but the macOS title bar follows the
 // window's NSAppearance and stays at the OS scheme until the shell overrides
 // it — a dark UI under a light OS showed a white title bar. Forward every
 // change; `system` clears the override so the bar follows macOS again.
-// `__TAURI__` is the Tauri global API (`app.withGlobalTauri`); the browser
-// preview runs without the shell and skips the sync.
 {
-  type TauriGlobal = {
-    __TAURI__?: { core?: { invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> } }
-  }
-  const invoke = (globalThis as TauriGlobal).__TAURI__?.core?.invoke
   const sourceAttribute = 'data-ds-theme-source'
   let sent: string | null = null
   const syncNativeTheme = (): void => {
@@ -90,6 +89,44 @@ g.__CODESMITH_CLIENT_VERSION__ = __CODESMITH_CLIENT_VERSION__
   }
   new MutationObserver(syncNativeTheme).observe(document.documentElement, { attributeFilter: [sourceAttribute] })
   syncNativeTheme()
+}
+
+// The title bar's color follows the page. The shell's title bar is transparent
+// (`titleBarStyle: Transparent` in tauri.conf.json) and shows the window
+// background, which the shell paints from this sync: an opaque native title
+// bar is AppKit's material and takes no page color, so every theme but the
+// system grays showed a seam along the top edge. The presenter publishes the
+// computed body background to its own `meta[name="theme-color"]` after every
+// palette apply (its hook for the surrounding UI) and retracts the meta on
+// dispose; forward that value — `null` once retracted — and report a
+// translucent body background rather than guess an opaque match for it.
+{
+  const selector = 'meta[name="theme-color"]'
+  let sent: string | null | undefined
+  const opaqueRgb = (value: string): [number, number, number] | null => {
+    const match = /^rgba?\(\s*(\d+)[\s,]+(\d+)[\s,]+(\d+)(?:\s*[,/]\s*([\d.]+))?\s*\)$/.exec(value)
+    if (match === null) return null
+    const alpha = match[4] === undefined ? 1 : Number(match[4])
+    return alpha === 1 ? [Number(match[1]), Number(match[2]), Number(match[3])] : null
+  }
+  const syncNativeBackground = (): void => {
+    if (invoke === undefined) return
+    const content = document.head.querySelector<HTMLMetaElement>(selector)?.content ?? null
+    if (content === sent) return
+    sent = content
+    const rgb = content === null ? null : opaqueRgb(content)
+    if (content !== null && rgb === null) {
+      console.warn('codesmith desktop: theme-color is not an opaque rgb() color; the title bar keeps its color', content)
+      return
+    }
+    void invoke('set_window_background', { rgb }).catch((error: unknown) => {
+      console.warn('codesmith desktop: native window background sync failed', error)
+    })
+  }
+  new MutationObserver(syncNativeBackground).observe(document.head, {
+    childList: true, subtree: true, attributes: true, attributeFilter: ['content'],
+  })
+  syncNativeBackground()
 }
 
 // First-party plugin rows ride the module queue: the graph lists them, the

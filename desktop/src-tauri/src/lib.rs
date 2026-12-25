@@ -122,15 +122,33 @@ fn window_theme(theme: Option<&str>) -> Result<Option<tauri::Theme>, String> {
     }
 }
 
-/// Sync the native window appearance (the macOS title bar) with the resolved
-/// UI theme. The vendored theme presenter already projects the palette into
-/// CSS, but the title bar follows the app's NSAppearance, which keeps following
-/// the OS until this override lands — a dark UI under a light OS otherwise
-/// showed a white title bar beside the dark page.
+/// Sync the native window appearance (the macOS title bar's text and traffic
+/// lights) with the resolved UI theme. The vendored theme presenter already
+/// projects the palette into CSS, but the title bar follows the app's
+/// NSAppearance, which keeps following the OS until this override lands — a
+/// dark UI under a light OS otherwise showed a white title bar beside the dark
+/// page. The bar's own color is `set_window_background`'s.
 #[tauri::command]
 fn set_window_theme(window: tauri::WebviewWindow, theme: Option<String>) -> Result<(), String> {
     window
         .set_theme(window_theme(theme.as_deref())?)
+        .map_err(|err| err.to_string())
+}
+
+/// Paint the window background — what the macOS title bar shows through
+/// `titleBarStyle: Transparent` (tauri.conf.json) — with the page's resolved
+/// background as `[r, g, b]`; `None` returns to the system color. The
+/// appearance sync above only picks light or dark: an opaque native title bar
+/// is AppKit's material and ignores `NSWindow.backgroundColor` (verified on
+/// macOS 14), so a tinted palette — Solarized Light's cream, Catppuccin Mocha —
+/// never reached it and every theme but the system grays showed a seam along
+/// the top edge. The window alone: the webview paints its own page, and
+/// `WebviewWindow`'s variant would also drive wry's private `drawsBackground`
+/// key on it.
+#[tauri::command]
+fn set_window_background(window: tauri::Window, rgb: Option<[u8; 3]>) -> Result<(), String> {
+    window
+        .set_background_color(rgb.map(|[r, g, b]| tauri::window::Color(r, g, b, 255)))
         .map_err(|err| err.to_string())
 }
 
@@ -140,7 +158,7 @@ pub fn run() {
         // The native directory picker (`directoryPicker/pick`) uses the
         // dialog plugin's folder chooser; the bridge holds the AppHandle.
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![set_window_theme])
+        .invoke_handler(tauri::generate_handler![set_window_theme, set_window_background])
         .setup(|app| {
             #[cfg(target_os = "macos")]
             set_dock_icon();
