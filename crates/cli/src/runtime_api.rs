@@ -6099,7 +6099,10 @@ mod tests {
         let prompted = turn("fix the dashboard", now);
         store.save_item(&item(&prompted.id, TurnItemKind::UserMessage))?;
         store.save_turn(&prompted)?;
-        let compaction = turn("Manual context compaction", now + chrono::Duration::seconds(1));
+        let compaction = turn(
+            "Manual context compaction",
+            now + chrono::Duration::seconds(1),
+        );
         store.save_item(&item(&compaction.id, TurnItemKind::ContextCompaction))?;
         store.save_turn(&compaction)?;
 
