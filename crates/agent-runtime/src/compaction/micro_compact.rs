@@ -37,7 +37,11 @@ const DEFAULT_MICRO_COMPACT_TOOL_NAMES: &[&str] = &[
 ];
 
 /// Compiled fallback for the placeholder text.
-const DEFAULT_CLEARED_PLACEHOLDER: &str = "[tool result cleared for context economy]";
+pub const DEFAULT_CLEARED_PLACEHOLDER: &str = "[tool result cleared for context economy]";
+/// Placeholder older CodeSmith versions wrote; replays recognize it so an old
+/// cleared result still reads as cleared, not as the tool's own output.
+const EARLIER_CLEARED_PLACEHOLDER: &str =
+    "[result cleared by an earlier CodeSmith version; re-run the tool to see it again]";
 /// Compiled fallback for the time trigger (60-minute threshold).
 const DEFAULT_TIME_TRIGGER_GAP_SECS: u64 = 3600;
 
@@ -141,6 +145,22 @@ pub fn is_micro_compactable_tool(name: &str) -> bool {
         .micro_compactable_tools
         .iter()
         .any(|t| t == name)
+}
+
+/// Whether a stored tool result's content is a micro-compaction placeholder —
+/// the published policy's text, the compiled default, or an earlier version's
+/// — rather than the tool's own output. `keep_head_chars`/`keep_tail_chars`
+/// wrap the placeholder in kept head/tail text, so the match looks inside the
+/// content.
+pub fn is_cleared_tool_result(content: &str) -> bool {
+    let policy_placeholder = policy_read().cleared_placeholder;
+    [
+        policy_placeholder.as_str(),
+        DEFAULT_CLEARED_PLACEHOLDER,
+        EARLIER_CLEARED_PLACEHOLDER,
+    ]
+    .into_iter()
+    .any(|placeholder| !placeholder.is_empty() && content.contains(placeholder))
 }
 
 // === sweep rules: the "sweep before move" dispatch =========================
@@ -729,6 +749,29 @@ mod tests {
         assert!(is_micro_compactable_tool("web_fetch"));
         assert!(!is_micro_compactable_tool("agent_open"));
         assert!(!is_micro_compactable_tool("unknown_tool"));
+    }
+
+    #[test]
+    fn cleared_tool_results_are_recognized_across_placeholder_forms() {
+        let _guard = policy_test_lock();
+        let bare = DEFAULT_CLEARED_PLACEHOLDER;
+        assert!(is_cleared_tool_result(bare));
+        assert!(is_cleared_tool_result(&format!("head\n{bare}\ntail")));
+        assert!(is_cleared_tool_result(EARLIER_CLEARED_PLACEHOLDER));
+        assert!(!is_cleared_tool_result("file body"));
+        assert!(!is_cleared_tool_result(""));
+
+        use codesmith_agent::policy::{PolicyKind, publish_policies};
+        use std::collections::HashMap;
+        let mut set = HashMap::new();
+        set.insert(
+            PolicyKind::CompactPolicy,
+            serde_json::json!({ "cleared_placeholder": "[gone]" }),
+        );
+        publish_policies(set);
+        assert!(is_cleared_tool_result("[gone]"));
+        assert!(!is_cleared_tool_result("file body"));
+        codesmith_agent::policy::clear_published_policies();
     }
 
     #[test]

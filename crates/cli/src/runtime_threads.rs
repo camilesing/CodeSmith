@@ -60,6 +60,7 @@ use crate::models::{ContentBlock, Message, SystemPrompt, Usage};
 use crate::task_manager::wrap_task_manager;
 use crate::tools::plan::new_shared_plan_state;
 use crate::tools::todo::new_shared_todo_list;
+use codesmith_agent_runtime::compaction::micro_compact::is_cleared_tool_result;
 use codesmith_agent_runtime::engine::RUNTIME_EVENT_PREFIX;
 use codesmith_agent_runtime::ops::{Op, TurnPosture};
 use codesmith_agent_runtime::tool_state::goal::{
@@ -3111,8 +3112,9 @@ pub fn overlay_thread_with_session(thread: &mut ThreadRecord, meta: &SessionMeta
 ///
 /// History is read fresh from the session on every call, so there is no
 /// imported copy to go stale. `runtime` supplies the thread's runtime-only
-/// state and any turns the session does not hold yet — an in-flight turn, or
-/// one whose write-back failed.
+/// state, any turns the session does not hold yet — an in-flight turn, or one
+/// whose write-back failed — and the durable tool items that restore results
+/// micro-compaction cleared out of the transcript.
 pub fn project_saved_session_detail(
     session: &SavedSession,
     runtime: Option<ThreadDetail>,
@@ -3125,6 +3127,34 @@ pub fn project_saved_session_detail(
     let at = session.metadata.updated_at;
     let session_id = session.metadata.id.clone();
     let results = collect_tool_results(&session.messages);
+    // Micro-compaction rewrites old tool results in the saved transcript to a
+    // placeholder, but the runtime item records the tool's own result
+    // durably. Completed turns project from the session, so a cleared result
+    // would otherwise lose its output (the desktop's changed-files card read
+    // +0 -0 for an edit whose diff the placeholder replaced). Keep the
+    // durable tool items as match candidates and restore the result of the
+    // call each one belongs to.
+    let mut durable_tools: Vec<(&TurnItemRecord, bool)> = runtime
+        .as_ref()
+        .map(|runtime| {
+            runtime
+                .items
+                .iter()
+                .filter(|item| {
+                    matches!(
+                        item.kind,
+                        TurnItemKind::ToolCall
+                            | TurnItemKind::FileChange
+                            | TurnItemKind::CommandExecution
+                    ) && matches!(
+                        item.status,
+                        TurnItemLifecycleStatus::Completed | TurnItemLifecycleStatus::Failed
+                    )
+                })
+                .map(|item| (item, false))
+                .collect()
+        })
+        .unwrap_or_default();
     let mut projected: Vec<ProjectedTurn> = Vec::new();
     let mut open: Option<ProjectedTurn> = None;
     for message in &session.messages {
@@ -3184,7 +3214,24 @@ pub fn project_saved_session_detail(
                     id, name, input, ..
                 }
                 | ContentBlock::ServerToolUse { id, name, input } => {
-                    let (content, is_error) = results.get(id).cloned().unwrap_or_default();
+                    let (mut content, is_error) = results.get(id).cloned().unwrap_or_default();
+                    // Pair the call with its durable runtime item in call
+                    // order (the same call can repeat across turns) and
+                    // restore a micro-compacted result from that record.
+                    if let Some(index) = durable_tools.iter().position(|entry| {
+                        !entry.1 && runtime_tool_item_matches(entry.0, name, input)
+                    }) {
+                        durable_tools[index].1 = true;
+                        if is_cleared_tool_result(&content)
+                            && let Some(detail) = durable_tools[index]
+                                .0
+                                .detail
+                                .as_deref()
+                                .filter(|detail| !detail.is_empty())
+                        {
+                            content = detail.to_string();
+                        }
+                    }
                     let mut item = projected_item(
                         tool_kind_for_name(name),
                         summarize_text(&format!("{name}: {content}"), SUMMARY_LIMIT),
@@ -6493,6 +6540,27 @@ fn tool_kind_for_name(name: &str) -> TurnItemKind {
     TurnItemKind::ToolCall
 }
 
+/// Whether `item` is the durable record of the tool call `name` with `input`:
+/// the same mapped kind, the same argument object, and the tool name its
+/// summary opens with (`<name>: …` for a result, `<name> failed: …` for an
+/// error).
+fn runtime_tool_item_matches(item: &TurnItemRecord, name: &str, input: &Value) -> bool {
+    item.kind == tool_kind_for_name(name)
+        && item
+            .metadata
+            .as_ref()
+            .and_then(|metadata| metadata.get("arguments"))
+            == Some(input)
+        && runtime_tool_item_name(item) == Some(name)
+}
+
+/// The tool name a durable tool item's summary opens with (`<name>: …` for a
+/// result, `<name> failed: …` for an error), when it carries one.
+fn runtime_tool_item_name(item: &TurnItemRecord) -> Option<&str> {
+    let (prefix, _) = item.summary.split_once(": ")?;
+    Some(prefix.strip_suffix(" failed").unwrap_or(prefix))
+}
+
 /// One sub-agent rebind hint extracted from a thread's persisted event
 /// timeline (issue #128). When the REPL resumes a session that was
 /// mid-fanout, the in-transcript card stack is empty — these hints let the
@@ -6990,6 +7058,133 @@ pub(crate) mod tests {
         assert_eq!(
             detail.thread.latest_turn_id,
             detail.turns.last().map(|t| t.id.clone())
+        );
+    }
+
+    /// Found in the desktop (`thr_3331a55a`): micro-compaction rewrote an
+    /// `edit_file` result in the saved transcript to its placeholder, so the
+    /// projected `file_change` item carried no diff and the changed-files
+    /// card counted +0 -0. The durable runtime item still holds the diff; the
+    /// projection restores the result of the call it matches.
+    #[test]
+    fn saved_session_projection_restores_a_micro_compacted_tool_result() {
+        let input = json!({
+            "path": "frontend/src/views/system/semantic/SuggestionPanel.vue",
+            "search": "old",
+            "replace": "new",
+        });
+        let diff = "--- a/frontend/src/views/system/semantic/SuggestionPanel.vue\n\
++++ b/frontend/src/views/system/semantic/SuggestionPanel.vue\n\
+@@ -1 +1 @@\n\
+-old\n\
++new\n\
+Replaced 1 occurrence in frontend/src/views/system/semantic/SuggestionPanel.vue";
+        let messages = vec![
+            Message {
+                role: "user".to_string(),
+                content: vec![ContentBlock::Text {
+                    text: "fix the panel".to_string(),
+                    cache_control: None,
+                }],
+            },
+            Message {
+                role: "assistant".to_string(),
+                content: vec![ContentBlock::ToolUse {
+                    id: "call_edit".to_string(),
+                    name: "edit_file".to_string(),
+                    input: input.clone(),
+                    caller: None,
+                }],
+            },
+            Message {
+                role: "user".to_string(),
+                content: vec![ContentBlock::ToolResult {
+                    tool_use_id: "call_edit".to_string(),
+                    content: "[tool result cleared for context economy]".to_string(),
+                    is_error: None,
+                    content_blocks: None,
+                }],
+            },
+            Message {
+                role: "assistant".to_string(),
+                content: vec![ContentBlock::Text {
+                    text: "done".to_string(),
+                    cache_control: None,
+                }],
+            },
+        ];
+        let session = codesmith_session::store::create_saved_session_with_id_and_mode(
+            "sess_cleared".to_string(),
+            &messages,
+            "test-model",
+            std::path::Path::new("/tmp/projected"),
+            0,
+            None,
+            Some("agent"),
+        );
+        // The runtime turn ended before the session's last write-back, so the
+        // projection treats it as completed and reads the turn from the
+        // session — the runtime item is not appended as a live item.
+        let ended = session.metadata.updated_at - chrono::Duration::seconds(1);
+        let runtime = ThreadDetail {
+            thread: sample_thread("sess_cleared"),
+            turns: vec![TurnRecord {
+                schema_version: CURRENT_RUNTIME_SCHEMA_VERSION,
+                id: "turn_runtime".to_string(),
+                thread_id: "sess_cleared".to_string(),
+                status: RuntimeTurnStatus::Completed,
+                input_summary: "fix the panel".to_string(),
+                created_at: ended,
+                started_at: Some(ended),
+                ended_at: Some(ended),
+                duration_ms: Some(0),
+                usage: None,
+                error: None,
+                end_reason: None,
+                item_ids: vec!["item_edit".to_string()],
+                steer_count: 0,
+                tool_catalog: None,
+                base_url: None,
+                model: None,
+            }],
+            items: vec![TurnItemRecord {
+                schema_version: CURRENT_RUNTIME_SCHEMA_VERSION,
+                id: "item_edit".to_string(),
+                turn_id: "turn_runtime".to_string(),
+                kind: TurnItemKind::FileChange,
+                status: TurnItemLifecycleStatus::Completed,
+                summary: format!("edit_file: {diff}"),
+                detail: Some(diff.to_string()),
+                metadata: Some(json!({ "arguments": input })),
+                artifact_refs: Vec::new(),
+                started_at: Some(ended),
+                ended_at: Some(ended),
+            }],
+            queue: Vec::new(),
+            latest_seq: 0,
+            turn_usages: Vec::new(),
+        };
+
+        let detail = project_saved_session_detail(&session, Some(runtime));
+        assert_eq!(
+            detail.turns.len(),
+            1,
+            "the completed runtime turn is not re-added as live"
+        );
+        let edit = detail
+            .items
+            .iter()
+            .find(|item| item.kind == TurnItemKind::FileChange)
+            .expect("projected edit item");
+        assert_eq!(
+            edit.detail.as_deref(),
+            Some(diff),
+            "the durable diff replaces the cleared placeholder"
+        );
+        assert!(
+            edit.summary.starts_with("edit_file: --- "),
+            "the summary carries the restored result: {}",
+            edit.summary
         );
     }
 
