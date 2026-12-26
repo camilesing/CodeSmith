@@ -454,6 +454,7 @@ fn compound_read_only_command_naming_the_control_plane_keeps_the_sandbox_auto() 
         "echo \"== hooks ==\"; ls .git/hooks; tee .git/hooks/pre-commit",
         "echo \"== hooks ==\"; echo x > .git/hooks/pre-commit",
         "ls .git/hooks | xargs rm",
+        "cat $(ls .git/hooks | xargs rm)",
         "cat $(tee .git/config)",
     ] {
         assert_eq!(

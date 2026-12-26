@@ -1831,14 +1831,20 @@ pub fn command_may_write_agent_control_plane(command: &str) -> bool {
     if top.is_empty() || !top.iter().all(|segment| segment_reads_only(segment)) {
         return true;
     }
-    facts
+    // The nested bodies get the top level's rule as one group: a
+    // control-plane name anywhere among them makes every member a writer
+    // unless all only read. Judged per segment, `$(ls .git/hooks | xargs rm)`
+    // named the plane through its reader and wrote through the pipe's next
+    // stage, and so rode the auto-allow.
+    let nested = facts
         .segments
         .iter()
         .filter(|segment| segment.is_nested)
-        .any(|segment| {
-            command_names_agent_control_plane(&segment.command_string())
-                && !segment_reads_only(segment)
-        })
+        .collect::<Vec<_>>();
+    nested
+        .iter()
+        .any(|segment| command_names_agent_control_plane(&segment.command_string()))
+        && !nested.iter().all(|segment| segment_reads_only(segment))
 }
 
 /// Check if a path escapes the workspace
@@ -2620,6 +2626,7 @@ mod tests {
             "echo ok; ls .git/hooks 2>/dev/null | grep -v x",
             "echo ok && cat .git/config",
             "grep -rn AGENTS.md src/",
+            "cat $(ls .git/hooks | grep -v '\\.sample$')",
         ] {
             assert!(
                 !command_may_write_agent_control_plane(read_only),
@@ -2630,6 +2637,8 @@ mod tests {
             "cp evil .git/config",
             "echo ok; tee .git/hooks/pre-commit",
             "echo ok; ls .git/hooks | xargs rm",
+            "cat $(ls .git/hooks | xargs rm)",
+            "echo $(ls .git/hooks | tee /tmp/hooks.txt)",
             "cat $(tee .git/config)",
             "echo x > .git/hooks/pre-commit",
             "echo .git/hooks \"unterminated",
