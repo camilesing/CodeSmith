@@ -229,6 +229,7 @@ fn step_session_catalog(home: &Path) -> Outcome {
 mod tests {
     use super::*;
     use codesmith_session::store::SavedSession;
+    use codesmith_state::SCHEMA_VERSION;
 
     fn saved(id: &str) -> SavedSession {
         serde_json::from_value(serde_json::json!({
@@ -304,7 +305,7 @@ mod tests {
         }
         // The adopted database carries the running schema and the catalog.
         let state = StateStore::open(Some(home.join("state.db"))).expect("state");
-        assert_eq!(state.user_version().expect("version"), 4);
+        assert_eq!(state.user_version().expect("version"), SCHEMA_VERSION);
         assert_eq!(
             state
                 .session_catalog()
