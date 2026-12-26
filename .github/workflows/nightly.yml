@@ -37,7 +37,11 @@ jobs:
             target: riscv64gc-unknown-linux-gnu
             binary: codesmith
             artifact_name: codesmith-linux-riscv64
-          - os: macos-latest
+          # The Intel pool, apart from the arm64 one: `macos-latest` is arm64
+          # (this target cross-compiled there), and a job that pool does not
+          # acquire within 15 minutes is cancelled before any step runs — as
+          # ten of twelve Nightly runs on main were, 2026-12-21…26.
+          - os: macos-26-intel
             target: x86_64-apple-darwin
             binary: codesmith
             artifact_name: codesmith-macos-x64

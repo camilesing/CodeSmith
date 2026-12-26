@@ -102,7 +102,9 @@ CODESMITH_VERSION=X.Y.Z CODESMITH_RELEASE_BASE_URL=http://127.0.0.1:8123/ npm ru
 Set `CODESMITH_VERSION` to the npm package version you are verifying for that local run.
 
 The Linux leg of the npm wrapper smoke runs in the same `npm-wrapper-smoke`
-job (PRs exercise it on `ubuntu-latest`; pushes add macOS and Windows).
+job (PRs exercise it on `ubuntu-latest`; pushes add macOS and Windows; the
+macOS leg runs on an Intel `macos-26-intel` runner, the hosted arm64 pool
+being capacity-constrained — the `test` job still covers it).
 
 After publishing, prove the release is visible in both registries:
 

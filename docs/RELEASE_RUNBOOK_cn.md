@@ -105,7 +105,9 @@ CODESMITH_VERSION=X.Y.Z CODESMITH_RELEASE_BASE_URL=http://127.0.0.1:8123/ npm ru
 包版本。
 
 npm 包装器冒烟的 Linux 腿在同一个 `npm-wrapper-smoke` 作业中运行
-（PR 在 `ubuntu-latest` 上执行；push 额外加上 macOS 和 Windows）。
+（PR 在 `ubuntu-latest` 上执行；push 额外加上 macOS 和 Windows；macOS 腿
+运行在 Intel 的 `macos-26-intel` runner 上——托管 arm64 池容量受限，
+arm64 仍由 `test` 作业覆盖）。
 
 发布之后，证明 release 在两个 registry 中均可见：
 
