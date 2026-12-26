@@ -38,8 +38,11 @@ const DEFAULT_MICRO_COMPACT_TOOL_NAMES: &[&str] = &[
 
 /// Compiled fallback for the placeholder text.
 pub const DEFAULT_CLEARED_PLACEHOLDER: &str = "[tool result cleared for context economy]";
-/// Placeholder older CodeSmith versions wrote; replays recognize it so an old
-/// cleared result still reads as cleared, not as the tool's own output.
+/// A drift placeholder the pass tests simulate
+/// (`trigger_does_not_latch_after_a_pass_and_drift_does_not_reclear`): no
+/// released version wrote it — the sweep has cleared to
+/// [`DEFAULT_CLEARED_PLACEHOLDER`] (or the policy's text) since the first
+/// commit — but a transcript carrying it reads as cleared all the same.
 const EARLIER_CLEARED_PLACEHOLDER: &str =
     "[result cleared by an earlier CodeSmith version; re-run the tool to see it again]";
 /// Compiled fallback for the time trigger (60-minute threshold).
