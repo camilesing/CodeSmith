@@ -1,0 +1,95 @@
+name: Re-run runner-starved jobs
+
+# The hosted macOS arm64 pool is capacity-constrained: a job it does not
+# acquire within 15 minutes is cancelled before any step runs ("The job was
+# not acquired by Runner of type hosted even after multiple attempts"). Up
+# to 2026-12-26 that had left 10 of 16 CI runs and 10 of 12 Nightly runs on
+# main red with no result at all for the lane. Actions has no job-level
+# retry, so this is it: once a `CI` or `Nightly` run completes, re-run the
+# jobs no runner ever picked up.
+#
+# What it does not re-run:
+#   * a job that ran and failed or timed out — nor anything of a run that
+#     holds one: that run is red for a real reason, and the fix arrives as
+#     a new push with a clean run;
+#   * a cancelled run — the `concurrency` group superseding an older push,
+#     or a hand cancel — nor any run a newer run of its workflow has
+#     superseded on its branch: a re-run there would cancel that newer one
+#     (a `cancel-in-progress` group cancels its in-progress run for a newly
+#     pending one) and build the older commit in its place;
+#   * one run more than twice: attempt 3 is the last, so a pool that stays
+#     starved still ends red instead of cycling.
+#
+# The token needs `actions: write` for the one re-run call, nothing else.
+
+on:
+  workflow_run:
+    workflows: ["CI", "Nightly"]
+    types: [completed]
+
+permissions:
+  actions: write
+
+jobs:
+  rerun:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Re-run the jobs no runner picked up
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_NAME: ${{ github.event.workflow_run.name }}
+          RUN_NUMBER: ${{ github.event.workflow_run.run_number }}
+          WORKFLOW_ID: ${{ github.event.workflow_run.workflow_id }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # A cancelled run is a superseded push or a hand cancel, not a
+          # failure to repair.
+          if [[ "${RUN_CONCLUSION}" != "failure" ]]; then
+            echo "${RUN_NAME} run ${RUN_ID} concluded ${RUN_CONCLUSION}; nothing to re-run"
+            exit 0
+          fi
+          if (( RUN_ATTEMPT >= 3 )); then
+            echo "::warning::${RUN_NAME} run ${RUN_ID} is still missing a runner on attempt ${RUN_ATTEMPT}; leaving it red"
+            exit 0
+          fi
+
+          # The newest run of this workflow on this branch wins: re-running an
+          # older one would cancel it (see the header).
+          superseded="$(gh api -X GET -f branch="${BRANCH}" -f per_page=1 \
+            "repos/${GITHUB_REPOSITORY}/actions/workflows/${WORKFLOW_ID}/runs" \
+            --jq '(.workflow_runs | length) > 0 and (.workflow_runs[0].run_number > '"${RUN_NUMBER}"')')"
+          if [[ "${superseded}" == "true" ]]; then
+            echo "${RUN_NAME} run ${RUN_ID} is superseded by a newer run on ${BRANCH}; leaving it"
+            exit 0
+          fi
+
+          # The latest attempt lists every job — a carried-over one keeps its
+          # result — so one read classifies the whole run. A job that ran has
+          # steps; one no runner picked up has none.
+          jobs_path="repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}/jobs?filter=latest&per_page=100"
+          ran_and_failed="$(gh api "${jobs_path}" \
+            --jq '[.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out")] | length')"
+          starved="$(gh api "${jobs_path}" \
+            --jq '[.jobs[] | select(.conclusion == "cancelled" and (.steps | length) == 0)] | length')"
+
+          if (( ran_and_failed > 0 )); then
+            echo "${RUN_NAME} run ${RUN_ID} has ${ran_and_failed} job(s) that ran and failed; a real failure is not retried"
+            exit 0
+          fi
+          if (( starved == 0 )); then
+            echo "${RUN_NAME} run ${RUN_ID} has no job cancelled before it started; nothing to re-run"
+            exit 0
+          fi
+
+          echo "Re-running ${starved} starved job(s) of ${RUN_NAME} run ${RUN_ID} (attempt ${RUN_ATTEMPT})"
+          # Re-runs every job of the run that did not succeed — here exactly
+          # the starved ones; the rest carry their results over.
+          gh api --method POST \
+            "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}/rerun-failed-jobs"

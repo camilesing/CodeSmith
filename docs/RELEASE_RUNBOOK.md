@@ -66,6 +66,12 @@ Linux workspace tests and the Linux npm-wrapper smoke run in GitHub Actions
 `ubuntu-latest` alongside macOS and Windows). Linux clippy and fmt have
 their own GitHub carrier in the `lint` job on `ubuntu-latest`.
 
+A macOS job the hosted arm64 pool does not acquire within 15 minutes is
+cancelled before any step runs — a capacity shortfall, not a failure.
+`.github/workflows/rerun-starved.yml` re-runs such jobs once their run
+completes, at most twice per run; a job that ran and failed, a run holding
+one, and a cancelled or superseded run are left alone.
+
 Every CI lane builds with the toolchain pinned in `rust-toolchain.toml`:
 the `dtolnay/rust-toolchain` step only supplies rustup, and rustup resolves
 that pin for each later cargo/rustc step (installing it on first use), so

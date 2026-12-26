@@ -69,6 +69,11 @@ Linux 工作区测试和 Linux npm 包装器冒烟由 GitHub Actions 承载
 在 `ubuntu-latest` 上与 macOS、Windows 一同运行）。Linux 的 clippy 和
 fmt 有独立的 GitHub 承载方：`lint` 作业在 `ubuntu-latest` 上运行。
 
+托管 arm64 池 15 分钟内未分配 runner 的 macOS 作业会在任何步骤执行前被
+取消——这是容量不足，不是失败。`.github/workflows/rerun-starved.yml`
+会在该次运行结束后重跑这类作业，每次运行最多两次；运行过且失败的作业、
+持有此类失败的运行、以及被取消或被取代的运行都不碰。
+
 所有 CI 车道都用 `rust-toolchain.toml` 钉住的工具链构建：
 `dtolnay/rust-toolchain` 步骤只提供 rustup，后续每个 cargo/rustc
 步骤由 rustup 解析该钉住版本（首次使用时自动安装），因此本地与
