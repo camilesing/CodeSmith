@@ -1339,10 +1339,13 @@ mod tests {
             "unexpected error kind: {err:?}"
         );
         // The box keeps the source chain: the OS-level refusal is visible
-        // past reqwest's category ("error sending request").
+        // past reqwest's category ("error sending request"). Its wording is
+        // the platform's — "Connection refused" on Unix, WSAECONNREFUSED's
+        // own text on Windows — so the leaf is pinned by the "(os error N)"
+        // suffix `io::Error` prints everywhere.
         let rendered = err.to_string();
         assert!(
-            rendered.contains("Connection refused"),
+            rendered.contains("os error"),
             "the cause must survive the box: {rendered}"
         );
     }
