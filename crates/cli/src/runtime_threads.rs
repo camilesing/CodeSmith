@@ -4035,6 +4035,42 @@ impl RuntimeThreadManager {
         Ok(EnqueueResponse::Queued { item })
     }
 
+    /// Drain the queue once a turn ended. The drain only runs on a loaded
+    /// engine, and a `worker_model` PATCH that landed mid-turn retired this
+    /// one at the turn's end (`retire_at_turn_end`): with a prompt parked,
+    /// the engine is rebuilt first — the next turn reads the new model
+    /// either way — so the prompt starts now instead of waiting for the
+    /// next enqueue or watcher. `ensure_engine_loaded` spawns this very
+    /// monitor, so awaiting it here would make the monitor's future
+    /// recursive and no longer `Send` (`spawn_supervised`'s bound); the load
+    /// runs on the blocking pool with its awaits driven from there, and
+    /// this monitor awaits only the join.
+    async fn drain_after_turn(&self, thread_id: &str) {
+        if self.active.lock().await.engines.contains_key(thread_id) {
+            self.drain_queue(thread_id).await;
+            return;
+        }
+        let thread = match self.get_thread(thread_id).await {
+            Ok(thread) if !thread.queue.is_empty() => thread,
+            _ => return,
+        };
+        let manager = Arc::new(self.clone());
+        let reloaded = tokio::task::spawn_blocking(move || {
+            tokio::runtime::Handle::current().block_on(manager.ensure_engine_loaded(&thread))
+        })
+        .await
+        .unwrap_or_else(|err| Err(anyhow::anyhow!("engine rebuild task failed: {err}")));
+        if let Err(err) = reloaded {
+            tracing::warn!(
+                target: "codesmith_runtime_threads",
+                thread = %thread_id,
+                "worker-model retirement: engine rebuild for the parked queue failed: {err:#}"
+            );
+            return;
+        }
+        self.drain_queue(thread_id).await;
+    }
+
     /// Start the queue's head as a turn if the thread is idle. Runs when a
     /// turn ends and after an enqueue — never at engine load, so a restored
     /// queue waits for the next activity (resume-idle). One item per call:
@@ -4936,7 +4972,7 @@ impl RuntimeThreadManager {
                     }
                     // The claim is released (any outcome); queued prompts
                     // may start now, one per turn.
-                    self.drain_queue(thread.id.as_str()).await;
+                    self.drain_after_turn(thread.id.as_str()).await;
                 }
                 // A decision the engine is blocked on, with no runtime turn to
                 // route it to: answer fail-closed rather than leave the engine
@@ -8595,6 +8631,116 @@ Replaced 1 occurrence in frontend/src/views/system/semantic/SuggestionPanel.vue"
             "a PATCH naming no field is still refused"
         );
 
+        Ok(())
+    }
+
+    /// Answers the first `SendMessage` with `TurnStarted` and holds its
+    /// `TurnComplete` until `release` fires, so a test can land a change
+    /// mid-turn; every later send completes at once, as `answer_every_send`.
+    async fn hold_first_turn(
+        mut rx_op: tokio::sync::mpsc::Receiver<Op>,
+        tx_event: tokio::sync::mpsc::Sender<EngineEvent>,
+        release: tokio::sync::oneshot::Receiver<()>,
+    ) {
+        let mut release = Some(release);
+        while let Some(op) = rx_op.recv().await {
+            if !matches!(op, Op::SendMessage { .. }) {
+                continue;
+            }
+            let _ = tx_event
+                .send(EngineEvent::TurnStarted {
+                    turn_id: "engine_turn".to_string(),
+                    synthesized: false,
+                })
+                .await;
+            if let Some(release) = release.take() {
+                let _ = release.await;
+            }
+            let _ = tx_event
+                .send(EngineEvent::TurnComplete {
+                    usage: Usage::default(),
+                    status: TurnOutcomeStatus::Completed,
+                    error: None,
+                    end_reason: None,
+                    tool_catalog: None,
+                    base_url: None,
+                    reported_model: None,
+                    failed_attempts: Vec::new(),
+                })
+                .await;
+        }
+    }
+
+    /// A `worker_model` PATCH that lands mid-turn retires the engine when
+    /// the turn ends. A prompt parked behind that turn used to wait on the
+    /// retirement too: the drain after the turn found no loaded engine
+    /// ("Thread engine not loaded") and the prompt sat in the inbox until
+    /// the next enqueue. The drain now rebuilds the engine first, so the
+    /// parked prompt starts on the one that reads the new model.
+    #[tokio::test]
+    async fn a_worker_model_patch_mid_turn_keeps_the_parked_prompt_running() -> Result<()> {
+        let _home = ScratchHome::mount();
+        let manager = test_manager(test_runtime_dir())?;
+        let thread = attachment_thread(&manager).await?;
+        let harness = install_mock_engine(&manager, &thread.id).await;
+        let retired = harness.handle.clone();
+        let (release, released) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(hold_first_turn(
+            harness.rx_op,
+            harness.tx_event.clone(),
+            released,
+        ));
+
+        let first = manager
+            .start_turn(&thread.id, plain_start_turn("first"))
+            .await?;
+        manager
+            .enqueue(&thread.id, plain_enqueue("queued A", None))
+            .await?;
+        manager
+            .update_thread(
+                &thread.id,
+                UpdateThreadRequest {
+                    worker_model: Some("gamma".to_string()),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        {
+            let active = manager.active.lock().await;
+            assert!(
+                active
+                    .engines
+                    .get(&thread.id)
+                    .is_some_and(|state| state.retire_at_turn_end),
+                "the retirement waits for the running turn"
+            );
+        }
+        release
+            .send(())
+            .map_err(|_| anyhow::anyhow!("the held turn's reader is gone"))?;
+
+        wait_for_terminal_turn(&manager, &first.id, Duration::from_secs(5)).await?;
+        // The retired engine is rebuilt (a different one) and the parked
+        // prompt is launched on it: its claim is the thread's active turn
+        // and the queue is empty.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            {
+                let active = manager.active.lock().await;
+                if let Some(state) = active.engines.get(&thread.id)
+                    && !Arc::ptr_eq(&state.engine.rx_event, &retired.rx_event)
+                    && state.active_turn.is_some()
+                    && state.queue.is_empty()
+                {
+                    break;
+                }
+            }
+            if Instant::now() >= deadline {
+                bail!("the parked prompt never started after the retirement");
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
         Ok(())
     }
 
