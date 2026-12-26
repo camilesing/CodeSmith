@@ -6776,7 +6776,8 @@ mod tests {
     /// #562 / whalescale#256 — `PATCH /v1/threads/{id}` accepts the new
     /// fields (allow_shell, trust_mode, auto_approve, model, mode, title,
     /// system_prompt). Each is independently optional; an empty string clears
-    /// `title` / `system_prompt` back to None.
+    /// `title` / `system_prompt` back to None, and a blank `model` restores
+    /// the runtime's default.
     #[tokio::test]
     async fn patch_thread_accepts_extended_field_set() -> Result<()> {
         let (addr, _runtime_threads, handle) = spawn_test_server().await?;
@@ -6853,14 +6854,19 @@ mod tests {
             .unwrap();
         assert_eq!(empty.status(), StatusCode::BAD_REQUEST);
 
-        // Empty model is rejected (validation).
-        let bad_model = client
+        // A blank model is not refused either: it restores the runtime's
+        // default (the desktop's "follow the global setting").
+        let cleared_model: serde_json::Value = client
             .patch(format!("http://{addr}/v1/threads/{thread_id}"))
             .json(&json!({ "model": "  " }))
             .send()
             .await
+            .unwrap()
+            .error_for_status()?
+            .json()
+            .await
             .unwrap();
-        assert_eq!(bad_model.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(cleared_model["model"], DEFAULT_TEXT_MODEL);
 
         handle.abort();
         Ok(())
