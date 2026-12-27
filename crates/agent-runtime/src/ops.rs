@@ -41,7 +41,9 @@ pub struct TurnPosture {
     /// `tools.include`). `None` means the turn may use the normal tool set.
     pub allowed_tools: Option<Vec<String>>,
     /// Tool denylist, applied after `allowed_tools`. Empty means no
-    /// exclusion.
+    /// exclusion. A listed name is kept out of the model-visible catalog, and
+    /// the CLI host's dispatch composition point removes it from the turn's
+    /// registry too, so a call to it is refused rather than run.
     pub blocked_tools: Vec<String>,
 }
 

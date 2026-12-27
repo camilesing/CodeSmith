@@ -312,6 +312,13 @@ pub fn status_line(state: &ReplState) -> String {
         env!("CODESMITH_BUILD_VERSION"),
         &state.settings.status_icons,
     );
+    // `/simple`: one trailing marker, in the same slot shape as the user's
+    // `/statusline` text — after the fixed segments, so the in-place mode
+    // relabel (`bindings.rs` matches the mode segment by string) is untouched.
+    if state.solo_mode {
+        line.push_str(&" │ ".dimmed().to_string());
+        line.push_str(&"simple".yellow().to_string());
+    }
     // `/statusline <command>`: the user's own segment, refreshed by the REPL
     // loop (this renderer stays synchronous and never spawns anything).
     if let Some(text) = state.statusline_text.as_deref() {

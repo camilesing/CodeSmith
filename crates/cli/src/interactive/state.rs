@@ -88,6 +88,12 @@ pub struct ReplState {
     pub active_blocked_tools: Option<Vec<String>>,
     /// Name of the active preset tier (simple | full | experiment | ... | diy).
     pub active_preset: Option<String>,
+    /// `/simple`: one agent does everything. `true` adds [`Self::SOLO_BLOCKED_TOOLS`]
+    /// to every turn's denylist ([`Self::effective_blocked_tools`]): the
+    /// sub-agent family leaves the catalog and the registry, so a call to it
+    /// is refused, not run. Lives for the REPL process only — never persisted,
+    /// never restored by `/resume`.
+    pub solo_mode: bool,
     /// Authoritative API conversation (mirrors engine `SessionUpdated`).
     pub api_messages: Arc<Vec<Message>>,
     pub system_prompt: Option<SystemPrompt>,
@@ -436,6 +442,7 @@ impl ReplState {
             active_allowed_tools: None,
             active_blocked_tools: None,
             active_preset: None,
+            solo_mode: false,
             api_messages: Arc::new(Vec::new()),
             system_prompt: None,
             is_loading: false,
@@ -591,6 +598,11 @@ impl ReplState {
             // their tools without prompting for each one. Its workers' shell
             // is the mode's (`AppMode::shell_allowed`), like every mode's.
             self.approval_mode = ApprovalMode::Auto;
+            // The mode routes work to worker sub-agents, so the one-agent
+            // posture cannot survive entering it (`cmd_simple` leaves the
+            // mode first rather than start there). The posture sync at the
+            // end of this method carries the un-blocked list.
+            self.solo_mode = false;
         } else if leaving_coordinator {
             // Restore the config-derived approval posture rather than
             // hardcoding Suggest — a user with `approval_policy = "auto"`
@@ -800,6 +812,41 @@ impl ReplState {
         self.running_agents().count()
     }
 
+    /// The model-facing tools `/simple` takes away: everything
+    /// `with_subagent_tools` registers, i.e. every surface that starts a
+    /// child agent turn — the `workflow` script drives children through the
+    /// same one-shot path as `agent_run`. Not listed, by design:
+    /// `rlm_eval`'s `sub_query_batch` (one-shot light-tier completions, no
+    /// tool loop) and `team_*` / `send_message` (they message other
+    /// sessions; they spawn nothing).
+    pub const SOLO_BLOCKED_TOOLS: &'static [&'static str] = &[
+        "agent_open",
+        "agent_spawn",
+        "agent_run",
+        "agent_eval",
+        "agent_close",
+        "tool_agent",
+        "workflow",
+    ];
+
+    /// The denylist every turn runs under: the preset's `tools.exclude`, plus
+    /// [`Self::SOLO_BLOCKED_TOOLS`] while `/simple` is on. The one source the
+    /// posture op, `build_engine_config`, and `submit` read — so turning
+    /// `/simple` on never drops a preset exclusion, and turning it off
+    /// restores exactly what the preset says.
+    #[must_use]
+    pub fn effective_blocked_tools(&self) -> Vec<String> {
+        let mut blocked = self.active_blocked_tools.clone().unwrap_or_default();
+        if self.solo_mode {
+            blocked.extend(
+                Self::SOLO_BLOCKED_TOOLS
+                    .iter()
+                    .map(|name| (*name).to_string()),
+            );
+        }
+        blocked
+    }
+
     /// Apply a preset tier's live dials (mode, tool allow/deny lists) —
     /// the `ReplState` mirror of `presets::apply_at_startup`. Returns the
     /// name applied — a former tier name (`middle`) resolves to the tier —
@@ -990,7 +1037,7 @@ pub fn build_engine_config(state: &ReplState, config: &Config) -> anyhow::Result
         worktree_state: crate::tools::worktree::new_shared_worktree_session_state(),
         max_spawn_depth: config.max_spawn_depth(),
         allowed_tools: state.active_allowed_tools.clone(),
-        blocked_tools: state.active_blocked_tools.clone().unwrap_or_default(),
+        blocked_tools: state.effective_blocked_tools(),
         network_policy: Some(config.network_policy_decider()),
         snapshots_enabled: config.snapshots_config().is_enabled(),
         snapshots_max_workspace_bytes: config

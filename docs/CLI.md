@@ -179,6 +179,19 @@ this fork's users asked for. The ones worth knowing:
   sub-agent per unit (`agent_open`, with `git worktree add` for units that
   would touch the same files) and reports each unit with the command that
   verified it.
+- **`/simple [off|<task>]`** is the one-agent posture: the sub-agent family
+  (`agent_open`, `agent_spawn`, `agent_run`, `agent_eval`, `agent_close`,
+  `tool_agent`, `workflow`) leaves the tool surface until `/simple off`, and
+  a call to one of them is refused rather than run; `/subtask` and `/batch`
+  are refused at the command. With a task argument the switch and the task
+  reach the model as one message ("work alone" plus the task); without one
+  nothing is sent. It lasts for the REPL process only (not saved, not
+  restored by `/resume`), it is a loud no-op where sub-agents are already off
+  (the `simple` preset, `[features] subagents = false`), and it leaves
+  coordinator mode on the way in. The status line ends in `simple` while it
+  is on. Not the `simple` preset and not the `is_simple` output style: those
+  are dials, this is a switch on top of the current dials. See
+  [SUBAGENTS.md](SUBAGENTS.md#concurrency-cap).
 - **Fan-out is the default from `full` up.** The `subagent_fanout` feature
   flag (off in `simple`, on in `full` and `experiment`) makes the prompt
   advocate splitting work across sub-agents and routing investigative file
@@ -189,7 +202,8 @@ this fork's users asked for. The ones worth knowing:
   system prompt carries a `## Sub-Agent Fan-Out` section, and in Agent and
   Yolo mode a turn that has made six read-only calls of its own gets a runtime
   nudge, even when it also opened a child. `codesmith --disable subagent_fanout`
-  (or `[features] subagent_fanout = false`) turns it off; see
+  (or `[features] subagent_fanout = false`) turns that guidance off, and
+  `/simple` removes the tools it points at; see
   [CONFIGURATION.md](CONFIGURATION.md#feature-flags).
 - **`/pr <number|url>`** fetches a GitHub pull request through `gh` — title,
   body, branches, and a truncated diff — into the prompt as an editable

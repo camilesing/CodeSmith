@@ -664,6 +664,35 @@ impl HostServices for super::EngineHost {
                 }
             }
         }
+        // Turn denylist (preset `tools.exclude`, command frontmatter,
+        // `/simple`): removed from the registry on the same terms. The catalog
+        // filter below only keeps the name out of the request, and the turn
+        // loop resolves a call from the registry — so without this a call the
+        // model emits anyway ran, hidden or not. It is now refused the way an
+        // unknown tool is. Matched the way `apply_tool_selection` matches
+        // (trimmed, case-insensitive).
+        let blocked_names: std::collections::HashSet<String> = config
+            .blocked_tools
+            .iter()
+            .map(|name| name.trim().to_ascii_lowercase())
+            .collect();
+        if let Some(ref mut tool_registry) = tool_registry
+            && !blocked_names.is_empty()
+        {
+            let hit: Vec<String> = tool_registry
+                .names()
+                .into_iter()
+                .filter(|name| blocked_names.contains(&name.to_ascii_lowercase()))
+                .map(str::to_string)
+                .collect();
+            for name in &hit {
+                tool_registry.remove_tool(name);
+                tracing::debug!(
+                    target: "codesmith_capabilities",
+                    "tool '{name}' removed by the turn's blocked_tools"
+                );
+            }
+        }
         let mcp_tools: Vec<_> = req
             .mcp_tools
             .into_iter()

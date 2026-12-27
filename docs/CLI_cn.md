@@ -139,6 +139,15 @@ mod 侧也可在运行期用 `disable_command(name)` 达到同样效果——两
 - **`/batch <instruction>`** 是内置技能：把大改动规划成 5–30 个独立单元，等待批准后
   为每个单元开一个后台子代理（`agent_open`，对会碰到同一批文件的单元用
   `git worktree add` 隔离），并逐单元汇报连同验证命令。
+- **`/simple [off|<task>]`** 是“单 agent”姿态：子代理工具族（`agent_open`、`agent_spawn`、
+  `agent_run`、`agent_eval`、`agent_close`、`tool_agent`、`workflow`）从工具面移除，直到
+  `/simple off`；对它们的调用会被拒绝而不是执行；`/subtask` 与 `/batch` 在命令处被拒。
+  带任务参数时，开关和任务作为一条消息（“独自完成”+ 任务）送给模型；不带参数则不发送
+  任何内容。它只在本次 REPL 进程内有效（不保存、`/resume` 不恢复）；子代理本就关闭时
+  （`simple` 预设、`[features] subagents = false`）会明说无需开启；进入时会先离开
+  coordinator 模式。开启期间状态行末尾显示 `simple`。它不是 `simple` 预设，也不是
+  `is_simple` 输出风格——那两者是旋钮，这个是叠在当前旋钮之上的开关。见
+  [SUBAGENTS_cn.md](SUBAGENTS_cn.md#并发上限)。
 - **从 `full` 起，扇出是默认做法。** `subagent_fanout` 功能开关（`simple` 关闭，
   `full` 和 `experiment` 打开）让提示词提倡把工作拆分给子代理，并让调研性的文件
   读取优先走只读 `explore` 子代理——而不是先自己批量读、等结果被 micro-compaction
@@ -146,7 +155,8 @@ mod 侧也可在运行期用 `disable_command(name)` 达到同样效果——两
   领域开了子代理、又为另一个领域自己批量读）也明确定性为 sweep。系统提示带有
   `## Sub-Agent Fan-Out` 段落，并且在 Agent 与 Yolo 模式下，一轮对话自己做了六次
   只读调用时会收到一条运行时提醒，即便它也开过子代理。`codesmith --disable subagent_fanout`
-  （或 `[features] subagent_fanout = false`）可关闭；见
+  （或 `[features] subagent_fanout = false`）可关闭这些引导，`/simple` 则把引导指向的
+  工具移除；见
   [CONFIGURATION_cn.md](CONFIGURATION_cn.md#功能开关)。
 - **`/pr <number|url>`** 通过 `gh` 把 GitHub PR —— 标题、正文、分支与截断后的
   diff —— 取回成提示行里的可编辑草稿，于是在你已有的会话与工作区里审阅。

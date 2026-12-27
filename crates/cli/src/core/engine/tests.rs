@@ -5920,6 +5920,58 @@ async fn idle_wake_turn_keeps_the_model_set_between_turns() {
     );
 }
 
+/// The turn denylist is a refusal, not a hiding. `apply_tool_selection` keeps
+/// a blocked name out of the request, but the turn loop resolves a call from
+/// the registry — and a name the catalog merely hid still ran there
+/// (reproduced: `read_file` on `blocked_tools` returned the file). The
+/// composition point removes the name from the registry too, so the call
+/// comes back as the unknown-tool refusal and the file is never read —
+/// the path `/simple` relies on for the sub-agent family.
+#[tokio::test]
+async fn a_blocked_tool_is_refused_rather_than_run() {
+    let _env = HermeticEnv::new();
+    let tmp = tempdir().expect("tempdir");
+    fs::write(tmp.path().join("secret.txt"), "THE-FILE-CONTENTS").expect("seed");
+    let mock = MockLlmClient::new(vec![
+        canned::tool_call_turn("call_1", "read_file", r#"{"path":"secret.txt"}"#),
+        canned::simple_text_turn("done"),
+    ]);
+    let (handle, mock_arc) = spawn_engine_with_mock(test_engine_config(tmp.path()), mock);
+
+    let mut posture = plan_posture();
+    posture.mode = AppMode::Agent;
+    posture.allowed_tools = None;
+    posture.blocked_tools = vec!["read_file".to_string()];
+    handle
+        .send(send_op_under("read secret.txt", posture))
+        .await
+        .expect("send op");
+    let events = collect_until_turn_complete(&handle).await;
+
+    assert!(
+        !turn_catalog(&events).iter().any(|name| name == "read_file"),
+        "the blocked name is not in the catalog"
+    );
+    let refused = events.iter().any(|event| {
+        matches!(
+            event,
+            Event::ToolCallComplete {
+                name,
+                result: Err(ToolError::NotAvailable { .. }),
+                ..
+            } if name == "read_file"
+        )
+    });
+    assert!(refused, "the call is refused, not run");
+    // The record: the file's contents never reached the model.
+    let follow_up =
+        serde_json::to_string(&mock_arc.captured_requests()).expect("serialize requests");
+    assert!(
+        !follow_up.contains("THE-FILE-CONTENTS"),
+        "the blocked read ran"
+    );
+}
+
 /// The model-visible tool names of the (single) `TurnComplete` among
 /// `events`, sorted so two turns' surfaces compare directly.
 fn turn_catalog(events: &[Event]) -> Vec<String> {

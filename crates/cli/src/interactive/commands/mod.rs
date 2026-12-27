@@ -161,6 +161,13 @@ pub async fn dispatch(state: &mut ReplState, line: &str) -> bool {
             cmd_plan(state, &arg_str);
             false
         }
+        // Sets `solo_mode` outside a setter, so it re-states the posture
+        // itself (the `/preset` rule).
+        Command::Simple => {
+            cmd_simple(state, &arg_str).await;
+            sync_engine_posture(state);
+            false
+        }
         Command::Agent => {
             cmd_mode(state, info.name);
             false
@@ -1143,6 +1150,12 @@ fn print_status(state: &ReplState) {
         "  preset:           {}",
         state.active_preset.as_deref().unwrap_or("(none)")
     );
+    if state.solo_mode {
+        println!(
+            "  simple:           {}",
+            "ON (one agent, no sub-agents)".yellow()
+        );
+    }
     println!(
         "  reasoning:        {}",
         state.reasoning_effort_display_label()
@@ -1455,8 +1468,17 @@ fn cmd_mode(state: &mut ReplState, arg: &str) {
             return;
         }
     };
+    // `set_mode` ends `/simple` on the way into coordinator mode; the notice
+    // belongs here, where the user's switch is.
+    let was_solo = state.solo_mode;
     state.set_mode(mode);
     println!("switched to {} mode", state.mode.label());
+    if was_solo && !state.solo_mode {
+        println!(
+            "{}",
+            "simple mode off: coordinator routes work to worker sub-agents".dimmed()
+        );
+    }
 }
 
 /// `/plan [off]` — enter the separate plan state, or leave it and restore the
@@ -1478,6 +1500,92 @@ fn cmd_plan(state: &mut ReplState, arg: &str) {
             println!("plan mode off; back to {} mode", state.mode.label());
         }
         _ => println!("{} usage: /plan [off]", "✗".red()),
+    }
+}
+
+/// What `/simple <task>` tells the model once, as a user message. The system
+/// prompt under `full` and `experiment` still advocates fan-out, and it is a
+/// cache prefix, so the counter-instruction rides a message — the path a
+/// skill activation takes — never the prompt.
+const SIMPLE_INSTRUCTION: &str = "Simple mode is on: you are working alone. Do all of the work in this \
+     conversation with your own tools — read, search, edit, and run commands yourself, step by step. \
+     agent_open, agent_spawn, agent_run, agent_eval, agent_close, tool_agent and workflow are off \
+     until /simple off: do not call them, do not delegate, and do not split the work into units for \
+     other agents. A large task is still one task.";
+
+/// `/simple [off|<task>]` — one agent does everything: the sub-agent family
+/// leaves the tool surface until `/simple off`.
+///
+/// The switch itself is [`ReplState::solo_mode`], read into every turn's
+/// denylist by [`ReplState::effective_blocked_tools`]; this handler is the
+/// gate in front of it. Sub-agents already off (`simple` preset, or a `diy`
+/// preset with `[features] subagents = false`) is a loud no-op — the gate
+/// reads the effective feature, not the preset's name, so a `diy` posture is
+/// answered truthfully. Entering coordinator mode ends `/simple`
+/// (`ReplState::set_mode`); starting it there leaves coordinator first,
+/// since a Router without workers routes nothing. A task argument is
+/// submitted with [`SIMPLE_INSTRUCTION`] as one message; without one the
+/// switch alone is stated to the engine (`sync_engine_posture`, as `/preset`
+/// does), so a synthesized turn runs under it too.
+///
+/// Known limitations (recorded beside the behaviour it owns):
+///
+/// - Session-only: nothing is persisted and `/resume` does not restore it.
+/// - Children already running keep running (`/stop` is the cancel).
+/// - A Rhai loop script's `spawn_child` (`turn_executor = "rhai"`) is not
+///   covered: it is a script capability, not a tool on the catalog.
+/// - The fan-out guidance stays in the system prompt (a cache prefix is not
+///   rewritten mid-session); a model that tries a removed tool anyway gets
+///   the unknown-tool refusal and continues itself.
+async fn cmd_simple(state: &mut ReplState, arg: &str) {
+    let arg = arg.trim();
+    if arg == "off" {
+        if !state.solo_mode {
+            println!("simple mode is not active");
+            return;
+        }
+        state.solo_mode = false;
+        println!("simple mode off; sub-agents are back");
+        return;
+    }
+    if !state
+        .config
+        .features()
+        .enabled(codesmith_agent_runtime::features::Feature::Subagents)
+    {
+        println!(
+            "{}",
+            "sub-agents are already off in this session (preset `simple`, or [features] subagents = \
+             false): one agent already does everything"
+                .yellow()
+        );
+        return;
+    }
+    if state.mode == AppMode::Coordinator {
+        state.set_mode(AppMode::Agent);
+        println!(
+            "{}",
+            "left coordinator mode: it routes work to worker sub-agents".dimmed()
+        );
+    }
+    if !state.solo_mode {
+        state.solo_mode = true;
+        println!(
+            "{}",
+            "simple mode on: one agent does everything — agent_open / agent_run / workflow are off \
+             until /simple off"
+                .dimmed()
+        );
+    }
+    if arg.is_empty() {
+        return;
+    }
+    let instruction = format!("{SIMPLE_INSTRUCTION}\n\n{arg}");
+    if let Err(err) = super::submit(state, instruction).await {
+        println!(
+            "{} starting the task in simple mode failed: {err}",
+            "✗".red()
+        );
     }
 }
 
@@ -1526,7 +1634,7 @@ fn engine_posture_op(state: &ReplState) -> Op {
             auto_approve: state.approval_mode == codesmith_agent_runtime::mode::ApprovalMode::Auto,
             approval_mode: state.approval_mode,
             allowed_tools: state.active_allowed_tools.clone(),
-            blocked_tools: state.active_blocked_tools.clone().unwrap_or_default(),
+            blocked_tools: state.effective_blocked_tools(),
         },
     }
 }
@@ -2091,6 +2199,70 @@ mod tests {
             Some(&["read_file".to_string()][..])
         );
         assert_eq!(posture.blocked_tools, ["exec_shell"]);
+    }
+
+    /// `/simple` adds the sub-agent family to the turn's denylist and takes
+    /// it away again without touching a preset's own exclusion — the posture
+    /// sites read one list, so the sync op and a real turn agree.
+    #[test]
+    fn solo_mode_adds_the_subagent_family_to_the_turn_denylist() {
+        let mut state = ReplState::new(test_options(), &crate::config::Config::default());
+        state.active_blocked_tools = Some(vec!["exec_shell".to_string()]);
+        let blocked = |state: &ReplState| match engine_posture_op(state) {
+            Op::ChangeMode { posture } => posture.blocked_tools,
+            _ => unreachable!("the posture op is a ChangeMode"),
+        };
+        assert_eq!(
+            blocked(&state),
+            ["exec_shell"],
+            "off: the preset's list alone"
+        );
+
+        state.solo_mode = true;
+        let on = blocked(&state);
+        assert_eq!(on.first().map(String::as_str), Some("exec_shell"));
+        for name in ReplState::SOLO_BLOCKED_TOOLS {
+            assert!(
+                on.iter().any(|blocked| blocked == name),
+                "{name} is blocked under /simple"
+            );
+        }
+
+        // Entering coordinator mode is the one exit that is not `/simple off`.
+        state.set_mode(AppMode::Coordinator);
+        assert!(!state.solo_mode, "entering coordinator ends /simple");
+        assert_eq!(blocked(&state), ["exec_shell"]);
+    }
+
+    /// `/simple` is a loud no-op where sub-agents are already off, switches
+    /// on and off cleanly where they are on, and leaves coordinator mode on
+    /// the way in. (The `<task>` form submits a turn — engine territory, like
+    /// the `/preset` spawn paths.)
+    #[tokio::test]
+    async fn simple_command_gates_on_the_subagents_feature() {
+        let _guard = codesmith_agent_runtime::test_support::lock_test_env();
+        let mut off = crate::config::Config::default();
+        off.set_feature("subagents", false)
+            .expect("subagents is a known flag");
+        let mut state = ReplState::new(test_options(), &off);
+        cmd_simple(&mut state, "").await;
+        assert!(
+            !state.solo_mode,
+            "sub-agents already off: the flag stays down"
+        );
+        cmd_simple(&mut state, "off").await; // not active: says so, no panic
+
+        let mut state = ReplState::new(test_options(), &crate::config::Config::default());
+        state.set_mode(AppMode::Coordinator);
+        cmd_simple(&mut state, "").await;
+        assert!(state.solo_mode, "sub-agents on: /simple turns the flag on");
+        assert_eq!(
+            state.mode,
+            AppMode::Agent,
+            "a Router without workers routes nothing"
+        );
+        cmd_simple(&mut state, "off").await;
+        assert!(!state.solo_mode);
     }
 
     struct PresetScratch {

@@ -404,7 +404,17 @@ pub async fn bundled(state: &mut ReplState, name: &str, target: &str) {
 /// `agent_open`/`agent_eval` surface rather than a second scheduler. The
 /// skill body stops at the plan until the user approves it, exactly as the
 /// reference describes.
+///
+/// `/simple` on: the workflow's execution step is `agent_open`, which the
+/// model no longer has — the plan would be units nothing can run.
 pub async fn batch(state: &mut ReplState, instruction: &str) {
+    if state.solo_mode {
+        println!(
+            "{}",
+            "simple mode is on — /batch hands its units to sub-agents; /simple off first".yellow()
+        );
+        return;
+    }
     activate(state, "batch", instruction).await;
 }
 

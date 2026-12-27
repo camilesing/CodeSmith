@@ -57,6 +57,7 @@ macro_rules! command_table {
 
 command_table! {
     Help, Exit, Clear, Status, Expand, Model, SpaceMainModel, SpaceAssistantModel, Mode, Permission, Plan,
+    Simple,
     Agent, Yolo, Preset, Provider, Sessions, Resume, Save, Fork,
     Load, Compact, Purge, New, Export, Rename, Agents, Logout,
     Tokens, Cost, Tools, System, Context, Cache, Diff, Edit,
@@ -280,6 +281,15 @@ impl Command {
             aliases: &[],
             group: Group::Model,
             help: "enter plan mode, or leave with /plan off",
+        },
+        CommandInfo {
+            command: Command::Simple,
+            name: "simple",
+            usage: "[off|<task>]",
+            args: &["off"],
+            aliases: &[],
+            group: Group::Model,
+            help: "one agent does everything: no sub-agents until /simple off",
         },
         CommandInfo {
             command: Command::Agent,

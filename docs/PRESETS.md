@@ -200,6 +200,8 @@ file, `/preset off` drops the preset layer and keeps the current dials).
 - **YOLO**: enables shell + trust mode and auto-approves all tools. Use only in trusted repos.
 - **Coordinator** (experimental): the Router/Worker stance — the session routes and synthesizes while background workers execute; every worker gets a ticket with a status board (see `docs/SUBAGENTS.md`). Auto-entering this mode requires the `coordinator_mode` feature (the `experiment` preset enables the flag and adds the mode to the Shift+Tab ring, but sessions still start in Agent — enter with `/mode coordinator`).
 
+**`/simple`** is a posture on top of the mode, not a mode: from `full` up, where the sub-agent family is on, it takes the family away for this session only — `simple`'s sub-agent posture without leaving the tier's other dials (index, LSP, memory and the rest stay as they are). `/simple off` restores the family; entering coordinator mode ends it; nothing is persisted, so the next session starts on its preset again. It is a loud no-op where sub-agents are already off. See [SUBAGENTS.md](SUBAGENTS.md#concurrency-cap).
+
 All action-capable modes have access to persistent RLM sessions through `rlm_open`, `rlm_eval`, `rlm_configure`, and `rlm_close`. Inside an RLM Python REPL, `sub_query_batch` fans out 1-16 cheap parallel child calls on the provider's light-tier model (`deepseek-v4-flash` on DeepSeek). The model reaches for it when work is too large or repetitive for the parent transcript.
 
 The fast light-tier path (`deepseek-v4-flash` on DeepSeek endpoints) with
@@ -275,7 +277,8 @@ You can override approval behavior at runtime:
 
 The REPL status line is one fixed line — running state, preset tier,
 context-window occupancy, mode, sub-agent count, model, reasoning-effort tier
-(`reasoning_effort`), and version — so it does not adapt to terminal height. `/queue` lists the
+(`reasoning_effort`), and version, plus a trailing `simple` while `/simple` is
+on — so it does not adapt to terminal height. `/queue` lists the
 messages a finished turn left waiting at the prompt: press `Up` on an empty prompt to take the
 newest back into the composer, and the next submission sends the rest first.
 

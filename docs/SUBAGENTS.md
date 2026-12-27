@@ -311,6 +311,16 @@ cancelled records persist for inspection but don't occupy a slot.
 Agents that lost their `task_handle` (e.g. across a process
 restart) also don't count against the cap.
 
+**`/simple`** takes the whole family off for a session: `agent_open`,
+`agent_spawn`, `agent_run`, `agent_eval`, `agent_close`, `tool_agent` and
+`workflow` leave the catalog *and* the registry, so a call to one is refused
+as an unknown tool instead of run. `/subtask` and `/batch` are refused at the
+command; children already running keep running. Every turn denylist is
+enforced that way now: a preset's `tools.exclude` and a command's
+frontmatter exclusion used to hide a tool from the request while a call to
+it still ran. Not covered: `rlm_eval`'s `sub_query_batch` (one-shot
+completions, not agents) and a Rhai loop script's `spawn_child`.
+
 ## Stream idle watchdog
 
 A sub-agent runs on the same turn loop as the main turn (the configured

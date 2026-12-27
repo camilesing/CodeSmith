@@ -267,6 +267,14 @@ provider = "moonshot"      # 内置 provider id；不填则继承父代理的
 已取消的记录会保留以供检查，但不占用槽位。丢失了 `task_handle`
 的代理（例如跨进程重启后）也不计入上限。
 
+**`/simple`** 把整个工具族在会话内关掉：`agent_open`、`agent_spawn`、`agent_run`、
+`agent_eval`、`agent_close`、`tool_agent` 和 `workflow` 同时离开 catalog **和** registry，
+因此对它们的调用会按“未知工具”被拒绝，而不是照常执行。`/subtask` 和 `/batch` 在命令处
+被拒；已在运行的子代理继续运行。现在每一份回合 denylist 都是这样强制的：预设的
+`tools.exclude` 和命令 frontmatter 的排除过去只是把工具从请求里藏起来，调用仍然会执行。
+不覆盖：`rlm_eval` 的 `sub_query_batch`（一次性补全，不是 agent）和 Rhai 循环脚本的
+`spawn_child`。
+
 ## 流式 idle 看门狗
 
 子代理与主 turn 跑同一个 turn 循环（所配置的 `turn_executor`）：它的

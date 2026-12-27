@@ -182,6 +182,8 @@ REPL 中最近一次选择的预设（持久化在 settings.toml）> 出厂默�
 - **YOLO**：启用 shell + 信任模式并自动批准所有工具。仅在受信任的仓库中使用。
 - **Coordinator**（实验性）：Router/Worker 姿态——会话负责路由与综合，后台 worker 负责执行；每个 worker 自动获得带状态看板的 ticket（见 `docs/SUBAGENTS_cn.md`）。进入该模式需 `coordinator_mode` feature（`experiment` 预设开启该 flag 并把模式加进 Shift+Tab 环，但会话仍从 Agent 启动——用 `/mode coordinator` 进入）。
 
+**`/simple`** 是叠在模式之上的姿态，而不是一个模式：从 `full` 起（子代理工具族开启的档位），它只在本次会话内把这一族拿掉——得到 `simple` 的子代理姿态，却不离开当前档位的其它旋钮（index、LSP、memory 等保持原样）。`/simple off` 恢复这一族；进入 coordinator 模式会结束它；不持久化，所以下一个会话仍从它的预设开始。子代理本就关闭时它会明说无需开启。见 [SUBAGENTS_cn.md](SUBAGENTS_cn.md#并发上限)。
+
 所有具备执行能力的模式都可以通过 `rlm_open`、`rlm_eval`、`rlm_configure` 和 `rlm_close` 访问持久的 RLM 会话。在 RLM Python REPL 中，`sub_query_batch` 可以并发发出 1-16 个走 provider 轻量档模型（DeepSeek 上是 `deepseek-v4-flash`）的廉价并行子调用。当工作对于父对话来说过于庞大或重复时，模型会主动使用它。
 
 快速的轻量档路径（DeepSeek 端点上的 `deepseek-v4-flash`）+ 关闭思考，在产品
@@ -268,8 +270,8 @@ flash/pro 对；在透传 provider（OpenAI 兼容网关、Ollama、自定义端
 ## 状态行行为
 
 REPL 的状态行是固定的一行——运行状态、预设档位、上下文窗口占用、模式、
-子代理数量、模型、思考档位（`reasoning_effort`）和版本——因此不会随终端
-高度自适应。`/queue` 列出上一回合结束后仍在提示符处等待的消息：在空提示符按 `Up`
+子代理数量、模型、思考档位（`reasoning_effort`）和版本，`/simple` 开启时末尾再加一个
+`simple`——因此不会随终端高度自适应。`/queue` 列出上一回合结束后仍在提示符处等待的消息：在空提示符按 `Up`
 把最新一条取回编辑器，下一次提交会先按序发出其余的。
 
 ## 工作区边界与信任模式

@@ -42,6 +42,15 @@ pub async fn run(state: &mut ReplState, arg: &str) {
         );
         return;
     }
+    // `/simple` took the sub-agent family away from the model; a REPL-side
+    // spawn is the same thing by another door.
+    if state.solo_mode {
+        println!(
+            "{}",
+            "simple mode is on — one agent does everything here; /simple off first".yellow()
+        );
+        return;
+    }
 
     let engine = match state.engine.as_ref() {
         Some(engine) => engine.clone(),
@@ -100,10 +109,10 @@ mod tests {
         ReplState::new(options, &crate::config::Config::default())
     }
 
-    /// The two guards before any spawn: a bare `/subtask` prints usage, and
-    /// a task without a live engine says so instead of panicking. The
-    /// engine-present spawn path needs a running engine (engine integration
-    /// territory), not a unit test.
+    /// The guards before any spawn: a bare `/subtask` prints usage, `/simple`
+    /// refuses, and a task without a live engine says so instead of
+    /// panicking. The engine-present spawn path needs a running engine
+    /// (engine integration territory), not a unit test.
     #[tokio::test]
     async fn run_without_an_engine_does_not_panic_for_a_blank_or_a_real_task() {
         let _guard = codesmith_agent_runtime::test_support::lock_test_env();
@@ -112,6 +121,8 @@ mod tests {
 
         run(&mut state, "   ").await; // usage branch
         run(&mut state, "summarize the todo list").await; // no-engine branch
+        state.solo_mode = true;
+        run(&mut state, "summarize the todo list").await; // /simple branch
         assert!(state.engine.is_none());
     }
 }

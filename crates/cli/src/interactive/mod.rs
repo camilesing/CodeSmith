@@ -1956,7 +1956,7 @@ async fn submit_with_images(
         model: effective_model,
         goal_objective: state.hunt.quarry.clone(),
         allowed_tools: state.active_allowed_tools.clone(),
-        blocked_tools: state.active_blocked_tools.clone().unwrap_or_default(),
+        blocked_tools: state.effective_blocked_tools(),
         reasoning_effort: effective_reasoning_effort,
         reasoning_effort_auto: state.auto_model,
         auto_model: state.auto_model,
