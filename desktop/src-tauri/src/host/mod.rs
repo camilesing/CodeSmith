@@ -1535,6 +1535,38 @@ mod tests {
         assert!(blank.get("projections").is_none(), "{blank}");
     }
 
+    /// Found in review of the one-reducer change: two reads in flight at
+    /// once — the startup list's summary and a follow's detail — seeded the
+    /// state in arrival order. A slower list read that began before a turn
+    /// started landed after the detail had seeded `running`, undid it with
+    /// the summary's older `completed`, and announced a stop for a session
+    /// still running. A fold that began before the session's last fold now
+    /// changes nothing.
+    #[tokio::test]
+    async fn an_older_read_does_not_undo_a_newer_folds_running() {
+        let host = test_host("http://127.0.0.1:9".into(), std::path::PathBuf::from("/w"));
+        let older = std::time::Instant::now();
+        let newer = older + std::time::Duration::from_secs(1);
+        let detail = json!({ "turns": [{ "id": "turn_1", "status": "in_progress" }] });
+        assert!(
+            session_state::seed_detail(&host, "thr_a", &detail, newer, session_state::Announce::Always)
+                .await,
+            "the newer read sees the turn running"
+        );
+        // The list's summary, read before the turn started, lands after it.
+        let running = session_state::seed_summaries(
+            &host,
+            std::iter::once(("thr_a", Some("completed"))),
+            older,
+        )
+        .await;
+        assert!(
+            running["thr_a"],
+            "an older read must not undo a newer fold's running: {running:?}"
+        );
+        assert_eq!(host.session_states.lock().await["thr_a"].running, Some(true));
+    }
+
     // === Dispatch contract tests (fake runtime) ===
 
     #[derive(Clone)]

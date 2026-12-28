@@ -48,9 +48,11 @@ pub struct SessionState {
     /// The thread `seq` of the last lifecycle envelope ingested: a reader
     /// delivering an envelope at or below it is a duplicate.
     last_seq: Option<u64>,
-    /// When the last lifecycle envelope was ingested; a read that started
-    /// before it carries older facts (see [`seed`]).
-    ingested_at: Option<Instant>,
+    /// When the last fold's facts were established: an ingested envelope's
+    /// arrival, or the moment its read began for a seed. A fold that began
+    /// before it carries older facts and changes nothing (see [`seed`] and
+    /// [`seed_summaries`]).
+    folded_at: Option<Instant>,
     /// Whether a lifecycle envelope (not a seeded read) set the facts. The
     /// `$events` replay announces `running` only for a session the bridge
     /// itself saw run: the client reads a `running: false` arriving before
@@ -161,7 +163,7 @@ pub async fn ingest(host: &HostState, session_id: &str, envelope: &Value) -> Opt
             });
         }
         state.last_seq = seq.or(state.last_seq);
-        state.ingested_at = Some(Instant::now());
+        state.folded_at = Some(Instant::now());
         state.observed = true;
         state.running = Some(started);
         let mut frames = vec![session_status_frame(session_id, started)];
@@ -219,9 +221,9 @@ pub enum Announce {
 /// Fold a runtime read into the state: `running` from the read's verdict,
 /// the last settled turn's `stamp` and its failure (`None` clears a failure
 /// a newer turn superseded; the stamp only moves forward). A read that began
-/// before the session's last ingested envelope carries older facts than that
-/// envelope and changes nothing. Returns the session's `running` after the
-/// fold.
+/// before the session's last fold — an ingested envelope, or a seed whose
+/// read began later — carries older facts than that fold and changes
+/// nothing. Returns the session's `running` after the fold.
 async fn seed(
     host: &HostState,
     session_id: &str,
@@ -234,9 +236,10 @@ async fn seed(
     let frame = {
         let mut states = host.session_states.lock().await;
         let state = states.entry(session_id.to_string()).or_default();
-        if state.ingested_at.is_some_and(|at| at > read_started) {
+        if state.folded_at.is_some_and(|at| at > read_started) {
             return state.running.unwrap_or(false);
         }
+        state.folded_at = Some(read_started);
         if let Some(stamp) = stamp {
             if state.updated_at_ms.is_none_or(|at| stamp > at) {
                 state.updated_at_ms = Some(stamp);
@@ -256,8 +259,10 @@ async fn seed(
 
 /// Seed from `/v1/threads/summary` rows: the row's `latest_turn_status` is
 /// the runtime's running verdict (a thread with no turn is not running).
-/// Returns each row's `running` for the list rows to carry. One lock for the
-/// whole page; the frames a correction owes follow after it.
+/// A row whose read began before the session's last fold changes nothing,
+/// and its list row carries the state's value. Returns each row's `running`
+/// for the list rows to carry. One lock for the whole page; the frames a
+/// correction owes follow after it.
 pub async fn seed_summaries<'a>(
     host: &HostState,
     rows: impl Iterator<Item = (&'a str, Option<&'a str>)>,
@@ -270,11 +275,12 @@ pub async fn seed_summaries<'a>(
             .map(|(id, latest_turn_status)| {
                 let running = latest_turn_status.is_some_and(is_running_status);
                 let state = states.entry(id.to_string()).or_default();
-                if state.ingested_at.is_none_or(|at| at <= read_started) {
+                if state.folded_at.is_none_or(|at| at <= read_started) {
                     if state.running.is_some_and(|held| held != running) {
                         frames.push(session_status_frame(id, running));
                     }
                     state.running = Some(running);
+                    state.folded_at = Some(read_started);
                 }
                 (id.to_string(), state.running.unwrap_or(running))
             })
