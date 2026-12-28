@@ -52,6 +52,9 @@ pub fn key_sequence(spec: &str) -> Result<Vec<KeyEvent>, String> {
     if key_part.is_empty() && spec.ends_with('+') {
         key_part = "+".to_string();
     }
+    // The split's empty parts ahead of the key (`cmd++`, a bare `+`) are
+    // not modifiers.
+    parts.retain(|part| !part.is_empty());
     let mut modifiers = 0u32;
     for modifier in parts {
         modifiers |= match modifier.to_ascii_lowercase().as_str() {
@@ -194,6 +197,21 @@ mod tests {
         let upper = key_sequence("shift+a").expect("upper");
         assert_eq!(upper[0].key, "A");
         assert_eq!(upper[0].text.as_deref(), Some("A"));
+    }
+
+    /// A bare `+` (and `cmd++`) names the plus key: the split's empty parts
+    /// are not modifiers. They used to be read as one and refused as unknown.
+    #[test]
+    fn plus_is_a_key_not_an_empty_modifier() {
+        let plus = key_sequence("+").expect("bare plus");
+        assert_eq!(plus[0].code, "NumpadAdd");
+        assert_eq!(plus[0].text.as_deref(), Some("+"));
+        assert_eq!(plus[0].modifiers, 0);
+        let combo = key_sequence("cmd++").expect("cmd and plus");
+        assert_eq!(combo[0].modifiers, META);
+        assert_eq!(combo[0].code, "NumpadAdd");
+        assert_eq!(combo[0].text, None);
+        assert_eq!(combo[0].kind, "rawKeyDown");
     }
 
     #[test]
