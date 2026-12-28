@@ -7764,6 +7764,30 @@ impl SubAgentToolRegistry {
                 // becomes the read-only surface.
                 None => read_only.clone(),
             });
+            // A consumer leaves with its producer. The shell-poll family
+            // declares `ReadOnly`, so the capability filter above keeps it,
+            // while the same filter drops the start tool it waits on
+            // (`exec_shell` is `ExecutesCode` + `Required`). Left in, a child
+            // model invents a `task_id` for a task that can never exist and
+            // spends a call on "Task … not found" (14 of 57 local child
+            // sessions).
+            if let Some(list) = explicit_allowed_tools.as_mut()
+                && !list
+                    .iter()
+                    .any(|name| matches!(name.as_str(), "exec_shell" | "task_shell_start"))
+            {
+                list.retain(|name| {
+                    !matches!(
+                        name.as_str(),
+                        "exec_shell_wait"
+                            | "exec_wait"
+                            | "exec_shell_interact"
+                            | "exec_interact"
+                            | "exec_shell_cancel"
+                            | "task_shell_wait"
+                    )
+                });
+            }
         }
 
         // Router/Worker (coordinator lineage): a direct coordinator child

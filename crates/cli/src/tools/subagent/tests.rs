@@ -3694,6 +3694,36 @@ fn explore_registry_narrows_to_read_only_tools() {
     assert!(registry.refused_non_read_only_tools().is_empty());
 }
 
+/// The shell-poll family declares `ReadOnly`, so the capability filter keeps
+/// it — but its producer (`exec_shell`) is dropped, and a child that sees
+/// `exec_shell_wait` invents a `task_id` for a task that cannot exist
+/// ("Task gitlog-fe not found": 14 of 57 local child sessions). A consumer
+/// leaves the catalog with its producer.
+#[test]
+fn explore_registry_drops_shell_poll_tools_without_their_producer() {
+    let registry = make_test_registry(SubAgentType::Explore, None);
+    // The regression is real only if the poll tool is registered at all —
+    // otherwise this test would pass on an empty registry.
+    assert!(
+        registry.registry.contains("exec_shell_wait"),
+        "the stub must register exec_shell_wait for this test to mean anything"
+    );
+    let allowed = registry.allowed_tools.as_ref().expect("narrowed");
+    for poll in [
+        "exec_shell_wait",
+        "exec_wait",
+        "exec_shell_interact",
+        "exec_interact",
+        "exec_shell_cancel",
+        "task_shell_wait",
+    ] {
+        assert!(
+            !allowed.iter().any(|name| name == poll),
+            "'{poll}' is a shell consumer without its producer: {allowed:?}"
+        );
+    }
+}
+
 #[test]
 fn explore_spawn_refuses_requested_write_tools() {
     let registry = make_test_registry(
