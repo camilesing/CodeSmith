@@ -35,6 +35,7 @@
 | `web_search` | 默认 DuckDuckGo，Bing 兜底；可在配置中选择 Bing、Tavily、Bocha、Metaso、Baidu 以及 `provider_native`（当前 Anthropic 兼容 provider 自带的服务端搜索）。返回排序后的标题、URL 与摘要片段；引用时给出实际使用的 URL。用它定位官方文档，再用 `fetch_url` + `prompt` 阅读。 |
 | `fetch_url` | 对已知 URL 直接发起 HTTP GET。当链接已知时比 `web_search` 更快。默认将 HTML 剥离为纯文本。传 `prompt` 可让会话辅助模型只针对该页面回答一个问题，返回 `answer` 而不是整页正文——核验单条文档事实的省 token 方式。 |
 | `web.run` | 浏览网页（search/open/click/find/screenshot/image_query），返回带 `ref_id`（用于引用）的结构化结果。 |
+| `browser` | 经 DevTools 协议驱动无头 Chromium：`navigate`、带 `e1…` 引用（指向可见交互元素，供 `click`/`type`/`press`/`hover` 定位）的快照、`scroll`、`screenshot`（PNG 落在 `<cwd>/.codesmith/browser/`，不是图像块）、`evaluate`、`wait`、`tabs`。它是 `web.run` 模拟点击/截图的真实引擎继任者；`navigate` 与 `web.run` 一样走会话网络策略，Chromium 自身的文档请求也按同一策略门控。需要本机有 Chrome/Chromium/Edge 可执行文件（`CODESMITH_BROWSER_PATH` 可覆盖；不会下载任何东西）。仅在启用 `browser` 功能开关时注册（实验性：`simple` 和 `full` 关闭，`experiment` 开启）。 |
 | `finance` | 通过 Yahoo Finance 风格的公共端点获取股票、ETF 或加密货币的实时行情。 |
 
 ### Shell

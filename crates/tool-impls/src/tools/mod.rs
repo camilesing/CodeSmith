@@ -16,6 +16,7 @@
 //!   their paths unchanged.
 
 pub mod apply_patch;
+pub mod browser;
 pub mod diagnostics;
 pub mod fetch_url;
 pub mod file_search;

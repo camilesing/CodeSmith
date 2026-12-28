@@ -3,7 +3,7 @@
 codesmith 可以通过 MCP（Model Context Protocol，模型上下文协议）加载额外工具。MCP 服务器既可以是由交互 REPL 启动的本地 stdio 子进程，也可以是通过 Streamable HTTP（含旧版 SSE 回落）、SSE 或 WebSocket 访问的远程服务器。
 
 浏览工具说明：
-- `web.run` 是内置的标准浏览工具。
+- `web.run` 是内置的标准浏览工具——无引擎的抓取并阅读默认工具。`browser` 由实验性的 `[features] browser` 开关门控，是真实引擎工具：本进程驱动的一台无头 Chromium（见 [TOOL_SURFACE_cn.md](TOOL_SURFACE_cn.md)）。
 - `web_search` 仍作为兼容别名保留，供旧提示词和集成使用。
 
 服务器模式说明：
