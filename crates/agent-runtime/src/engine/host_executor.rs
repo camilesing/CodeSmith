@@ -8412,10 +8412,14 @@ mod tests {
     }
 
     /// The re-issue shares the transparent-retry budget: a model that loops
-    /// on every attempt gets `MAX_TRANSPARENT_STREAM_RETRIES` re-issues, then
-    /// the loop error ends the turn (no endless discard-and-resend).
+    /// on every attempt gets `MAX_TRANSPARENT_STREAM_RETRIES` guarded
+    /// re-issues, and the round does NOT end on the loop error — the next
+    /// attempt runs with the guard off, so the response runs to completion
+    /// (seen live on `thr_716950c3`: four loops in a row, then a failed turn).
+    /// Here the unguarded attempt loops the same way and then breaks out: a
+    /// guard still on would abort it too and the answer would never land.
     #[tokio::test]
-    async fn reasoning_loop_exhausts_retry_budget_then_fails() {
+    async fn reasoning_loop_outlasts_the_budget_then_runs_unguarded() {
         let tools = Arc::new(ToolSet::new());
         let mut sess = fresh_session();
         let mut history = SessionChatHistory::new(&mut sess);
@@ -8430,10 +8434,15 @@ mod tests {
             round.extend(finish("end_turn"));
             MockRound::Events(round)
         };
-        let rounds = 1 + crate::engine::streaming::MAX_TRANSPARENT_STREAM_RETRIES as usize;
-        let mock = Arc::new(MockLlm::with_rounds(
-            (0..rounds).map(|_| looping()).collect(),
-        ));
+        // The unguarded attempt: the same loop, then the model breaks out
+        // and answers.
+        let mut escaped = thinking_block(0, &passage.repeat(20));
+        escaped.extend(text_block(1, "Signature confirmed; editing now."));
+        escaped.extend(finish("end_turn"));
+        let guarded = 1 + crate::engine::streaming::MAX_TRANSPARENT_STREAM_RETRIES as usize;
+        let mut rounds: Vec<MockRound> = (0..guarded).map(|_| looping()).collect();
+        rounds.push(MockRound::Events(escaped));
+        let mock = Arc::new(MockLlm::with_rounds(rounds));
 
         let executor = HostAgentExecutor::new(
             mock.clone(),
@@ -8451,26 +8460,42 @@ mod tests {
             None,
         );
 
-        let err = executor
+        let reason = executor
             .run(&mut history, "go".to_string())
             .await
-            .expect_err("a loop on every re-issue ends the turn on the error");
-        assert!(
-            err.to_string().contains("reasoning repetition loop"),
-            "the error should name the loop: {err}"
+            .expect("a loop that outlasts the budget runs unguarded, not into a turn error");
+        assert_eq!(
+            reason,
+            StopReason::NoToolCalls,
+            "the unguarded round ends on its own completion"
         );
         assert_eq!(
             mock.requests().len(),
-            rounds,
-            "initial request + one re-issue per retry budget slot"
+            guarded + 1,
+            "initial + one guarded re-issue per budget slot + the unguarded one"
         );
-        assert_eq!(history.len(), 1, "nothing sendable to persist: [user] only");
+        assert_eq!(
+            history.len(),
+            2,
+            "the unguarded round lands whole: [user, assistant]; got {:?}",
+            sess.messages
+        );
+        assert!(
+            sess.messages[1].content.iter().any(|block| matches!(
+                block,
+                ContentBlock::Text { text, .. } if text.contains("Signature confirmed")
+            )),
+            "the unguarded round's answer lands: {:?}",
+            sess.messages
+        );
         let msgs = statuses(&drain(&mut rx));
         assert!(
-            msgs.iter().any(|m| m.contains(
-                "Stream interrupted before any answer or tool call (reasoning repetition loop"
-            )),
-            "expected the turn-ending loop status once the budget is spent, got: {msgs:?}"
+            msgs.iter().any(|m| m.contains("with the loop guard off")),
+            "expected the guard-off status once the budget is spent, got: {msgs:?}"
+        );
+        assert!(
+            !msgs.iter().any(|m| m.contains("ending the turn")),
+            "the turn must not be ended on the loop: {msgs:?}"
         );
     }
 

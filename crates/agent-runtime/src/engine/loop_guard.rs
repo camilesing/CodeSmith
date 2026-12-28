@@ -104,11 +104,20 @@ impl LoopGuard {
 /// seen live) stays under the threshold. On detection the stream is aborted
 /// into the round's `Partial` path, where the looped reasoning is discarded
 /// and the request re-issued within the transparent-retry budget (it was
-/// billed, so its usage still counts).
+/// billed, so its usage still counts). Once that budget is spent on loops the
+/// round's remaining attempts pass [`Self::off`]: a loop that survived every
+/// re-issue is read as driven by the request rather than by the dice (a
+/// re-issue relapses 2–4% of the time on live data, so four in a row is not
+/// chance — seen on `thr_716950c3`, which ended the turn on the error), and
+/// the stream runs to completion — the output-limit continuation tail takes
+/// over if it never leaves the loop — instead of the turn ending on it
+/// (ZCode `model-anomaly-fallbacks.md` §5.3).
 #[derive(Debug, Default)]
 pub(crate) struct ReasoningRepetitionGuard {
     window: String,
     since_check: usize,
+    /// Set by [`Self::off`]: `push` reports nothing and keeps no window.
+    off: bool,
 }
 
 impl ReasoningRepetitionGuard {
@@ -117,8 +126,19 @@ impl ReasoningRepetitionGuard {
     const CHECK_EVERY: usize = 1024;
     const REPEAT_THRESHOLD: usize = 8;
 
+    /// A guard that never fires — the round's re-issue budget is spent.
+    pub(crate) fn off() -> Self {
+        Self {
+            off: true,
+            ..Self::default()
+        }
+    }
+
     /// Feed one reasoning delta; `true` once the stream is looping.
     pub(crate) fn push(&mut self, delta: &str) -> bool {
+        if self.off {
+            return false;
+        }
         self.window.push_str(delta);
         self.since_check += delta.len();
         if self.since_check < Self::CHECK_EVERY {
@@ -275,6 +295,27 @@ mod tests {
             assert!(!guard.push(sentence), "six repeats are not a loop");
         }
         assert!(!guard.push("Confirmed. Now editing the spec with edit_file."));
+    }
+
+    /// An `off` guard never fires and keeps no window — the budget-spent
+    /// round's stream runs to completion unguarded.
+    #[test]
+    fn reasoning_guard_off_never_fires() {
+        let mut guard = ReasoningRepetitionGuard::off();
+        let passage: String = (0..12)
+            .map(|i| {
+                format!(
+                    "Step {i}: consider option {i} and its consequences for the caller before editing. "
+                )
+            })
+            .collect();
+        for _ in 0..ReasoningRepetitionGuard::REPEAT_THRESHOLD * 2 {
+            assert!(
+                !guard.push(&passage),
+                "an off guard must not report a loop"
+            );
+        }
+        assert!(guard.window.is_empty(), "an off guard keeps no window");
     }
 
     #[test]

@@ -629,6 +629,7 @@ impl HostAgentExecutor {
         idle_timeout: Option<std::time::Duration>,
         early_tasks: &mut HashMap<String, EarlyToolTask>,
         pending_steers: &mut Vec<SteerInput>,
+        mut repetition: ReasoningRepetitionGuard,
     ) -> StreamReduceOutcome {
         let mut blocks: BTreeMap<u32, BlockBuild> = BTreeMap::new();
         let mut stop_reason: Option<String> = None;
@@ -693,7 +694,8 @@ impl HostAgentExecutor {
         let mut silent_frames = SilentFrames::default();
         // Reasoning that re-emits its own tail is a loop — aborted into the
         // `Partial` path before it burns the output budget (see the guard).
-        let mut repetition = ReasoningRepetitionGuard::default();
+        // The caller owns it: a round that spent its re-issue budget on
+        // loops passes `off()` so the stream runs unguarded.
 
         loop {
             let next_event = async {
@@ -1336,9 +1338,14 @@ impl HostAgentExecutor {
         // the Empty arm's retry decision; bounded by
         // MAX_EXTENSION_RETRY_OVERRIDES).
         let mut extension_retry_overrides: u32 = 0;
-        // Loop re-issues this round (see the `Partial` arm) — the footer's
-        // exhaustion row counts these, not the shared budget they drew from.
+        // Loop re-issues this round (see the `Partial` arm): the guarded ones
+        // draw from the shared budget, the one after it is spent runs with
+        // the guard off.
         let mut loop_reissues: u32 = 0;
+        // Set once the budget is spent on loops: every later attempt of this
+        // round runs with the reasoning guard off, so the response runs to
+        // completion instead of the turn ending on the loop error.
+        let mut loop_guard_off = false;
         // Round-3 TODO-42 — wall-clock anchor for the failed-attempt record
         // written at this round's failure exits (retries included).
         let attempt_started = std::time::Instant::now();
@@ -1435,8 +1442,19 @@ impl HostAgentExecutor {
                     }
                 }
             };
+            let repetition = if loop_guard_off {
+                ReasoningRepetitionGuard::off()
+            } else {
+                ReasoningRepetitionGuard::default()
+            };
             match self
-                .reduce_stream(stream, idle_timeout, early_tasks, pending_steers)
+                .reduce_stream(
+                    stream,
+                    idle_timeout,
+                    early_tasks,
+                    pending_steers,
+                    repetition,
+                )
                 .await
             {
                 StreamReduceOutcome::Complete {
@@ -1520,14 +1538,17 @@ impl HostAgentExecutor {
                     // counts and the failed attempt is recorded. The looped
                     // reasoning already streamed stays on screen and the
                     // re-issued stream's reasoning appends under the same
-                    // block index; the status line says it was discarded. Not
-                    // done here: no resend cap separate from the shared
+                    // block index; the status line says it was discarded.
+                    // Once the budget is spent the round still does not end on
+                    // the error: the next attempt runs with the guard off and
+                    // the response runs to completion (the output-limit
+                    // continuation tail takes over if it never leaves the
+                    // loop) — four loops in a row is the request, not the dice
+                    // (seen live on `thr_716950c3`, a turn that ended here).
+                    // Not done here: no resend cap separate from the shared
                     // budget; text / tool-input loops stay out of scope (the
                     // guard only reads reasoning).
-                    if !sendable
-                        && error.starts_with(ReasoningRepetitionGuard::ERROR_PREFIX)
-                        && *stream_retry_attempts < MAX_TRANSPARENT_STREAM_RETRIES
-                    {
+                    if !sendable && error.starts_with(ReasoningRepetitionGuard::ERROR_PREFIX) {
                         self.record_failed_attempt(
                             step,
                             &classify_error_message(&error),
@@ -1537,18 +1558,32 @@ impl HostAgentExecutor {
                             attempt_started,
                         );
                         self.accumulate_usage_external(&usage);
-                        *stream_retry_attempts = stream_retry_attempts.saturating_add(1);
-                        loop_reissues = loop_reissues.saturating_add(1);
-                        crate::retry_status::start(
-                            *stream_retry_attempts,
-                            std::time::Duration::ZERO,
-                            "reasoning repetition loop",
-                        );
+                        if *stream_retry_attempts < MAX_TRANSPARENT_STREAM_RETRIES {
+                            *stream_retry_attempts = stream_retry_attempts.saturating_add(1);
+                            loop_reissues = loop_reissues.saturating_add(1);
+                            crate::retry_status::start(
+                                *stream_retry_attempts,
+                                std::time::Duration::ZERO,
+                                "reasoning repetition loop",
+                            );
+                            self.emit_status(format!(
+                                "Reasoning repetition loop detected; discarding the looped reasoning and retrying ({}/{MAX_TRANSPARENT_STREAM_RETRIES})",
+                                *stream_retry_attempts
+                            ))
+                            .await;
+                            continue;
+                        }
                         self.emit_status(format!(
-                            "Reasoning repetition loop detected; discarding the looped reasoning and retrying ({}/{MAX_TRANSPARENT_STREAM_RETRIES})",
-                            *stream_retry_attempts
+                            "Reasoning repetition loop persisted through {loop_reissues} re-issues; running the request once more with the loop guard off, so the response runs to completion"
                         ))
                         .await;
+                        loop_reissues = loop_reissues.saturating_add(1);
+                        loop_guard_off = true;
+                        crate::retry_status::start(
+                            loop_reissues,
+                            std::time::Duration::ZERO,
+                            "reasoning repetition loop (guard off)",
+                        );
                         continue;
                     }
                     // Stream died after content was received — surface the
@@ -1569,17 +1604,14 @@ impl HostAgentExecutor {
                     if *stream_retry_attempts > 0 {
                         // The chain's verdict follows the round's outcome, not
                         // the error's kind: content that surfaces means the
-                        // re-issue landed; a turn ending on the error — a loop
-                        // that outlasted the budget, or a re-issued stream that
-                        // died with nothing sendable — reads as a failed chain
-                        // in the footer (like the Empty arm's exhaustion),
-                        // never as one that succeeded.
+                        // re-issue landed; a turn ending on the error — a
+                        // re-issued stream that died with nothing sendable —
+                        // reads as a failed chain in the footer (like the
+                        // Empty arm's exhaustion), never as one that
+                        // succeeded. A loop never reaches this exit: the arm
+                        // above re-issues it, guarded or not.
                         if sendable {
                             crate::retry_status::succeeded();
-                        } else if error.starts_with(ReasoningRepetitionGuard::ERROR_PREFIX) {
-                            crate::retry_status::failed(format!(
-                                "reasoning repetition loop: {loop_reissues} re-issues exhausted"
-                            ));
                         } else {
                             crate::retry_status::failed(format!(
                                 "stream failed ({}); the re-issued stream died before any answer",
@@ -1947,8 +1979,8 @@ impl HostAgentExecutor {
 #[cfg(test)]
 mod tests {
     use super::{
-        EventProgress, SilentFrame, SilentFrames, early_start_safe, effective_stream_idle_timeout,
-        event_progress,
+        EventProgress, ReasoningRepetitionGuard, SilentFrame, SilentFrames, early_start_safe,
+        effective_stream_idle_timeout, event_progress,
     };
     use codesmith_agent::tools::ToolCapability;
     use std::time::Duration;
@@ -2242,6 +2274,7 @@ mod tests {
                 None,
                 &mut early_tasks,
                 &mut steers,
+                ReasoningRepetitionGuard::default(),
             )
             .await;
 
@@ -2268,6 +2301,7 @@ mod tests {
                 None,
                 &mut early_tasks,
                 &mut steers,
+                ReasoningRepetitionGuard::default(),
             )
             .await;
 
