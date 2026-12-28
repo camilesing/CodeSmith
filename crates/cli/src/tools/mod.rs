@@ -19,6 +19,7 @@
 pub mod agent_memory;
 pub use codesmith_tool_impls::tools::apply_patch;
 pub mod automation;
+pub use codesmith_tool_impls::tools::browser;
 pub use codesmith_tool_impls::tools::diagnostics;
 pub mod file;
 pub use codesmith_tool_impls::tools::file_search;
