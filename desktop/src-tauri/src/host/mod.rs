@@ -1495,8 +1495,8 @@ mod tests {
             },
             true,
         );
-        // A session left by a run in another directory keeps its own cwd;
-        // the bridge's process directory is only the fallback.
+        // A session left by a run in another directory keeps its own cwd,
+        // straight from the summary row.
         assert_eq!(active["cwd"], "/w/other");
         assert_eq!(active["running"], true);
         assert_eq!(active["blank"], false);
