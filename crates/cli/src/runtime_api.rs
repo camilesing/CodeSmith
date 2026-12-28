@@ -272,9 +272,10 @@ struct ThreadSummary {
     updated_at: chrono::DateTime<Utc>,
     latest_turn_id: Option<String>,
     latest_turn_status: Option<String>,
-    /// Not on the wire (the summary never carried it); the workspace index
-    /// groups rows by it during reconcile.
-    #[serde(skip)]
+    /// The directory the thread runs in — on the wire: with the status fields
+    /// it makes the summary the one read a sidebar row needs (the desktop
+    /// bridge used to join the full thread list by id for it). The workspace
+    /// index also groups rows by it during reconcile.
     workspace: PathBuf,
 }
 
@@ -1326,10 +1327,16 @@ async fn list_threads_summary(
                 .map_err(|err| ApiError::internal(format!("state index task: {err}")))?
                 .unwrap_or(None);
             if let Some(indexed) = indexed {
+                // Each row keeps its workspace's directory: the index groups
+                // by it, and the wire carries it.
                 let mut rows: Vec<ThreadSummary> = indexed
                     .into_iter()
-                    .flat_map(|ws| ws.recent_sessions)
-                    .map(|session| ThreadSummary {
+                    .flat_map(|ws| {
+                        ws.recent_sessions
+                            .into_iter()
+                            .map(move |session| (ws.workspace.clone(), session))
+                    })
+                    .map(|(workspace, session)| ThreadSummary {
                         updated_at: chrono::DateTime::from_timestamp_micros(session.updated_at)
                             .unwrap_or_else(chrono::Utc::now),
                         id: session.id,
@@ -1340,7 +1347,7 @@ async fn list_threads_summary(
                         archived: session.archived,
                         latest_turn_id: session.latest_turn_id,
                         latest_turn_status: session.latest_turn_status,
-                        workspace: PathBuf::new(),
+                        workspace: PathBuf::from(workspace),
                     })
                     .collect();
                 rows.sort_by_key(|row| std::cmp::Reverse(row.updated_at));
@@ -6034,6 +6041,11 @@ mod tests {
             row["latest_turn_status"], "in_progress",
             "a live turn must read in the wire vocabulary, not Debug's: {row}"
         );
+        assert_eq!(
+            row["workspace"],
+            json!(root.to_string_lossy()),
+            "the summary carries the thread's own workspace: {row}"
+        );
 
         handle.abort();
         Ok(())
@@ -6334,6 +6346,16 @@ mod tests {
             summary_ids(&state, &default_filter).await?,
             std::collections::BTreeSet::from([active.id.clone()])
         );
+        // The fresh index answers with each row's own workspace — the field
+        // the desktop list used to join a second read for.
+        let Json(indexed) =
+            list_threads_summary(State(state.clone()), Query(default_filter.clone()))
+                .await
+                .map_err(|err| anyhow::anyhow!(err.message))?;
+        assert!(
+            indexed.iter().all(|row| row.workspace == root),
+            "an indexed row carries its workspace: {indexed:?}"
+        );
         assert_eq!(
             summary_ids(&state, &include_archived).await?,
             std::collections::BTreeSet::from([active.id.clone(), archived.id.clone()])
@@ -6531,6 +6553,10 @@ mod tests {
         assert!(
             summary["latest_turn_id"].is_string(),
             "a saved conversation is not a blank row"
+        );
+        assert_eq!(
+            summary["workspace"], "/tmp/legacy-listed",
+            "the summary is the one read a sidebar row needs"
         );
 
         // Detail projects the session's turns/items on read, still with no

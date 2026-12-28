@@ -514,10 +514,10 @@ fail-loud 并附构建指引；`[desktop] enabled = false` 显式退出。被拉
   限的工作区索引里按上游打分搜索。隐藏项与版本控制/依赖/构建目录被跳过，
   不跟随符号链接；索引按工作区缓存，turn 落定后丢弃。`workingDirectory`
   投影（`thread.workspace`）让文件 chip 与文件链接正确解析；`session/list`
-  的每一行携带它自己线程的工作区作为 `cwd`——桥把 summary 行与运行时的线程
-  列表按 id 连接（每页一次环回读取，不改协议），因此早先在其他目录启动留下
-  的会话仍会打开正确的工作区文件树、chip 也在正确目录解析；记录读取失败的
-  行回落到桥进程所在目录。
+  的每一行携带它自己线程的工作区作为 `cwd`——直接来自运行时
+  `/v1/threads/summary` 的行（`workspace` 与状态字段并列，每页一次环回读取），
+  因此早先在其他目录启动留下的会话仍会打开正确的工作区文件树、chip 也在
+  正确目录解析。
   `sessionReferenceResolver/candidates` 返回空列表：CodeSmith 没有跨会话
   上下文注入能力，菜单只列文件。
 - 侧栏工作区与空态选择器是真实的注册表行（`client-ui-workspace` +
@@ -603,21 +603,24 @@ fail-loud 并附构建指引；`[desktop] enabled = false` 显式退出。被拉
   一致。页面自身不发 RPC：行来自客户端的 `sessions.list` 目录，状态事实来自
   `uiSession.sessionStatus`（`running` 与 pending interaction）——正是工作区
   行状态点读取的来源，因此侧栏行显示等待时这里就归入待介入。出错停止由桥
-  自己上报：被跟随的会话某一轮以运行时的 `error`/`failed` 状态收尾时，桥在
-  `$events` 上推一条 `api-session/error`（参数 `(sessionId, turn.error)`，
-  即客户端 session controller 记为 `lastAgentError` 的入口），页面把该会话
-  归入待介入、以错误文本作 tooltip，直到会话再次运行（失败 id 只记在页面
-  内存里，不进 localStorage：Session 对象上的那份随 binding 释放而消失，
-  重启后也像 `completionUnread` 一样忘掉）。同一失败文本也随该轮的
+  自己上报：经桥 prompt 或被跟随的会话某一轮以运行时的 `error`/`failed`
+  状态收尾时，桥在 `$events` 上推一条 `api-session/error`（参数
+  `(sessionId, turn.error)`，即客户端 session controller 记为
+  `lastAgentError` 的入口），页面把该会话归入待介入、以错误文本作
+  tooltip，直到会话再次运行（失败 id 只记在页面内存里，不进 localStorage：
+  Session 对象上的那份只落在已物化的 Session 上、随 binding 释放而消失；
+  每次 `$events` 连接都会把桥进程仍持有的失败回放进页面，因此标记与桥同寿）。同一失败文本也随该轮的
   `turn/end` 原因（`reason.error`，客户端的 `LlmFailure`）进入对话转录，
   渲染为「本轮运行失败」行（实时与回放一致）。已结束行的「…」菜单提供
   「不再呈现」：记录该行的 `updatedAt` 水位到 localStorage 的
   `cds.overview.dismissed.v1`（经 client-store 的 persist），该行离开概览，
   直到会话再次运行——应用打开期间观察到它重新运行或等待输入即删除记录；
   应用关闭期间跑过的会话因水位变化自行回来。空白（从未运行）、已归档与
-  子代理子会话不列出，结束超过三天的会话也不列出。已知限制：出错停止只在
-  应用跟随该轮时才会被观察到（应用关闭期间、或从未跟随的会话出错，只按已
-  结束列出）；已结束列只能逐行清理；隐藏期间重命名或置顶的会话保持隐藏
+  子代理子会话不列出，结束超过三天的会话也不列出。已知限制：出错停止只能
+  经桥的读者（经 prompt 的会话的 watcher、follow 流）或其对所见事实的
+  `$events` 回放到达页面——在这之外出错的 turn（纯 CLI 会话）在被 follow
+  重放其记录前按已结束列出；应用重启后，control baseline 的读取来不及
+  重新播种的标记都会忘掉；已结束列只能逐行清理；隐藏期间重命名或置顶的会话保持隐藏
   （水位只跟随 prompt）；中栏窄于 1100px 时三列堆叠。
 - coordinator 工单板是第一个第一方 header action
   （`desktop/ui/src/ticket-board-plugin.ts`，独立的第一方 boot row），由
@@ -873,13 +876,19 @@ fail-loud 并附构建指引；`[desktop] enabled = false` 显式退出。被拉
   要再点一次才消失）。检测不依赖客户端正在 follow 该会话：每次 prompt
   都为会话挂一个
   后台 watcher（线程事件流），自行把审批/问题浮出来；队列启动的 turn 会
-  重新挂上它。同一个 watcher 还按 follow 循环的方式转播 turn 生命周期
-  （`api-session/status` 翻转、行时间戳 `api-session/activity`、
-  `api-session/error`）：没有客户端 follow 的会话 turn 结束时，全局概览里
-  它也会离开「运行中」列，而不是停到打开会话才翻成「已结束」；客户端对
-  已持有值的重复帧按 no-op 处理，被 follow 时两路各发一帧无害。早于
-  watcher 的 prompt（外部 HTTP 客户端、重启前的 turn）仍需要 follow 流
-  才会浮现。
+  重新挂上它。watcher 与 follow 循环把每个 envelope 都交给同一个会话级
+  reducer（`host::session_state`）：`api-session/status` 翻转、行时间戳
+  `api-session/activity` 与 `api-session/error` 每个 turn 边界只推导一次——
+  线程 `seq` 已被该会话取过的 envelope 直接丢弃——并刷新边界移动了的
+  control 投影（开始时的标题、落定时的上下文压力；未变化的值不推）。因此
+  没有客户端 follow 的会话 turn 结束时，全局概览里它也会离开「运行中」列，
+  而不是停到打开会话才翻成「已结束」；被 follow 的会话的第二个读者一帧
+  不发。随后新打开的 `$events` sink 会收到桥在没有 sink 期间推导出的事实：
+  桥亲眼见过运行的会话的 `running` 标志、行时间戳，以及当前未运行会话的
+  失败。reducer 是桥进程内存：没有读者挂着时结束的 turn 在其中保持运行，
+  直到后续的 list 或 detail 读取纠正它；重启后只从最初的几次读取重新播种。
+  早于 watcher 的 prompt（外部 HTTP 客户端、重启前的 turn）仍需要 follow
+  流才会实时浮现。
 - 桌面会话遵循与所有宿主相同的 shell 规则——由线程的模式决定，没有对应的
   配置键：`agent` 会话有 shell，沙箱约束在工作区内的命令不弹审批卡直接
   运行；`workspace-write` 预设下对工作区内普通文件的写入

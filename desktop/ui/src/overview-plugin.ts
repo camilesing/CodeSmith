@@ -16,9 +16,10 @@
  * carries each session's running flag and pending interaction — the source the
  * Workspace rows' status dots read. The error stop is the bridge's
  * `api-session/error` relay (the client's own `lastAgentError` inlet): the
- * page keeps the failed ids in memory — the Session object's copy dies with
- * its binding, which navigating away releases — and drops one observed running
- * again. Dismissals record the row's `updatedAt`
+ * page keeps the failed ids in memory — the Session object's copy lands only
+ * on a materialized Session and dies with its binding, which navigating away
+ * releases — re-seeded by the relay's `$events` replay on every connect, and
+ * drops one observed running again. Dismissals record the row's `updatedAt`
  * watermark in localStorage (`cds.overview.dismissed.v1`, through
  * client-store's persist): a dismissed session observed running or awaiting
  * input again drops its record while the app is open, and one that ran while
@@ -31,9 +32,17 @@
  * client's own instances rather than a second bundle.
  */
 
-type Load = (spec: string) => unknown
+import { derive, isAlive, pendingKindOf } from './overview-derive'
+import type {
+  Card,
+  Group,
+  SessionRow,
+  SessionStatus,
+  Translate,
+  WorkspaceItem,
+} from './overview-derive'
 
-type Translate = (key: string, params?: Record<string, string | number>) => string
+type Load = (spec: string) => unknown
 
 interface SlotsService {
   inject: (slot: string, register: () => unknown) => unknown
@@ -50,29 +59,11 @@ interface Observable<T> {
   subscribe: (listener: () => void) => () => void
 }
 
-/** One catalog row (`api-session-controller` SessionSummary, the fields this page reads). */
-interface SessionRow {
-  id: string
-  title?: string
-  cwd?: string
-  parentId?: string
-  origin?: 'subagent'
-  blank: boolean
-  running: boolean
-  updatedAt: number
-}
-
 interface SessionListSnapshot {
   ids: string[]
   byId: Record<string, SessionRow | undefined>
   /** `pending` until the first Host list arrives; `ready` once the catalog is authoritative. */
   phase: 'pending' | 'ready'
-}
-
-interface SessionStatus {
-  running: boolean | undefined
-  pendingInteraction: { kind: string } | undefined
-  completionUnread: boolean
 }
 
 interface SessionsService {
@@ -85,13 +76,6 @@ interface UiSessionService {
 
 interface UiWorkspaceService {
   openSession: (target: string) => void
-}
-
-interface WorkspaceItem {
-  path: string
-  title: string
-  /** Sessions the Workspace accounts for — the sidebar's own grouping key. */
-  sessionIds: readonly string[]
 }
 
 interface WorkspacesService {
@@ -114,21 +98,6 @@ interface PluginContext {
   effect?: (start: () => unknown, label: string) => unknown
 }
 
-type PendingKind = 'approval' | 'plan-review' | 'question'
-type Group = 'pending' | 'running' | 'ended'
-
-interface Card {
-  id: string
-  title: string
-  workspace: string
-  updatedAt: number
-  pendingKind: PendingKind | undefined
-  /** The failure text the bridge relayed for a turn that stopped on an error; such a row waits under 待介入 until the session runs again. */
-  error: string | undefined
-  /** A stop the user has not looked at yet; reads as done rather than idle (the sidebar rows' own rule). */
-  completionUnread: boolean
-}
-
 interface PageProps {
   t?: Translate
 }
@@ -140,12 +109,6 @@ interface IconProps {
 const NS = 'codesmith-overview'
 const PANEL_ID = 'overview'
 const DISMISSED_KEY = 'cds.overview.dismissed.v1'
-
-/** How long after its last run an ended session stays listed (three days). */
-const ENDED_WINDOW_MS = 3 * 24 * 60 * 60 * 1000
-
-/** The pending-interaction kinds the sidebar rows surface; anything else is not user-facing. */
-const PENDING_KINDS: ReadonlySet<string> = new Set<PendingKind>(['approval', 'plan-review', 'question'])
 
 const EN: Record<string, string> = {
   panel: 'Overview',
@@ -339,22 +302,6 @@ function installStyles(): void {
   document.head.appendChild(style)
 }
 
-/** The pending kind a row surfaces, or undefined when nothing user-facing is pending. */
-function pendingKindOf(status: SessionStatus | undefined): PendingKind | undefined {
-  const kind = status?.pendingInteraction?.kind
-  return kind !== undefined && PENDING_KINDS.has(kind) ? (kind as PendingKind) : undefined
-}
-
-/** Whether a session counts as alive: running, or waiting on the user. */
-function isAlive(status: SessionStatus | undefined): boolean {
-  return status?.running === true || pendingKindOf(status) !== undefined
-}
-
-function basename(path: string): string {
-  const parts = path.replace(/[\\/]+$/, '').split(/[\\/]/)
-  return parts[parts.length - 1] || path
-}
-
 /** Create the plugin body with the loader's shared module table. */
 export function create(load: Load): { inject: string[]; apply: (ctx: PluginContext) => void } {
   return {
@@ -410,11 +357,14 @@ export function create(load: Load): { inject: string[]; apply: (ctx: PluginConte
 
       // ---「不再呈现」records: session id → the row's `updatedAt` when dismissed ---
       const dismissed = createSnapshotStore<Record<string, number>>({}, { persist: { name: DISMISSED_KEY } })
-      // --- error stops: session id → the failure text the bridge relayed, this app run only ---
-      // Not persisted: a restart forgets it, like `completionUnread`. The page
-      // keeps its own copy because the object layer's `lastAgentError` dies
-      // with the Session binding, which navigating away releases; a mark leaves
-      // once the session runs again.
+      // --- error stops: session id → the failure text the bridge relayed ---
+      // Not persisted, and re-seeded on every `$events` connect: the bridge
+      // replays each failure its process still holds, so the marks live as
+      // long as the bridge (a page reload keeps them; an app restart forgets
+      // those of sessions outside the control baseline's reads). The page
+      // keeps its own copy because the object layer's `lastAgentError` lands
+      // only on a materialized Session and dies with its binding, which
+      // navigating away releases; a mark leaves once the session runs again.
       const failures = createSnapshotStore<Record<string, string>>({})
       /**
        * Drop the records that no longer apply. A dismissed session that is
@@ -475,65 +425,6 @@ export function create(load: Load): { inject: string[]; apply: (ctx: PluginConte
         const { unit, n } = relativeTime(at, now)
         if (unit === 'now') return t('time.now')
         return t('time.ago', { t: t(`time.${unit}`, { n }) })
-      }
-
-      interface Derived {
-        pending: Card[]
-        running: Card[]
-        ended: Card[]
-      }
-
-      function derive(t: Translate, now: number): Derived {
-        const list = ctx.sessions.list.getSnapshot()
-        const statuses = ctx.uiSession.sessionStatus.getSnapshot()
-        const workspaces = ctx.workspaces.list.getSnapshot()
-        const records = dismissed.getSnapshot()
-        const marks = failures.getSnapshot()
-        const archived = new Set(workspaces.archivedSessionIds)
-        const titles = new Map(workspaces.items.map(item => [item.path, item.title]))
-        // Session membership is the sidebar's grouping key; a session created
-        // in a Workspace reaches the client first as a placeholder without
-        // `cwd`, so `cwd` alone would file it as 「无工作区」 here while its
-        // sidebar row sits in the Workspace.
-        const owners = new Map<string, WorkspaceItem>()
-        for (const item of workspaces.items) {
-          for (const sessionId of item.sessionIds) owners.set(sessionId, item)
-        }
-        const groups: Derived = { pending: [], running: [], ended: [] }
-        for (const id of list.ids) {
-          const row = list.byId[id]
-          // Child sessions have their own catalog; a blank has never run; an
-          // archived session was put away by the user.
-          if (row === undefined || row.origin === 'subagent' || row.parentId !== undefined
-            || row.blank || archived.has(id)) continue
-          const status = statuses.get(id)
-          const pendingKind = pendingKindOf(status)
-          // A pending interaction outranks a relayed error on the row; the
-          // mark itself waits for the next run like any other.
-          const error = pendingKind === undefined ? marks[id] : undefined
-          const owner = owners.get(id)
-          const card: Card = {
-            id,
-            title: row.title?.trim() || t('untitled'),
-            workspace: owner !== undefined
-              ? owner.title
-              : row.cwd === undefined || row.cwd === ''
-                ? t('noWorkspace')
-                : (titles.get(row.cwd) ?? basename(row.cwd)),
-            updatedAt: row.updatedAt,
-            pendingKind,
-            error,
-            completionUnread: status?.completionUnread === true,
-          }
-          if (pendingKind !== undefined || error !== undefined) groups.pending.push(card)
-          else if ((status?.running ?? row.running) === true) groups.running.push(card)
-          else if (records[id] !== row.updatedAt && now - row.updatedAt <= ENDED_WINDOW_MS) groups.ended.push(card)
-        }
-        const newest = (left: Card, right: Card): number => right.updatedAt - left.updatedAt
-        groups.pending.sort(newest)
-        groups.running.sort(newest)
-        groups.ended.sort(newest)
-        return groups
       }
 
       // --- components ---
@@ -641,9 +532,17 @@ export function create(load: Load): { inject: string[]; apply: (ctx: PluginConte
         // The minute clock keeps the ended column's three-day window true
         // while the page is open, the same way it keeps the row times true.
         const now = useClock()
-        const groups = React.useMemo(() => derive(t, now), [t, phase, now,
-          ctx.sessions.list.getSnapshot(), ctx.uiSession.sessionStatus.getSnapshot(),
-          ctx.workspaces.list.getSnapshot(), dismissed.getSnapshot(), failures.getSnapshot()])
+        // The derivation itself is `overview-derive.ts`; the snapshots are
+        // read once here and feed both the memo and its dependencies.
+        const list = ctx.sessions.list.getSnapshot()
+        const statuses = ctx.uiSession.sessionStatus.getSnapshot()
+        const workspaces = ctx.workspaces.list.getSnapshot()
+        const marks = failures.getSnapshot()
+        const records = dismissed.getSnapshot()
+        const groups = React.useMemo(
+          () => derive({ list, statuses, workspaces, dismissed: records, failures: marks, now }, t),
+          [t, phase, now, list, statuses, workspaces, records, marks],
+        )
         const headingRef = React.useRef<HTMLHeadingElement>(null)
         const onDismiss = (card: Card): void => {
           const records = dismissed.getSnapshot()

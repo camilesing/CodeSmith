@@ -202,6 +202,7 @@ URL。传入 `--host 127.0.0.1` 可将移动页限制为仅环回访问。如果
 **线程**（持久运行时数据模型）
 - `GET /v1/threads?limit=50&include_archived=false&archived_only=false`
 - `GET /v1/threads/summary?limit=50&search=<optional>&include_archived=false&archived_only=false`
+  （每行在状态字段之外携带自己线程的 `workspace`——侧栏一行只需这一次读取）
 - `POST /v1/threads`
 - `GET /v1/threads/{id}`
 - `PATCH /v1/threads/{id}`（请求体形状见下文）

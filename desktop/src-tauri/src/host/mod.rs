@@ -28,6 +28,7 @@ pub mod permissions;
 pub mod presets;
 pub mod references;
 pub mod schedule;
+pub mod session_state;
 pub mod sessions;
 pub mod settings;
 pub mod terminal;
@@ -91,6 +92,12 @@ pub struct HostState {
     /// sit under several catalog providers; recomputed projections keep the
     /// user's provider while the thread still runs that model id.
     pub model_choices: Mutex<HashMap<String, (String, String)>>,
+    /// Each session's derived facts — `running`, the row's stamp, the last
+    /// turn's error — and the last projection recorded for it (see
+    /// `host::session_state`): the one derivation every reader of a thread's
+    /// event tail feeds, and the `$events` replay's source. Bridge-process
+    /// memory.
+    pub session_states: Mutex<HashMap<String, session_state::SessionState>>,
     /// One background waterfall watcher per prompted session (see
     /// `sessions::ensure_waterfall_watcher`): session id -> task handle.
     pub waterfall_watchers: Mutex<HashMap<String, tokio::task::JoinHandle<()>>>,
@@ -702,7 +709,8 @@ pub async fn open_stream(
 /// `$events`: the ready frame (this stream's own clientId — the client echoes
 /// it back on `$events/result`; upstream issues one per connected client),
 /// then the still-pending waterfalls (a stream that connects after one fired
-/// must still see it), then the live pump.
+/// must still see it), then the session facts this process derived while no
+/// sink was open (see `session_state::replay_frames`), then the live pump.
 async fn events_stream(host: &HostState, tx: &mpsc::Sender<Value>) {
     let ready = json!({
         "type": "ready",
@@ -720,6 +728,15 @@ async fn events_stream(host: &HostState, tx: &mpsc::Sender<Value>) {
         .insert(sink_id.clone(), event_tx.clone());
     for pending in host.pending_inputs.lock().await.values() {
         if event_tx.send(pending.frame.clone()).await.is_err() {
+            break;
+        }
+    }
+    // The replay goes to this sink alone, after it registered above: a page
+    // reload must not read a failed session as ended nor a running one as
+    // idle. A boundary landing during the replay arrives here twice — the
+    // client takes a value it holds as a no-op.
+    for frame in session_state::replay_frames(host).await {
+        if event_tx.send(frame).await.is_err() {
             break;
         }
     }
@@ -814,34 +831,28 @@ struct ThreadSummary {
     #[serde(default)]
     latest_turn_status: Option<String>,
     updated_at: String,
-}
-
-/// The cwd half of a runtime thread record. `/v1/threads/summary` carries the
-/// row's status fields but no workspace, so the list joins the full thread
-/// list by id — one extra loopback read for the whole page, not one detail
-/// read per row, and no runtime protocol change.
-#[derive(serde::Deserialize)]
-struct ThreadWorkspace {
-    id: String,
+    /// The thread's own directory: the summary is the one read a list row
+    /// needs (no join with the full thread list).
     workspace: PathBuf,
 }
 
-/// One `session/list` row. Client optional fields must be ABSENT, not null —
-/// a null reaches the client as a typed value it then dereferences.
-fn session_row(t: ThreadSummary, cwd: &std::path::Path) -> Value {
+/// One `session/list` row; `running` is the session state's verdict, seeded
+/// from these same summaries (`session_state::seed_summaries`), so a turn the
+/// bridge observed after the read began wins over the row's older status.
+/// Client optional fields must be ABSENT, not null — a null reaches the
+/// client as a typed value it then dereferences.
+fn session_row(t: ThreadSummary, running: bool) -> Value {
     // Client timestamps are epoch milliseconds; the wire `time` and list
     // `updatedAt` must both be integer numbers.
     let updated_ms =
         mapper::epoch_ms(&t.updated_at).unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
-    let running = matches!(
-        t.latest_turn_status.as_deref(),
-        Some("in_progress") | Some("queued")
-    );
     // The sidebar files tree and the `@` file-chip resolver read the row's
     // `cwd`; serve the thread's own workspace, which may not be this bridge
     // process's working directory (a session left by an earlier run in
     // another directory).
     //
+    let cwd = &t.workspace;
+
     // `formatStatus` is the persistence-format vocabulary (`current` |
     // `migration-required`), never a turn marker: the client's strict codec
     // rejects an unknown value and drops the whole page. CodeSmith threads
@@ -877,34 +888,38 @@ fn session_row(t: ThreadSummary, cwd: &std::path::Path) -> Value {
 pub(super) async fn session_list(host: &HostState) -> Value {
     // `limit=500` is the runtime's clamp. The list merges the runtime threads
     // with the saved-session store, so a long CLI history must fit the page.
-    let (summaries, records) = tokio::join!(
-        host.backend
-            .get::<Vec<ThreadSummary>>("/v1/threads/summary?limit=500"),
-        host.backend
-            .get::<Vec<ThreadWorkspace>>("/v1/threads?limit=500"),
-    );
-    let workspaces: HashMap<String, PathBuf> = match records {
-        Ok(records) => records
-            .into_iter()
-            .map(|record| (record.id, record.workspace))
-            .collect(),
-        Err(err) => {
-            // A list without the full records still renders; those rows fall
-            // back to this process's working directory (the pre-join shape).
-            dlog!("codesmith desktop: session/list thread workspaces: {err:#}");
-            HashMap::new()
-        }
-    };
+    // One read: the summary rows carry each thread's workspace beside its
+    // status fields. Drawn before the read: a lifecycle envelope the bridge
+    // takes after this instant is fresher than the response (see
+    // `session_state::seed`).
+    let read_started = std::time::Instant::now();
+    let summaries = host
+        .backend
+        .get::<Vec<ThreadSummary>>("/v1/threads/summary?limit=500")
+        .await;
     match summaries {
-        Ok(threads) => rpc_ok(json!({
-            "items": threads
-                .into_iter()
-                .map(|t| {
-                    let cwd = workspaces.get(&t.id).cloned().unwrap_or_else(|| host.cwd.clone());
-                    session_row(t, &cwd)
-                })
-                .collect::<Vec<_>>(),
-        })),
+        Ok(threads) => {
+            // The summary's status is the runtime's running verdict; the same
+            // rows seed the session state (no extra read) and the list row
+            // carries the state's value.
+            let running = session_state::seed_summaries(
+                host,
+                threads
+                    .iter()
+                    .map(|t| (t.id.as_str(), t.latest_turn_status.as_deref())),
+                read_started,
+            )
+            .await;
+            rpc_ok(json!({
+                "items": threads
+                    .into_iter()
+                    .map(|t| {
+                        let running = running[&t.id];
+                        session_row(t, running)
+                    })
+                    .collect::<Vec<_>>(),
+            }))
+        }
         Err(err) => rpc_error("gateway/internal", format!("session/list: {err:#}")),
     }
 }
@@ -1162,7 +1177,10 @@ async fn events_result(host: &HostState, args: &Value) -> Result<Value> {
                     // POST, so a transient backend error left the card
                     // unanswerable — a later `$events/result` found nothing
                     // and the follow tails never re-read the envelope.
-                    host.pending_inputs.lock().await.insert(event_id.clone(), pending);
+                    host.pending_inputs
+                        .lock()
+                        .await
+                        .insert(event_id.clone(), pending);
                     return Err(err);
                 }
             };
@@ -1197,7 +1215,10 @@ async fn events_result(host: &HostState, args: &Value) -> Result<Value> {
                 // Same invariant as the approval arm: a failed delivery puts
                 // the question back so another answerer can still reach it.
                 Err(err) => {
-                    host.pending_inputs.lock().await.insert(event_id.clone(), pending);
+                    host.pending_inputs
+                        .lock()
+                        .await
+                        .insert(event_id.clone(), pending);
                     return Err(err).context("deliver user-input answers");
                 }
             };
@@ -1298,7 +1319,11 @@ async fn health() -> &'static str {
 async fn runtime_info(State(host): State<SharedHost>) -> Response {
     match host.backend.get::<Value>("/v1/runtime/info").await {
         Ok(info) => Json(info).into_response(),
-        Err(err) => Json(rpc_error("gateway/internal", format!("runtime/info: {err:#}"))).into_response(),
+        Err(err) => Json(rpc_error(
+            "gateway/internal",
+            format!("runtime/info: {err:#}"),
+        ))
+        .into_response(),
     }
 }
 
@@ -1466,8 +1491,9 @@ mod tests {
                 latest_turn_id: Some("turn_1".into()),
                 latest_turn_status: Some("queued".into()),
                 updated_at: "2026-11-06T10:00:00Z".into(),
+                workspace: "/w/other".into(),
             },
-            std::path::Path::new("/w/other"),
+            true,
         );
         // A session left by a run in another directory keeps its own cwd;
         // the bridge's process directory is only the fallback.
@@ -1499,8 +1525,9 @@ mod tests {
                 latest_turn_id: None,
                 latest_turn_status: None,
                 updated_at: "2026-11-06T10:00:00Z".into(),
+                workspace: "/w".into(),
             },
-            std::path::Path::new("/w"),
+            false,
         );
         assert_eq!(blank["blank"], true);
         assert_eq!(blank["running"], false);
@@ -1598,8 +1625,7 @@ mod tests {
         axum::extract::State(fake): axum::extract::State<FakeRuntime>,
         Json(body): Json<Value>,
     ) -> Json<Value> {
-        fake
-            .writes
+        fake.writes
             .lock()
             .unwrap_or_else(|err| err.into_inner())
             .push(("workspace-models".to_string(), body.clone()));
@@ -1636,7 +1662,8 @@ mod tests {
         let rows: Vec<Value> = ["thr_a", "thr_b"]
             .into_iter()
             .filter(|id| archived.contains(*id) == archived_only)
-            .map(|id| json!({ "id": id, "updated_at": "2026-11-11T00:00:00Z" }))
+            // Each row carries its workspace, as the runtime's summary does.
+            .map(|id| json!({ "id": id, "updated_at": "2026-11-11T00:00:00Z", "workspace": fake.workspace }))
             .collect();
         Json(Value::Array(rows))
     }
@@ -2023,6 +2050,7 @@ mod tests {
             pending_inputs: Default::default(),
             projection_clock: Default::default(),
             model_choices: Default::default(),
+            session_states: Default::default(),
             waterfall_watchers: Default::default(),
             uploads: Default::default(),
             reference_index: Default::default(),

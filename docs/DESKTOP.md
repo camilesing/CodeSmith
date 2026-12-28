@@ -646,11 +646,10 @@ Known limitations of the current implementation:
   index is cached per workspace and dropped when a turn settles. The
   `workingDirectory` projection (`thread.workspace`) lets file chips and file
   links resolve, and each `session/list` row carries its own thread's
-  workspace as `cwd` — the bridge joins the summary rows with the runtime's
-  thread list (one loopback read per page, no protocol change), so a session
-  left by an earlier run in another directory still opens the right files
-  tree and resolves chips there; a row whose record cannot be read falls
-  back to the bridge process's directory.
+  workspace as `cwd` — straight from the runtime's `/v1/threads/summary`
+  row, which carries `workspace` beside the status fields (one loopback read
+  per page), so a session left by an earlier run in another directory still
+  opens the right files tree and resolves chips there.
   `sessionReferenceResolver/candidates` answers an empty list:
   CodeSmith has no cross-session context-injection feature, so the menu is
   file-only.
@@ -769,14 +768,15 @@ Known limitations of the current implementation:
   `uiSession.sessionStatus` (`running` and the pending interaction) — the
   source the Workspace rows' status dots already read, so a session awaits
   the user here exactly when its sidebar row says so. The error stop is the
-  bridge's own: a followed session's turn that settles with the runtime's
-  `error`/`failed` status pushes an `api-session/error` emit on `$events`
-  with `(sessionId, turn.error)` — the inlet the client's session controller
-  records as `lastAgentError` — and the page files the session under 待介入,
-  the text as its tooltip, until the session runs again (the failed ids stay
-  in page memory, not localStorage: the Session object's copy dies with its
-  binding once the user navigates away, and a restart forgets the mark like
-  `completionUnread`). The same failure text rides the turn's `turn/end` reason
+  bridge's own: a prompted or followed session's turn that settles with the
+  runtime's `error`/`failed` status pushes an `api-session/error` emit on
+  `$events` with `(sessionId, turn.error)` — the inlet the client's session
+  controller records as `lastAgentError` — and the page files the session
+  under 待介入, the text as its tooltip, until the session runs again (the
+  failed ids stay in page memory, not localStorage: the Session object's copy
+  lands only on a materialized Session and dies with its binding; every
+  `$events` connect replays the failures the bridge process still holds into
+  the page, so the marks live as long as the bridge). The same failure text rides the turn's `turn/end` reason
   as the client's `LlmFailure` (`reason.error`), so the conversation's
   turn-error row ("This turn failed") renders it live and on replay. An
   ended row's「…」menu offers「不再呈现」: the
@@ -787,9 +787,12 @@ Known limitations of the current implementation:
   is open, and one that ran while the app was closed returns because its
   watermark moved. Blank (never-run), archived and subagent child sessions
   are not listed, and neither is an ended session older than three days.
-  Known limitations: an error stop is observed only while the app follows the
-  turn (a failure while the app was closed, or on a session it never followed,
-  lists as ended); the ended column is cleared one row at a time; a session
+  Known limitations: an error stop reaches the page only through the bridge's
+  readers (a prompted session's watcher, a follow) or the `$events` replay of
+  what they saw — a turn that fails outside them (a pure-CLI session) lists as
+  ended until a follow replays its record, and an app restart forgets every
+  mark the control baseline's reads do not re-seed in time; the ended column
+  is cleared one row at a time; a session
   renamed or pinned while dismissed stays hidden (its watermark tracks
   prompts only); the columns stack below a 1100px center.
 - The coordinator ticket board is a first-party header action
@@ -1127,16 +1130,24 @@ Known limitations of the current implementation:
   until a second click). Detection does not depend
   on a client following the session: every prompt arms a per-session
   background watcher on the thread event stream that surfaces approvals and
-  questions on its own, and a turn the queue starts re-arms it. The watcher
-  also relays the turn lifecycle the way the follow loop does (the
-  `api-session/status` flip, the row's `api-session/activity` stamp,
-  `api-session/error`), so a turn that ends while no client follows the
-  session still leaves the global overview's 运行中 column instead of
-  staying there until the session is opened; the client takes a repeat of a
-  value it holds as a no-op, so a followed session's duplicate frames are
-  harmless. A prompt
-  that predates the watcher (foreign HTTP clients, pre-restart turns) still
-  needs a follow stream to be surfaced.
+  questions on its own, and a turn the queue starts re-arms it. Both the
+  watcher and the follow loop hand every envelope to one session-level
+  reducer (`host::session_state`): it derives the `api-session/status` flip,
+  the row's `api-session/activity` stamp and `api-session/error` once per
+  turn boundary — an envelope whose thread `seq` the session already took is
+  dropped — and refreshes the control projections a boundary moved (the
+  title at a start, the context pressure at a settlement; unchanged values
+  reach no stream). So a turn that ends while no client follows the session
+  still leaves the global overview's 运行中 column instead of staying there
+  until the session is opened, and a followed session's second reader emits
+  nothing. A newly opened `$events` sink is then replayed what the bridge
+  derived while no sink was open: the `running` flag of a session the bridge
+  saw run, the stamp, and the failure of a session not running now. The
+  reducer is bridge-process memory: a turn that ends while no reader is
+  attached stays running in it until a later list or detail read corrects
+  it, and a restart re-seeds it only from the first reads. A prompt that
+  predates the watcher (foreign HTTP clients, pre-restart turns) still needs
+  a follow stream to be surfaced live.
 - Desktop sessions follow the same shell rule as every host — the thread's
   mode decides, there is no config key: an `agent` session has the shell, and
   a command the sandbox confines to the workspace runs without an approval

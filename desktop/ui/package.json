@@ -7,7 +7,8 @@
     "vendor": "python3 ../scripts/vendor_client.py && pnpm run stage",
     "stage": "node ../scripts/gen_boot_graph.mjs",
     "dev": "pnpm run stage && vite",
-    "build": "pnpm run stage && vite build"
+    "build": "pnpm run stage && vite build",
+    "test": "node --test src/*.test.ts"
   },
   "devDependencies": {
     "typescript": "^5.6.0",

@@ -303,6 +303,7 @@ fn bridge_host_for(process: &CodesmithProcess, cwd: PathBuf) -> SharedHost {
         pending_inputs: Default::default(),
         projection_clock: Default::default(),
         model_choices: Default::default(),
+        session_states: Default::default(),
         waterfall_watchers: Default::default(),
         uploads: Default::default(),
         reference_index: Default::default(),
@@ -743,7 +744,8 @@ async fn a_followed_session_is_titled_as_soon_as_its_turn_starts() {
 
     // The sidebar's control stream, then the session's own follow stream —
     // what the client opens for the session it shows.
-    let mut control = open_mux_stream(&base, "control", "session/control", json!({ "args": {} })).await;
+    let mut control =
+        open_mux_stream(&base, "control", "session/control", json!({ "args": {} })).await;
     let baseline = next_frame(&mut control).await;
     assert_eq!(baseline["value"]["type"], json!("baseline"), "{baseline}");
     let mut follow = open_mux_stream(

@@ -10,5 +10,9 @@
     "isolatedModules": true,
     "resolveJsonModule": true
   },
-  "include": ["src", "vendor"]
+  "include": ["src", "vendor"],
+  // `node --test` runs the *.test.ts files on Node's own type stripping;
+  // they import `node:test` and `.ts` paths, which this (no @types/node,
+  // no allowImportingTsExtensions) check would reject.
+  "exclude": ["src/**/*.test.ts"]
 }

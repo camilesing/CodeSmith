@@ -108,13 +108,19 @@ impl FakeRuntime {
 
     /// Wait until the waterfall watcher (or any client) holds an SSE feed.
     async fn await_watcher(&self) {
+        self.await_watchers(1).await;
+    }
+
+    /// Wait until `n` SSE event subscribers are attached (a follow stream's
+    /// tail, the waterfall watcher's).
+    async fn await_watchers(&self, n: usize) {
         for _ in 0..150 {
-            if self.watchers.load(Ordering::SeqCst) > 0 {
+            if self.watchers.load(Ordering::SeqCst) >= n {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        panic!("no SSE watcher attached within 3s");
+        panic!("fewer than {n} SSE watchers attached within 3s");
     }
 
     fn add_task(&self, task: Value) {
@@ -165,12 +171,16 @@ fn fake_runtime_router() -> Router<FakeRuntime> {
                         .lock()
                         .unwrap()
                         .push(query.unwrap_or_default());
-                    let mut summaries =
-                        vec![json!({ "id": "thr_a", "updated_at": "2026-11-15T00:00:00Z" })];
+                    // Each row carries its workspace, as the runtime's summary does.
+                    let mut summaries = vec![json!({
+                        "id": "thr_a", "updated_at": "2026-11-15T00:00:00Z",
+                        "workspace": fake.workspace.to_string_lossy(),
+                    })];
                     if fake.forked() {
-                        summaries.push(
-                            json!({ "id": "thr_fork", "updated_at": "2026-11-15T00:00:01Z" }),
-                        );
+                        summaries.push(json!({
+                            "id": "thr_fork", "updated_at": "2026-11-15T00:00:01Z",
+                            "workspace": fake.workspace.to_string_lossy(),
+                        }));
                     }
                     Json(summaries)
                 },
@@ -536,6 +546,7 @@ async fn spawn_stack(
         pending_inputs: Default::default(),
         projection_clock: Default::default(),
         model_choices: Default::default(),
+        session_states: Default::default(),
         waterfall_watchers: Default::default(),
         uploads: Default::default(),
         reference_index: Default::default(),
@@ -1867,21 +1878,170 @@ async fn session_follow_reconciles_running_with_the_threads_open_turn() {
     drop(home);
 }
 
-/// Found in the desktop: a session whose turn ended while the user sat on
-/// the global overview kept its 运行中 row until the session was opened. The
-/// follow loop was the only reader relaying the `running` flip, and it was
-/// gone with the follow stream; the background waterfall watcher, armed for
-/// every prompted session, read the same `turn.completed` and cancelled the
-/// approvals but pushed no status. The watcher now relays the turn lifecycle
-/// the way the follow loop does: the flip, the row's activity stamp, and a
-/// failed turn's error relay.
+/// One turn boundary, one set of frames — whichever reader saw it. The follow
+/// loop and the background waterfall watcher both read the runtime's event
+/// tail, and a followed session keeps both; each hands its envelopes to the
+/// session state (`host::session_state`), which takes a boundary once (the
+/// thread `seq` it already saw is dropped) and owns what the boundary owes:
+/// the `$events` status flip, the row's stamp and a failure's relay, and the
+/// control projection refresh (the title a start moves, the context pressure
+/// and usage a settlement moves). Found in the desktop (the watcher half): a
+/// turn that ran while the user sat on the overview refreshed no projection,
+/// so the sidebar row's title, context pressure and agent activity stayed at
+/// their old values until the session was next followed.
 #[tokio::test]
-async fn an_unfollowed_turn_end_still_flips_running_on_the_events_stream() {
-    let (home, client, base, fake, _host, _ws) = spawn_stack("unfollowed-end").await;
-    // `$events` has no replay: its sink must be open before the watcher pushes.
-    let mut events_ws = open_mux_stream(&base, "e1", "$events", json!({ "args": {} })).await;
-    let _ready = next_frame(&mut events_ws).await;
-    // The prompt arms the watcher; no follow stream is ever opened for the session.
+async fn lifecycle_frames_are_identical_whichever_reader_saw_the_turn() {
+    struct Sequence {
+        name: &'static str,
+        failed: bool,
+        /// The last `$events` frame the sequence owes.
+        last: &'static str,
+    }
+    let sequences = [
+        Sequence {
+            name: "completed",
+            failed: false,
+            last: "api-session/activity",
+        },
+        Sequence {
+            name: "failed",
+            failed: true,
+            last: "api-session/error",
+        },
+    ];
+    // (mount, a follow stream, the watcher, the SSE subscribers it holds)
+    let mounts = [
+        ("follow", true, false, 1usize),
+        ("watcher", false, true, 1),
+        ("both", true, true, 2),
+    ];
+    for sequence in &sequences {
+        for (mount, followed, watched, subscribers) in mounts {
+            let tag = format!("lifecycle-{}-{mount}", sequence.name);
+            let (home, client, base, fake, _host, _ws) = spawn_stack(&tag).await;
+            // The control stream's baseline records the values every later
+            // boundary push compares against.
+            let mut control = open_mux_stream(&base, "c1", "session/control", json!({})).await;
+            let baseline = next_frame(&mut control).await;
+            assert_eq!(baseline["value"]["type"], json!("baseline"), "{baseline}");
+            // Mount the readers; the `$events` sink opens only once every
+            // mount-time push (a follow's own reconcile) is out.
+            let mut follow = None;
+            if followed {
+                let mut stream = open_mux_stream(
+                    &base,
+                    "f1",
+                    "session/follow",
+                    json!({ "args": { "address": { "sessionId": "thr_a" } } }),
+                )
+                .await;
+                let snapshot = next_frame(&mut stream).await;
+                assert_eq!(snapshot["value"]["type"], json!("snapshot"), "{snapshot}");
+                follow = Some(stream);
+            }
+            if watched {
+                let value = rpc(
+                    &client,
+                    &base,
+                    "session/prompt",
+                    json!({ "request": { "sessionId": "thr_a", "content": [{ "type": "text", "text": "hi" }] } }),
+                )
+                .await;
+                assert_eq!(value["ok"], json!(true));
+            }
+            fake.await_watchers(subscribers).await;
+            let mut events_ws =
+                open_mux_stream(&base, "e1", "$events", json!({ "args": {} })).await;
+            let ready = next_frame(&mut events_ws).await;
+            assert_eq!(ready["value"]["type"], json!("ready"), "{ready}");
+
+            // The turn starts: the runtime's turn table holds it, with the
+            // prompt's usage — the context pressure the boundary's refresh
+            // carries, which the baseline (no turn) did not have.
+            *fake.turns.lock().unwrap() = vec![json!({
+                "id": "turn_1", "status": "in_progress", "usage": { "input_tokens": 100 },
+            })];
+            fake.emit(
+                json!({ "schema_version": 1, "seq": 1, "event": "turn.started", "thread_id": "thr_a" }),
+            );
+            // The start's frames land before the end is emitted: the
+            // assertion is on an exact sequence, not a set. Its control
+            // refresh too — the next boundary's compares against it.
+            let mut seen = emits_until(&mut events_ws, "api-session/status").await;
+            let mut projections = control_projections_until(&mut control, 1).await;
+            let mut record = json!({
+                "id": "turn_1", "status": "completed", "ended_at": "2026-12-28T10:00:00Z",
+                "usage": { "input_tokens": 200 },
+            });
+            if sequence.failed {
+                record["status"] = json!("failed");
+                record["error"] = json!("provider 502: upstream unavailable");
+            }
+            *fake.turns.lock().unwrap() = vec![record.clone()];
+            fake.emit(json!({
+                "schema_version": 1, "seq": 2, "event": "turn.completed", "thread_id": "thr_a",
+                "payload": { "turn": record },
+            }));
+            seen.extend(emits_until(&mut events_ws, sequence.last).await);
+            let stamp = super::mapper::epoch_ms("2026-12-28T10:00:00Z").expect("ended_at");
+            let mut expected = vec![
+                ("api-session/status".to_string(), json!(["thr_a", true])),
+                ("api-session/status".to_string(), json!(["thr_a", false])),
+                ("api-session/activity".to_string(), json!(["thr_a", stamp])),
+            ];
+            if sequence.failed {
+                expected.push((
+                    "api-session/error".to_string(),
+                    json!(["thr_a", "provider 502: upstream unavailable"]),
+                ));
+            }
+            assert_eq!(seen, expected, "{} / {mount}", sequence.name);
+            // Each boundary refreshed the control projections exactly once —
+            // whichever reader took it, the other pushed nothing.
+            // The settlement's refresh follows its own boundary.
+            projections.extend(control_projections_until(&mut control, 1).await);
+            // The start's refresh carries the prompt's context pressure, the
+            // settlement's the answer's — each once, whichever reader took it.
+            let pressure = |projection: &Value| {
+                projection["changes"]
+                    .as_array()
+                    .and_then(|changes| {
+                        changes
+                            .iter()
+                            .find(|c| c["key"] == json!("contextPressure"))
+                    })
+                    .map(|c| c["val"]["pressureTokens"].clone())
+            };
+            assert_eq!(
+                projections.iter().map(pressure).collect::<Vec<_>>(),
+                [Some(json!(100)), Some(json!(200))],
+                "{} / {mount}",
+                sequence.name
+            );
+            for projection in &projections {
+                assert!(
+                    projection["changes"]
+                        .as_array()
+                        .is_some_and(|changes| changes.iter().any(|c| c["key"] == json!("title"))),
+                    "a boundary refresh carries the title: {projection}"
+                );
+            }
+            drop(follow);
+            drop(home);
+        }
+    }
+}
+
+/// Found in the desktop: a failed turn's `api-session/error` reached the page
+/// once — a reload cleared the overview's own memory and the new `$events`
+/// sink, with no replay, heard nothing, so the session fell back to 已结束.
+/// A sink that opens after the fact is now brought up to date with the facts
+/// the bridge derived while no sink was open: the `running` flag of a session
+/// it saw run, the row's stamp, and a failure of a session not running now.
+#[tokio::test]
+async fn a_late_events_sink_is_replayed_the_session_facts_it_missed() {
+    let (home, client, base, fake, _host, _ws) = spawn_stack("events-replay").await;
+    // The prompt arms the watcher.
     let value = rpc(
         &client,
         &base,
@@ -1891,28 +2051,100 @@ async fn an_unfollowed_turn_end_still_flips_running_on_the_events_stream() {
     .await;
     assert_eq!(value["ok"], json!(true));
     fake.await_watcher().await;
+    // One sink is open while the turn runs and fails — the watcher's own
+    // relay on it is the sync point — and then goes away, as a page's does.
+    let mut page = open_mux_stream(&base, "e0", "$events", json!({ "args": {} })).await;
+    let ready = next_frame(&mut page).await;
+    assert_eq!(ready["value"]["type"], json!("ready"), "{ready}");
+    *fake.turns.lock().unwrap() = vec![json!({
+        "id": "turn_1", "status": "in_progress", "usage": { "input_tokens": 100 },
+    })];
     fake.emit(
         json!({ "schema_version": 1, "seq": 1, "event": "turn.started", "thread_id": "thr_a" }),
     );
-    let started = wait_emit(&mut events_ws, "api-session/status").await;
-    assert_eq!(started["value"]["args"], json!(["thr_a", true]), "{started}");
+    let running = wait_emit(&mut page, "api-session/status").await;
+    assert_eq!(
+        running["value"]["args"],
+        json!(["thr_a", true]),
+        "{running}"
+    );
+    *fake.turns.lock().unwrap() = vec![json!({
+        "id": "turn_1", "status": "failed", "error": "provider 502: upstream unavailable",
+        "ended_at": "2026-12-28T10:00:00Z",
+    })];
     fake.emit(json!({
         "schema_version": 1, "seq": 2, "event": "turn.completed", "thread_id": "thr_a",
-        "payload": { "turn": { "id": "turn_1", "status": "failed", "error": "provider 502: upstream unavailable" } },
+        "payload": { "turn": fake.turns.lock().unwrap()[0].clone() },
     }));
-    let ended = wait_emit(&mut events_ws, "api-session/status").await;
+    let live = emits_until(&mut page, "api-session/error").await;
+    let stamp = super::mapper::epoch_ms("2026-12-28T10:00:00Z").expect("ended_at");
     assert_eq!(
-        ended["value"]["args"],
-        json!(["thr_a", false]),
-        "an unfollowed turn end must flip running off: {ended}"
+        live,
+        vec![
+            ("api-session/status".to_string(), json!(["thr_a", false])),
+            ("api-session/activity".to_string(), json!(["thr_a", stamp])),
+            (
+                "api-session/error".to_string(),
+                json!(["thr_a", "provider 502: upstream unavailable"])
+            ),
+        ],
+        "the page that watched the failure hears it once"
     );
-    let activity = wait_emit(&mut events_ws, "api-session/activity").await;
-    assert_eq!(activity["value"]["args"][0], json!("thr_a"), "{activity}");
-    let relayed = wait_emit(&mut events_ws, "api-session/error").await;
+    drop(page);
+
+    // A sink opened now hears what it missed.
+    let mut late = open_mux_stream(&base, "e1", "$events", json!({ "args": {} })).await;
+    let ready = next_frame(&mut late).await;
+    assert_eq!(ready["value"]["type"], json!("ready"), "{ready}");
+    let replayed = emits_until(&mut late, "api-session/error").await;
     assert_eq!(
-        relayed["value"]["args"],
-        json!(["thr_a", "provider 502: upstream unavailable"]),
-        "{relayed}"
+        replayed, live,
+        "a late sink must hear the end and the failure"
+    );
+
+    // The session runs again: the start is announced live, and the failure
+    // leaves the state — a sink opened now hears the run, and the turn's
+    // clean end follows the replay directly (a stale error would sit between).
+    *fake.turns.lock().unwrap() = vec![json!({
+        "id": "turn_2", "status": "in_progress", "usage": { "input_tokens": 300 },
+    })];
+    fake.emit(
+        json!({ "schema_version": 1, "seq": 3, "event": "turn.started", "thread_id": "thr_a" }),
+    );
+    let running = wait_emit(&mut late, "api-session/status").await;
+    assert_eq!(
+        running["value"]["args"],
+        json!(["thr_a", true]),
+        "{running}"
+    );
+    let mut later = open_mux_stream(&base, "e2", "$events", json!({ "args": {} })).await;
+    let ready = next_frame(&mut later).await;
+    assert_eq!(ready["value"]["type"], json!("ready"), "{ready}");
+    *fake.turns.lock().unwrap() = vec![json!({
+        "id": "turn_2", "status": "completed", "ended_at": "2026-12-28T10:00:05Z",
+        "usage": { "input_tokens": 400 },
+    })];
+    fake.emit(json!({
+        "schema_version": 1, "seq": 4, "event": "turn.completed", "thread_id": "thr_a",
+        "payload": { "turn": fake.turns.lock().unwrap()[0].clone() },
+    }));
+    let first = emits_until(&mut later, "api-session/activity").await;
+    let second = emits_until(&mut later, "api-session/activity").await;
+    let stamp_2 = super::mapper::epoch_ms("2026-12-28T10:00:05Z").expect("ended_at");
+    let mut seen = first;
+    seen.extend(second);
+    assert_eq!(
+        seen,
+        vec![
+            ("api-session/status".to_string(), json!(["thr_a", true])),
+            ("api-session/activity".to_string(), json!(["thr_a", stamp])),
+            ("api-session/status".to_string(), json!(["thr_a", false])),
+            (
+                "api-session/activity".to_string(),
+                json!(["thr_a", stamp_2])
+            ),
+        ],
+        "a running session replays its flag and stamp, not the failure it superseded"
     );
     drop(home);
 }
@@ -2023,6 +2255,61 @@ async fn wait_emit(ws: &mut Ws, event: &str) -> Value {
         }
     }
     panic!("no {event} emit frame within 8 frames");
+}
+
+/// Every `emit` frame until one of `event`, the stop frame included, as the
+/// `(event, args)` pairs a `$events` contract is written in; journal and
+/// waterfall frames interleaved with them are skipped, not asserted away.
+async fn emits_until(ws: &mut Ws, event: &str) -> Vec<(String, Value)> {
+    let mut seen = Vec::new();
+    for _ in 0..12 {
+        // Its own deadline and message: what was seen so far names the gap.
+        let frame = tokio::time::timeout(Duration::from_secs(4), ws.next())
+            .await
+            .unwrap_or_else(|_| panic!("no {event} emit within 4s; saw {seen:?}"))
+            .expect("stream open")
+            .expect("ws ok");
+        let Message::Text(text) = &frame else {
+            panic!("unexpected frame: {frame:?}")
+        };
+        let frame: Value = serde_json::from_str(text.as_str()).expect("frame json");
+        let value = &frame["value"];
+        if value["type"] == json!("emit") {
+            let name = value["event"].as_str().unwrap_or_default().to_string();
+            seen.push((name.clone(), value["args"].clone()));
+            if name == event {
+                return seen;
+            }
+        }
+    }
+    panic!("no {event} emit within 12 frames; saw {seen:?}");
+}
+
+/// The `session/control` stream's projection frames for `thr_a` until `n`
+/// arrived (the stream's baseline frame is the caller's to consume first).
+async fn control_projections_until(ws: &mut Ws, n: usize) -> Vec<Value> {
+    let mut seen = Vec::new();
+    for _ in 0..16 {
+        let frame = tokio::time::timeout(Duration::from_secs(4), ws.next())
+            .await
+            .unwrap_or_else(|_| {
+                panic!("fewer than {n} control projections within 4s; saw {seen:?}")
+            })
+            .expect("stream open")
+            .expect("ws ok");
+        let Message::Text(text) = &frame else {
+            panic!("unexpected frame: {frame:?}")
+        };
+        let frame: Value = serde_json::from_str(text.as_str()).expect("frame json");
+        let value = &frame["value"];
+        if value["type"] == json!("projection") && value["sessionId"] == json!("thr_a") {
+            seen.push(value.clone());
+            if seen.len() == n {
+                return seen;
+            }
+        }
+    }
+    panic!("fewer than {n} control projections within 16 frames; saw {seen:?}");
 }
 
 #[tokio::test]

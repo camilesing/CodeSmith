@@ -110,7 +110,11 @@ fn parse_subagent_tool_progress<'a>(
     };
     let tool = rest.split_once('\'')?.0;
     let parsed_id = parsed_id.trim();
-    let agent_id = if parsed_id.is_empty() { agent_id } else { parsed_id };
+    let agent_id = if parsed_id.is_empty() {
+        agent_id
+    } else {
+        parsed_id
+    };
     if agent_id.is_empty() || tool.is_empty() {
         return None;
     }
@@ -1248,8 +1252,7 @@ fn end_reason_value(turn: Option<&Value>, kind: &str) -> Value {
 /// carries none (the overview shows it as a tooltip, the transcript as the
 /// turn-error row's message).
 pub(super) fn turn_error_text(turn: Option<&Value>) -> String {
-    turn
-        .and_then(|turn| turn.get("error"))
+    turn.and_then(|turn| turn.get("error"))
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|error| !error.is_empty())
@@ -1565,7 +1568,16 @@ pub fn replay_events_sourced(detail: &Value, provider: &str, model: &str) -> Vec
                 ended_instant(turn, turn_start),
             ));
         }
-        if let Some(reason) = turn_end_reason(Some(turn)) {
+        // Every settled turn ends, as the live path ends every `turn.completed`
+        // / `turn.failed` envelope: a status outside the vocabulary read as
+        // a completed turn there, and so it does here. A turn still running
+        // by the one rule (`session_state::is_running_status`) has no end yet.
+        let settled = turn
+            .get("status")
+            .and_then(Value::as_str)
+            .is_some_and(|status| !super::session_state::is_running_status(status));
+        if settled {
+            let reason = turn_end_reason(Some(turn)).unwrap_or("completed");
             events.push(seq.event(
                 "turn/end",
                 json!({ "turn": turn_no, "reason": end_reason_value(Some(turn), reason) }),
@@ -2113,25 +2125,48 @@ mod tests {
         };
         let cut = json!({ "id": "turn_1", "status": "completed", "end_reason": "max_tokens" });
         let plain = json!({ "id": "turn_1", "status": "completed" });
-        let unknown = json!({ "id": "turn_1", "status": "completed", "end_reason": "something-new" });
+        let unknown =
+            json!({ "id": "turn_1", "status": "completed", "end_reason": "something-new" });
         let max_tokens = json!({ "kind": "max-tokens" });
         let completed = json!({ "kind": "completed" });
         assert_eq!(live(cut.clone()), max_tokens, "live: an output-limit cut");
-        assert_eq!(replay(cut.clone()), max_tokens, "replay: an output-limit cut");
-        assert_eq!(live(plain.clone()), completed, "live: an ordinary completion");
-        assert_eq!(replay(plain.clone()), completed, "replay: an ordinary completion");
-        assert_eq!(live(unknown.clone()), completed, "live: an unknown end reason");
-        assert_eq!(replay(unknown.clone()), completed, "replay: an unknown end reason");
+        assert_eq!(
+            replay(cut.clone()),
+            max_tokens,
+            "replay: an output-limit cut"
+        );
+        assert_eq!(
+            live(plain.clone()),
+            completed,
+            "live: an ordinary completion"
+        );
+        assert_eq!(
+            replay(plain.clone()),
+            completed,
+            "replay: an ordinary completion"
+        );
+        assert_eq!(
+            live(unknown.clone()),
+            completed,
+            "live: an unknown end reason"
+        );
+        assert_eq!(
+            replay(unknown.clone()),
+            completed,
+            "replay: an unknown end reason"
+        );
     }
 
-    /// A turn that stopped on an error carries the runtime's `turn.error`
-    /// text on its `turn/end` reason as the client's `LlmFailure` — live and
-    /// replayed. The client's `turn-error` row only matches when
-    /// `reason.error` exists; a bare `{ kind: "error" }` dropped the notice
-    /// and the failed turn read as a silent stop.
+    /// One settled turn record, one `turn/end` reason — the live mapper's and
+    /// the replay's are the same value for every shape the runtime writes: a
+    /// plain completion, a failure (with the runtime's `turn.error` text as the
+    /// client's `LlmFailure` — its `turn-error` row only matches when
+    /// `reason.error` exists; a bare `{ kind: "error" }` dropped the notice and
+    /// the failed turn read as a silent stop), a failure without text, an
+    /// interrupt, a cancel and a cut-off reply.
     #[test]
-    fn a_failed_turn_ends_with_its_error_message_live_and_replayed() {
-        let live = |turn: Value| {
+    fn a_settled_turn_ends_with_the_same_reason_live_and_replayed() {
+        let live = |turn: &Value| -> Option<Value> {
             let mut mapper = SessionMapper::default();
             let _ = mapper.map_envelope(&json!({
                 "event": "turn.started", "turn_id": "turn_1", "timestamp": "2026-11-06T10:00:00Z", "payload": {}
@@ -2148,24 +2183,58 @@ mod tests {
                     }
                     _ => None,
                 })
-                .expect("turn/end")
         };
-        let replay = |turn: Value| {
+        let replay = |turn: &Value| -> Option<Value> {
             replay_events(&json!({ "turns": [turn], "items": [] }))
                 .into_iter()
                 .find(|event| event["type"] == "turn/end")
                 .map(|event| event["data"]["reason"].clone())
-                .expect("replayed turn/end")
         };
         let error = "reasoning repetition loop: the last 256 bytes of reasoning recurred 8+ times within 64 KiB; aborting the stream";
-        let failed = json!({ "id": "turn_1", "status": "failed", "error": error });
-        let expected = json!({ "kind": "error", "error": { "message": error } });
-        assert_eq!(live(failed.clone()), expected, "live: a failed turn carries its error text");
-        assert_eq!(replay(failed), expected, "replay: a failed turn carries its error text");
-        let bare = json!({ "id": "turn_1", "status": "error" });
-        let fallback = json!({ "kind": "error", "error": { "message": "turn failed" } });
-        assert_eq!(live(bare.clone()), fallback, "live: an error stop with no text still renders");
-        assert_eq!(replay(bare), fallback, "replay: an error stop with no text still renders");
+        let cases: [(&str, Value, Value); 7] = [
+            (
+                "a plain completion",
+                json!({ "id": "turn_1", "status": "completed" }),
+                json!({ "kind": "completed" }),
+            ),
+            (
+                "a failure with its text",
+                json!({ "id": "turn_1", "status": "failed", "error": error }),
+                json!({ "kind": "error", "error": { "message": error } }),
+            ),
+            (
+                "a failure without text",
+                json!({ "id": "turn_1", "status": "error" }),
+                json!({ "kind": "error", "error": { "message": "turn failed" } }),
+            ),
+            (
+                "an interrupt that closed a restart",
+                json!({ "id": "turn_1", "status": "interrupted", "error": "context window exceeded" }),
+                json!({ "kind": "interrupted" }),
+            ),
+            (
+                "a user's cancel",
+                json!({ "id": "turn_1", "status": "canceled" }),
+                json!({ "kind": "aborted", "reason": { "kind": "user" } }),
+            ),
+            (
+                "a reply cut off at max tokens",
+                json!({ "id": "turn_1", "status": "completed", "end_reason": "max_tokens" }),
+                json!({ "kind": "max-tokens" }),
+            ),
+            // Found while pinning the invariant: the replay skipped a turn
+            // whose status it did not know, leaving the transcript's turn
+            // open; the live path ended it as completed.
+            (
+                "a status the bridge does not know",
+                json!({ "id": "turn_1", "status": "paused" }),
+                json!({ "kind": "completed" }),
+            ),
+        ];
+        for (name, turn, expected) in cases {
+            assert_eq!(live(&turn).as_ref(), Some(&expected), "live: {name}");
+            assert_eq!(replay(&turn).as_ref(), Some(&expected), "replay: {name}");
+        }
     }
 
     #[test]
@@ -3118,9 +3187,12 @@ mod tests {
         assert_eq!(call["data"]["name"], "subagent_call");
         assert_eq!(call["data"]["callId"], "item_p1");
         assert_eq!(call["data"]["turn"], 1);
-        let args: Value =
-            serde_json::from_str(call["data"]["arguments"].as_str().expect("arguments string"))
-                .expect("arguments JSON");
+        let args: Value = serde_json::from_str(
+            call["data"]["arguments"]
+                .as_str()
+                .expect("arguments string"),
+        )
+        .expect("arguments JSON");
         assert_eq!(args, json!({ "description": "explore-auth · read_file" }));
 
         let finished = mapper.map_envelope(&json!({
@@ -3147,7 +3219,8 @@ mod tests {
     /// name recovered from the delegation tool result.
     #[test]
     fn replay_rebuilds_subagent_call_rows_from_status_items() {
-        let delegation = json!({ "name": "explore-auth", "agent_id": "agent_abc12345" }).to_string();
+        let delegation =
+            json!({ "name": "explore-auth", "agent_id": "agent_abc12345" }).to_string();
         let progress_item = |id: &str, detail: &str| {
             json!({
                 "id": id, "turn_id": "turn_1", "kind": "status", "status": "completed",

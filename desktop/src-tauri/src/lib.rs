@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use tauri::Manager;
 
 use host::log::dlog;
-use host::{serve_bridge, HostState, SharedHost};
+use host::{HostState, SharedHost, serve_bridge};
 
 /// The bridge's working directory: the directory the shell was started from,
 /// which every default reads — a terminal panel's shells, a new thread's
@@ -158,7 +158,10 @@ pub fn run() {
         // The native directory picker (`directoryPicker/pick`) uses the
         // dialog plugin's folder chooser; the bridge holds the AppHandle.
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![set_window_theme, set_window_background])
+        .invoke_handler(tauri::generate_handler![
+            set_window_theme,
+            set_window_background
+        ])
         .setup(|app| {
             #[cfg(target_os = "macos")]
             set_dock_icon();
@@ -208,6 +211,7 @@ pub fn run() {
                             pending_inputs: Default::default(),
                             projection_clock: Default::default(),
                             model_choices: Default::default(),
+                            session_states: Default::default(),
                             waterfall_watchers: Default::default(),
                             uploads: Default::default(),
                             reference_index: Default::default(),

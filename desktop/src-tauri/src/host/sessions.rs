@@ -10,6 +10,7 @@ use std::sync::Arc;
 use super::log::dlog;
 use super::mapper::{SessionMapper, replay_events};
 use super::permissions;
+use super::session_state::{self, Announce};
 use super::workspace::OpError;
 use super::{HostState, SharedHost};
 
@@ -61,115 +62,6 @@ fn address_session_id(request: &Value) -> Result<String> {
         .and_then(Value::as_str)
         .map(str::to_string);
     id.with_context(|| "session address without sessionId or childSessionId".to_string())
-}
-
-/// The turn-lifecycle events that flip a client session's `running` flag.
-/// `turn.completed` covers every terminal status (a normal stop, an
-/// interrupt, a cancel) — the runtime emits no separate end event for those.
-fn session_running_flip(event: &str) -> Option<bool> {
-    match event {
-        "turn.started" => Some(true),
-        "turn.completed" | "turn.failed" => Some(false),
-        _ => None,
-    }
-}
-
-/// One `api-session/status` emit frame for the gateway's `$events` stream
-/// (stream-protocol `{type:'emit', event, args}`; the client's session
-/// controller listens with `(sessionId, running)`).
-fn session_status_frame(session_id: &str, running: bool) -> Value {
-    json!({
-        "type": "emit",
-        "event": "api-session/status",
-        "args": [session_id, running],
-    })
-}
-
-/// One `api-session/activity` emit frame for the `$events` stream (the
-/// client's session controller listens with `(sessionId, updatedAt)`). The
-/// list row's `updatedAt` — epoch ms, which dates the row and sorts the
-/// list — moves only on this event, and only forward; the client re-pulls
-/// the list itself only on reconnect. The bridge is the only emitter.
-fn session_activity_frame(session_id: &str, updated_at_ms: i64) -> Value {
-    json!({
-        "type": "emit",
-        "event": "api-session/activity",
-        "args": [session_id, updated_at_ms],
-    })
-}
-
-/// One `api-session/error` emit frame for the `$events` stream (the client's
-/// session controller listens with `(sessionId, message)` and records it on
-/// the materialized Session as `lastAgentError`). The bridge emits it when a
-/// followed session's turn settles with the runtime's `error` / `failed`
-/// status — the turn the mapper closes as `turn/end {kind:'error'}` — so a
-/// stop the user must retry or abandon is a session-level fact, not only a
-/// transcript row: the global overview files such sessions under 待介入.
-fn session_error_frame(session_id: &str, message: &str) -> Value {
-    json!({
-        "type": "emit",
-        "event": "api-session/error",
-        "args": [session_id, message],
-    })
-}
-
-/// The caller-visible failure text of a turn that ended in `error` /
-/// `failed`: the runtime's `turn.error`, or a fixed line when the record
-/// carries none (the grouping reads presence, the text is a tooltip).
-fn turn_error_message(envelope: &Value) -> String {
-    super::mapper::turn_error_text(envelope.pointer("/payload/turn"))
-}
-
-/// The settled turn's `ended_at` from a `turn.completed` / `turn.failed`
-/// envelope, as epoch ms: the moment the runtime stamped the thread, taken
-/// from the envelope so the row does not depend on the bridge's own clock.
-fn turn_ended_at_ms(envelope: &Value) -> Option<i64> {
-    super::mapper::epoch_ms(envelope.pointer("/payload/turn/ended_at")?.as_str()?)
-}
-
-/// The session-level `$events` frames one runtime envelope owes every
-/// client, followed or not: the `running` flip on every lifecycle event and,
-/// for a settled turn, the list row's `updatedAt` stamp (the only event that
-/// moves it — the client re-pulls the list only on reconnect) and, when the
-/// turn stopped on an error, the error relay. Shared by the follow loop and
-/// the background waterfall watcher, which read the same tail: a turn that
-/// ends while no client follows the session still reaches the global
-/// overview as ended (or 待介入 on an error) instead of reading as running
-/// until the session is opened. Returns the `running` state a lifecycle
-/// event announced. Both readers can be attached at once (a followed session
-/// keeps its watcher); the client takes a repeat of a value it holds as a
-/// no-op, so the duplicate frames are harmless.
-async fn relay_turn_lifecycle(
-    host: &HostState,
-    session_id: &str,
-    envelope: &Value,
-) -> Option<bool> {
-    let event = envelope
-        .get("event")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let running = session_running_flip(event);
-    if let Some(running) = running {
-        host.push_event_frame(session_status_frame(session_id, running))
-            .await;
-    }
-    if !matches!(event, "turn.completed" | "turn.failed") {
-        return running;
-    }
-    let updated_at_ms =
-        turn_ended_at_ms(envelope).unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
-    host.push_event_frame(session_activity_frame(session_id, updated_at_ms))
-        .await;
-    if super::mapper::turn_end_reason(envelope.pointer("/payload/turn")) == Some("error") {
-        host.push_event_frame(session_error_frame(
-            session_id,
-            &turn_error_message(envelope),
-        ))
-        .await;
-    }
-    // The turn may have written files: the `@` index is stale until the next walk.
-    host.reference_index.invalidate();
-    running
 }
 
 /// Repair a thread left in the inconsistent legacy pairing: `yolo` /
@@ -233,6 +125,7 @@ pub async fn follow(
     let session_id = address_session_id(request)?;
     // Drawn before the read, so these values are at least as fresh as the seq.
     let projection_seq = host.next_projection_seq();
+    let read_started = std::time::Instant::now();
     let detail: Value = host
         .backend
         .get(&format!("/v1/threads/{session_id}"))
@@ -293,20 +186,22 @@ pub async fn follow(
     if tx.send(snapshot).await.is_err() {
         return Ok(());
     }
-    // Reconcile `running` on every (re)connect. The live tail below starts at
-    // the backend's latest seq, so a `turn.completed` that landed while no
-    // follow stream was attached (the user on another session, a page reload,
-    // a dropped stream) is never read again. The background waterfall watcher
-    // relays that end when one was armed for the session; a turn that started
-    // without one (not prompted through this bridge) is covered only here, by
-    // the thread's open-turn state — the Host-side truth, which the client
-    // takes over a repeat of its current value.
-    // Known limitation: the frame rides `$events`, which has no replay — a
-    // client whose sink opens after this push holds its own default until the
-    // next lifecycle event.
-    let mut turn_open = open_turn(&detail).is_some();
-    host.push_event_frame(session_status_frame(&session_id, turn_open))
-        .await;
+    // Reconcile `running` on every (re)connect, through the session state
+    // (the one derivation, see `host::session_state`). The live tail below
+    // starts at the backend's latest seq, so a `turn.completed` that landed
+    // while no follow stream was attached (the user on another session, a
+    // page reload, a dropped stream) is never read again. The background
+    // waterfall watcher takes that end when one was armed for the session; a
+    // turn that started or ended without one (not prompted through this
+    // bridge, a tail that dropped) is covered only here, by the thread's
+    // open-turn state — the Host-side truth, announced whatever the bridge
+    // held (a session whose turn another client started while nothing
+    // observed it must read as running the moment it is opened). The snapshot
+    // also seeds the row's stamp and the last turn's failure for the `$events`
+    // replay, from the same read.
+    let mut turn_open =
+        session_state::seed_detail(host, &session_id, &detail, read_started, Announce::Always)
+            .await;
 
     // The ticket board's live tail: the coordinator store persists before a
     // mutation returns, so a slow poll of its file keeps the board current
@@ -379,41 +274,32 @@ pub async fn follow(
                 // follow stream; the runtime's own decision events and turn
                 // ends cancel whatever is still pending.
                 handle_waterfall_envelope(host, &session_id, &envelope).await;
-                // `api-session/status`: the client session's `running` flag —
-                // which decides a submission's placement (queued dock row vs
-                // transcript copy) and the composer's busy look — flips only
-                // on this Host event; the journal frames the follow stream
-                // carries hold turn state, not session state. The announced
-                // value also feeds this loop's own `turn_open` bookkeeping.
-                if let Some(running) = relay_turn_lifecycle(host, &session_id, &envelope).await {
-                    turn_open = running;
-                }
-                match envelope.get("event").and_then(Value::as_str) {
-                    // Refresh the control projections (context pressure,
-                    // model selection, the queue) for this session now that
-                    // its turn settled with fresh usage. The session-level
-                    // frames every client owes (the `running` flip, the row's
-                    // stamp, an error relay) went out with the relay above.
-                    Some("turn.completed") | Some("turn.failed") => {
-                        push_control_projection(host, &session_id).await;
-                    }
+                // The one derivation of the session-level facts (see
+                // `host::session_state`): the `running` flip — which decides
+                // a submission's placement (queued dock row vs transcript
+                // copy) and the composer's busy look — the row's stamp and an
+                // error relay go to `$events` on every `$events` sink, and a
+                // turn boundary refreshes the control projections: the title
+                // and agent activity a start moves (the runtime files the
+                // turn before it emits `turn.started`, so the sidebar row is
+                // titled from the prompt the moment the turn starts), the
+                // context pressure and usage a settlement moves. The journal
+                // frames below carry turn state, not session state.
+                if let Some(lifecycle) = session_state::ingest(host, &session_id, &envelope).await {
+                    // A boundary the session's watcher already took announced
+                    // nothing; its `running` still feeds this loop's own
+                    // `turn_open` bookkeeping.
+                    turn_open = lifecycle.running;
                     // A queue drain starts turns no prompt of this bridge
                     // armed the watcher for; re-arm (a no-op while armed).
                     // The main agent counts from here until the turn settles
                     // (whose control-projection refresh carries the closed
                     // count).
-                    Some("turn.started") => {
+                    if lifecycle.started {
                         ensure_waterfall_watcher(host, &session_id).await;
-                        // The full control refresh carries the agent activity
-                        // this start used to push alone — and the title: the
-                        // runtime files the turn (its input summary, the user
-                        // item) before it emits `turn.started`, so the sidebar
-                        // row is titled from the prompt the moment the turn
-                        // starts. Refreshing only when a turn settled (below)
-                        // left a new session reading "untitled" for as long
-                        // as its first turn ran.
-                        push_control_projection(host, &session_id).await;
                     }
+                }
+                match envelope.get("event").and_then(Value::as_str) {
                     // A child appeared or finished on its own.
                     Some("agent.spawned") | Some("agent.completed") => {
                         push_agent_activity(host, &session_id, turn_open).await;
@@ -646,7 +532,10 @@ pub(super) async fn restore_plan_handoff(host: &HostState, session_id: &str) {
         // restarting) used to leave the thread in `plan` for good after the
         // user had approved `exit_plan_mode`.
         Err(err) => {
-            host.plan_handoffs.lock().await.insert(session_id.to_string());
+            host.plan_handoffs
+                .lock()
+                .await
+                .insert(session_id.to_string());
             dlog!("codesmith desktop: plan handoff read failed for {session_id}: {err:#}")
         }
     }
@@ -763,15 +652,20 @@ pub(super) async fn leave_plan(
 /// turn, a session no client follows) would leave the request invisible to
 /// every `$events` client, and the runtime's own timeout decides. One
 /// watcher per prompted session subscribes to the same tail and routes the
-/// waterfall lifecycle on its own, and relays the turn lifecycle beside it
-/// ([`relay_turn_lifecycle`]): with the follow stream gone, this reader is
-/// the only one left to flip `running` off when the turn ends.
+/// waterfall lifecycle on its own, and hands every envelope to the session
+/// state ([`session_state::ingest`]): with the follow stream gone, this
+/// reader is the only one left to flip `running` off when the turn ends, and
+/// to refresh the control projections the boundary moved. A followed session
+/// keeps both readers; the session state takes each boundary once (the
+/// thread `seq` it already saw is dropped), so the second reader emits
+/// nothing.
 ///
 /// Known limitation: the check-then-spawn window can arm two watchers for
 /// one session; pendings are keyed by runtime event id, cancels are
-/// idempotent, and a waterfall pushes on first registration only (see
-/// [`fresh_waterfall`]), so a duplicate reader is harmless. The watcher ends
-/// with the runtime's SSE tail and re-arms on the next prompt.
+/// idempotent, a waterfall pushes on first registration only (see
+/// [`fresh_waterfall`]), and the session state drops the duplicate envelope,
+/// so a duplicate reader is harmless. The watcher ends with the runtime's
+/// SSE tail and re-arms on the next prompt.
 pub(super) async fn ensure_waterfall_watcher(host: &SharedHost, session_id: &str) {
     if host
         .waterfall_watchers
@@ -840,7 +734,7 @@ async fn watch_session_waterfalls(host: &HostState, session_id: &str) {
                 continue;
             };
             handle_waterfall_envelope(host, session_id, &envelope).await;
-            relay_turn_lifecycle(host, session_id, &envelope).await;
+            session_state::ingest(host, session_id, &envelope).await;
         }
     }
 }
@@ -972,10 +866,10 @@ fn prompt_text(content: &[PromptPart]) -> String {
         .join("\n")
 }
 
-/// The thread's open turn: the newest whose status is still `queued` or
-/// `in_progress`. Only the runtime's live turn table reports those (a
-/// session-file projection stamps every turn `completed`), so an open turn
-/// here is one the runtime process holds.
+/// The thread's open turn: the newest whose status is still running by the
+/// one rule (`session_state::is_running_status`). Only the runtime's live
+/// turn table reports those (a session-file projection stamps every turn
+/// `completed`), so an open turn here is one the runtime process holds.
 fn open_turn(detail: &Value) -> Option<&Value> {
     detail
         .get("turns")
@@ -983,10 +877,9 @@ fn open_turn(detail: &Value) -> Option<&Value> {
         .iter()
         .rev()
         .find(|turn| {
-            matches!(
-                turn.get("status").and_then(Value::as_str),
-                Some("queued") | Some("in_progress")
-            )
+            turn.get("status")
+                .and_then(Value::as_str)
+                .is_some_and(session_state::is_running_status)
         })
 }
 
@@ -2125,8 +2018,11 @@ async fn push_agent_activity(host: &HostState, session_id: &str, turn_open: bool
     let catalog = catalog_entries(children);
     let seq = host.next_projection_seq();
     let values = json!({ "agentActivity": activity, "subagentCatalog": catalog });
-    host.push_live("session/control", projection_update(session_id, seq, &values))
-        .await;
+    host.push_live(
+        "session/control",
+        projection_update(session_id, seq, &values),
+    )
+    .await;
 }
 
 /// Whether an `item.completed` / `item.failed` envelope settles an
@@ -2332,10 +2228,21 @@ pub(super) async fn projections(host: &HostState, request: &Value) -> Result<Val
         .context("session/projections without sessionId")?;
     // Drawn before the read, so the values are at least as fresh as the seq.
     let seq = host.next_projection_seq();
+    let read_started = std::time::Instant::now();
     let detail: Value = host
         .backend
         .get(&format!("/v1/threads/{session_id}"))
         .await?;
+    // The same read seeds the session state (a stale `running` it corrects
+    // is announced; the stamp and the last failure feed the `$events` replay).
+    session_state::seed_detail(
+        host,
+        session_id,
+        &detail,
+        read_started,
+        Announce::Correction,
+    )
+    .await;
     let models = runtime_models(host).await;
     let values = projection_values(host, session_id, &detail, &models).await;
     Ok(json!({ "kind": "sequenced", "asOfSeq": seq, "values": values }))
@@ -2361,13 +2268,28 @@ pub async fn control_baseline(host: &HostState) -> Result<Vec<Value>> {
     let models = runtime_models(host).await;
     let mut projections = serde_json::Map::new();
     for summary in summaries {
+        let read_started = std::time::Instant::now();
         match host
             .backend
             .get::<Value>(&format!("/v1/threads/{}", summary.id))
             .await
         {
             Ok(detail) => {
+                // The same read seeds the session state — the row's stamp and
+                // the last failure for the `$events` replay; a stale
+                // `running` it corrects is announced.
+                session_state::seed_detail(
+                    host,
+                    &summary.id,
+                    &detail,
+                    read_started,
+                    Announce::Correction,
+                )
+                .await;
                 let mut values = projection_values(host, &summary.id, &detail, &models).await;
+                // These are the values every later boundary push compares
+                // against: an unchanged push reaches no stream.
+                session_state::record_projection(host, &summary.id, &values).await;
                 // The sidebar baseline carries no goal: a followed session's
                 // own snapshot does, and the control baseline would otherwise
                 // read (and display) the goal of every listed session.
@@ -2390,7 +2312,9 @@ pub async fn control_baseline(host: &HostState) -> Result<Vec<Value>> {
 }
 
 /// Push one session's refreshed projections to every open `session/control`
-/// stream (a settled turn or a model switch changed them).
+/// stream (a turn boundary or a model switch changed them). Values the
+/// session already recorded reach no stream: the control baseline carried
+/// them, or the session's other reader took this boundary first.
 pub async fn push_control_projection(host: &HostState, session_id: &str) {
     let seq = host.next_projection_seq();
     let detail = match host
@@ -2406,6 +2330,9 @@ pub async fn push_control_projection(host: &HostState, session_id: &str) {
     };
     let models = runtime_models(host).await;
     let values = projection_values(host, session_id, &detail, &models).await;
+    if !session_state::record_projection(host, session_id, &values).await {
+        return;
+    }
     host.push_live(
         "session/control",
         projection_update(session_id, seq, &values),
@@ -2443,28 +2370,6 @@ pub(super) fn projection_update(session_id: &str, seq: u64, values: &Value) -> V
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// Found in the desktop: a session idle for a week ran a turn and the
-    /// sidebar kept dating it "7 days ago" — the row's `updatedAt` moves
-    /// only on `api-session/activity`, which the bridge never emitted. The
-    /// stamp is the envelope's own `ended_at`, not the bridge's clock.
-    #[test]
-    fn turn_end_envelope_dates_the_activity_frame() {
-        let envelope = json!({
-            "event": "turn.completed",
-            "payload": { "turn": { "id": "turn_a", "ended_at": "2026-12-23T04:41:51.019Z" } }
-        });
-        assert_eq!(turn_ended_at_ms(&envelope), Some(1_798_000_911_019));
-        assert_eq!(turn_ended_at_ms(&json!({ "event": "turn.completed" })), None);
-        assert_eq!(
-            session_activity_frame("thr_a", 1_798_000_911_019),
-            json!({
-                "type": "emit",
-                "event": "api-session/activity",
-                "args": ["thr_a", 1_798_000_911_019_i64],
-            })
-        );
-    }
 
     /// Found in the desktop: the meter added the cache buckets to
     /// `input_tokens`, which already contains them for OpenAI-compatible
@@ -2821,41 +2726,6 @@ mod tests {
         let mut message = settled;
         message["payload"]["item"]["kind"] = json!("agent_message");
         assert!(!is_agent_lifecycle_item(&message));
-    }
-
-    #[test]
-    fn turn_lifecycle_flips_the_client_session_running_flag() {
-        assert_eq!(session_running_flip("turn.started"), Some(true));
-        assert_eq!(session_running_flip("turn.completed"), Some(false));
-        assert_eq!(session_running_flip("turn.failed"), Some(false));
-        assert_eq!(session_running_flip("item.delta"), None);
-        assert_eq!(session_running_flip("queue.updated"), None);
-        // The contract the client session controller listens on: args are
-        // `(sessionId, running)` — the order is protocol, not taste.
-        assert_eq!(
-            session_status_frame("thr_1", true),
-            json!({"type": "emit", "event": "api-session/status", "args": ["thr_1", true]})
-        );
-        assert_eq!(
-            session_status_frame("thr_1", false),
-            json!({"type": "emit", "event": "api-session/status", "args": ["thr_1", false]})
-        );
-    }
-
-    #[test]
-    fn a_failed_turn_relays_its_error_text_on_the_client_error_channel() {
-        // The contract the client session controller listens on: args are
-        // `(sessionId, message)`. The text is the runtime's own `turn.error`
-        // trimmed; a record without one still relays (the overview groups on
-        // presence) with a fixed line instead of an empty tooltip.
-        assert_eq!(
-            session_error_frame("thr_1", "provider 502"),
-            json!({"type": "emit", "event": "api-session/error", "args": ["thr_1", "provider 502"]})
-        );
-        let failed = json!({ "payload": { "turn": { "status": "failed", "error": "  quota exhausted\n" } } });
-        assert_eq!(turn_error_message(&failed), "quota exhausted");
-        let bare = json!({ "payload": { "turn": { "status": "error" } } });
-        assert_eq!(turn_error_message(&bare), "turn failed");
     }
 
     #[test]
