@@ -7776,12 +7776,13 @@ impl SubAgentToolRegistry {
                 None => read_only.clone(),
             });
             // A consumer leaves with its producer. The shell-poll family
-            // declares `ReadOnly`, so the capability filter above keeps it,
-            // while the same filter drops the start tool it waits on
-            // (`exec_shell` is `ExecutesCode` + `Required`). Left in, a child
-            // model invents a `task_id` for a task that can never exist and
-            // spends a call on "Task … not found" (14 of 57 local child
-            // sessions).
+            // declares `ReadOnly`, so the capability filter above keeps it
+            // even when the start tool it waits on is absent: `exec_shell`
+            // rides that filter only as `ReadOnlyByInput`, so a requested
+            // list that omits it drops it (the full surface keeps both).
+            // Left in, a child model invents a `task_id` for a task that can
+            // never exist and spends a call on "Task … not found" (14 of 57
+            // local child sessions).
             if let Some(list) = explicit_allowed_tools.as_mut()
                 && !list
                     .iter()
@@ -8001,8 +8002,10 @@ impl DelegationPolicy {
     /// auto-approved. Read-only stances (`explore`, `plan`, `review`,
     /// `verifier`) stay blocked so they can't quietly mutate the workspace
     /// while a non-auto parent is delegating bounded investigation.
-    /// `Required`-level tools (shell, etc.) still need parent auto-approve
-    /// regardless of role (#1828, #1833).
+    /// `Required`-level tools (shell, etc.) are decided per call instead:
+    /// the gate reads the per-input verdict and, where the session would
+    /// prompt, asks the parent's UI (`ask_tool_approval`) — a role is not a
+    /// permission.
     fn role_can_delegate_writes(agent_type: &SubAgentType) -> bool {
         matches!(agent_type, SubAgentType::Implementer | SubAgentType::Custom)
     }
