@@ -1121,7 +1121,14 @@ Known limitations of the current implementation:
   until a second click). Detection does not depend
   on a client following the session: every prompt arms a per-session
   background watcher on the thread event stream that surfaces approvals and
-  questions on its own, and a turn the queue starts re-arms it. A prompt
+  questions on its own, and a turn the queue starts re-arms it. The watcher
+  also relays the turn lifecycle the way the follow loop does (the
+  `api-session/status` flip, the row's `api-session/activity` stamp,
+  `api-session/error`), so a turn that ends while no client follows the
+  session still leaves the global overview's 运行中 column instead of
+  staying there until the session is opened; the client takes a repeat of a
+  value it holds as a no-op, so a followed session's duplicate frames are
+  harmless. A prompt
   that predates the watcher (foreign HTTP clients, pre-restart turns) still
   needs a follow stream to be surfaced.
 - Desktop sessions follow the same shell rule as every host — the thread's

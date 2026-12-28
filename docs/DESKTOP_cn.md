@@ -869,8 +869,13 @@ fail-loud 并附构建指引；`[desktop] enabled = false` 显式退出。被拉
   要再点一次才消失）。检测不依赖客户端正在 follow 该会话：每次 prompt
   都为会话挂一个
   后台 watcher（线程事件流），自行把审批/问题浮出来；队列启动的 turn 会
-  重新挂上它。早于 watcher 的 prompt（外部 HTTP 客户端、重启前的 turn）
-  仍需要 follow 流才会浮现。
+  重新挂上它。同一个 watcher 还按 follow 循环的方式转播 turn 生命周期
+  （`api-session/status` 翻转、行时间戳 `api-session/activity`、
+  `api-session/error`）：没有客户端 follow 的会话 turn 结束时，全局概览里
+  它也会离开「运行中」列，而不是停到打开会话才翻成「已结束」；客户端对
+  已持有值的重复帧按 no-op 处理，被 follow 时两路各发一帧无害。早于
+  watcher 的 prompt（外部 HTTP 客户端、重启前的 turn）仍需要 follow 流
+  才会浮现。
 - 桌面会话遵循与所有宿主相同的 shell 规则——由线程的模式决定，没有对应的
   配置键：`agent` 会话有 shell，沙箱约束在工作区内的命令不弹审批卡直接
   运行；`workspace-write` 预设下对工作区内普通文件的写入

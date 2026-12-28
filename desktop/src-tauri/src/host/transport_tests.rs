@@ -1867,6 +1867,56 @@ async fn session_follow_reconciles_running_with_the_threads_open_turn() {
     drop(home);
 }
 
+/// Found in the desktop: a session whose turn ended while the user sat on
+/// the global overview kept its 运行中 row until the session was opened. The
+/// follow loop was the only reader relaying the `running` flip, and it was
+/// gone with the follow stream; the background waterfall watcher, armed for
+/// every prompted session, read the same `turn.completed` and cancelled the
+/// approvals but pushed no status. The watcher now relays the turn lifecycle
+/// the way the follow loop does: the flip, the row's activity stamp, and a
+/// failed turn's error relay.
+#[tokio::test]
+async fn an_unfollowed_turn_end_still_flips_running_on_the_events_stream() {
+    let (home, client, base, fake, _host, _ws) = spawn_stack("unfollowed-end").await;
+    // `$events` has no replay: its sink must be open before the watcher pushes.
+    let mut events_ws = open_mux_stream(&base, "e1", "$events", json!({ "args": {} })).await;
+    let _ready = next_frame(&mut events_ws).await;
+    // The prompt arms the watcher; no follow stream is ever opened for the session.
+    let value = rpc(
+        &client,
+        &base,
+        "session/prompt",
+        json!({ "request": { "sessionId": "thr_a", "content": [{ "type": "text", "text": "hi" }] } }),
+    )
+    .await;
+    assert_eq!(value["ok"], json!(true));
+    fake.await_watcher().await;
+    fake.emit(
+        json!({ "schema_version": 1, "seq": 1, "event": "turn.started", "thread_id": "thr_a" }),
+    );
+    let started = wait_emit(&mut events_ws, "api-session/status").await;
+    assert_eq!(started["value"]["args"], json!(["thr_a", true]), "{started}");
+    fake.emit(json!({
+        "schema_version": 1, "seq": 2, "event": "turn.completed", "thread_id": "thr_a",
+        "payload": { "turn": { "id": "turn_1", "status": "failed", "error": "provider 502: upstream unavailable" } },
+    }));
+    let ended = wait_emit(&mut events_ws, "api-session/status").await;
+    assert_eq!(
+        ended["value"]["args"],
+        json!(["thr_a", false]),
+        "an unfollowed turn end must flip running off: {ended}"
+    );
+    let activity = wait_emit(&mut events_ws, "api-session/activity").await;
+    assert_eq!(activity["value"]["args"][0], json!("thr_a"), "{activity}");
+    let relayed = wait_emit(&mut events_ws, "api-session/error").await;
+    assert_eq!(
+        relayed["value"]["args"],
+        json!(["thr_a", "provider 502: upstream unavailable"]),
+        "{relayed}"
+    );
+    drop(home);
+}
+
 /// Found in the desktop: a parked stream registered its live sink only
 /// after its baseline was drawn, so an increment pushed in between (a
 /// settled turn, a model switch, a queue update) reached every other stream
