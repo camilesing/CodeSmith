@@ -438,7 +438,10 @@ fail-loud 并附构建指引；`[desktop] enabled = false` 显式退出。被拉
   客户端先按 vendored 包自带的预到达默认值（`completion`）渲染，随后才落定。
 - 通用设置文档还服务 `locale`（Language 行跨重启持久）、`ui-settings`
   （开发者工具；默认开启，恢复 Trajectory 标签、changed-files 卡片与脚本
-  HTML 预览）和 `permission`（下条的新会话默认值）。通用页自身的子面全部
+  HTML 预览）、紧随其后的「内置浏览器（实验性）」开关（`[features] browser`
+  开关，即无头 Chromium 的 `browser` 工具；取值经预设中心 `agentPresets/describe`
+  得到，拨动后由 `agentPresets/apply` 把显式键写入 config.toml，因此重启后
+  生效——开关旁有此提示）和 `permission`（下条的新会话默认值）。通用页自身的子面全部
   可用：外观（浅色/深色/跟随系统，外加 Catppuccin Mocha、Solarized Light 与
   Ubuntu Dark 三套配色——`theme-settings.ts` 里的 alias token 表，由同一个
   presenter 应用；

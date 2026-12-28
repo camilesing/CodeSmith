@@ -546,7 +546,12 @@ Known limitations of the current implementation:
 - The General settings document also serves `locale` (the Language row
   persists across reloads), `ui-settings` (developer tools; default on, which
   restores the Trajectory tab, the changed-files card and scripted HTML
-  previews), and `permission` (the new-session default below). The General
+  previews), the「Built-in browser (experimental)」Switch right after it (the
+  `[features] browser` flag behind the headless-Chromium `browser` tool; its
+  value comes through the preset center — `agentPresets/describe` — and a
+  toggle writes the explicit key into config.toml via `agentPresets/apply`,
+  so it applies after a restart, which the row says beside the switch), and
+  `permission` (the new-session default below). The General
   page's own sub-surfaces are all live: appearance (light/dark/system plus
   the Catppuccin Mocha, Solarized Light and Ubuntu Dark color themes —
   alias-token tables in `theme-settings.ts` applied by the same presenter;
