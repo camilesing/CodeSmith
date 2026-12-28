@@ -137,6 +137,13 @@ pub enum ChildSessionEvent {
         tool_name: String,
         path: PathBuf,
     },
+    /// The child's approval-gated call reached the parent's approval
+    /// router (the same question the parent's own gated call would raise).
+    ToolApprovalRequested {
+        id: String,
+        tool_name: String,
+        input: serde_json::Value,
+    },
     /// The parent's approval router answered that question.
     ApprovalDecided { id: String, allowed: bool },
     /// Token usage for the run (reported once at the end).

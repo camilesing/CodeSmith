@@ -59,8 +59,10 @@ headless set, narrowed by `--allowed-tools` alone.
 
 `explore` is enforced read-only, not merely prompted that way: the child's tool
 list is intersected with the read-only names of its own registry (a tool is
-read-only when it declares `ToolCapability::ReadOnly`), so the type cannot
-write, patch, or run a shell however it was opened. Asking for a write tool in
+read-only when it declares `ToolCapability::ReadOnly`, or
+`ToolCapability::ReadOnlyByInput` — the shell — and then only for the inputs
+it reports read-only, checked per call), so the type cannot write, patch, or
+run a writing shell command however it was opened. Asking for a write tool in
 `allowed_tools` fails the spawn with the refused names rather than running with
 a silently narrowed set. The narrowing also drops the spawn family, so an
 explorer is a leaf — open 2–3 in parallel instead of nesting them.
@@ -230,10 +232,15 @@ holds at every spawn depth:
   effective set before it takes effect — requesting a tool the parent lacks is
   silently dropped, not granted.
 
-The registry execution guard still blocks approval-gated tools (`write_file`,
-`exec_shell`, …) unless the parent runtime is auto-approved or the role is
-explicitly write-capable (`implementer`, `custom`), so narrowing is layered on
-top of — not a replacement for — the approval gate.
+The registry execution guard decides each call by the same verdict the parent's
+dispatcher reads (`approval_requirement_for_input`), so narrowing is layered on
+top of — not a replacement for — the approval gate: a call the session posture
+auto-allows (a sandbox-confined shell command in Agent mode, …) runs in the
+child as it would in the parent; one the session would prompt for is raised in
+the parent's prompt through the same `ApprovalRequired` event (the thread's
+posture and "always allow" grants apply alike) and refused when no host is
+attached or nobody answers; `Suggest`-level writes additionally need an
+auto-approved parent or a write-capable role (`implementer`, `custom`).
 
 ### `[subagents].inherit_full_registry` escape hatch
 
@@ -331,9 +338,10 @@ default. Each retry widens the window by the session's
 `stream_idle_retry_increment_secs`, as on the main turn.
 
 Known limitations of a child's turn (by design): it carries no
-compaction or capacity gate, no approval prompt (its delegated tool
-surface refuses or asks path questions through the parent's UI
-instead), and no completion delivery for its own children. Execution
+compaction or capacity gate, no approval prompt of its own (its delegated
+tool surface raises gated calls and path questions through the parent's
+UI, and refuses them when no host is attached), and no completion
+delivery for its own children. Execution
 limits are the main turn's: a delegated tool call has no blanket cap
 (`exec_shell` bounds itself via `timeout_ms`, 120s default / 600s max;
 cancelling the child stops a long call), and each response's

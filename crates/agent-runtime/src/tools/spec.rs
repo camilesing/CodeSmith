@@ -1121,6 +1121,14 @@ pub trait ToolSpec: Send + Sync {
         self.approval_requirement()
     }
 
+    /// Whether this call only reads. A statically `ReadOnly` tool reads for
+    /// every input; a `ReadOnlyByInput` tool decides here (the shell hands
+    /// the command to the read-only classifier). A read-only surface admits
+    /// such a tool only when this is `true`.
+    fn is_read_only_input(&self, _input: &Value, _context: &ToolContext) -> bool {
+        self.capabilities().contains(&ToolCapability::ReadOnly)
+    }
+
     /// Out-of-workspace path this input names and the user has not trusted,
     /// as `resolve_path` would see it (`ToolContext::escaped_path`). Tools
     /// whose input names a path implement it; the registry turns `Some` into

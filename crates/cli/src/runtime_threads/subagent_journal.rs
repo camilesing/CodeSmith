@@ -124,6 +124,21 @@ impl ChildSessionJournal for RuntimeChildJournal {
                 )
                 .await;
             }
+            ChildSessionEvent::ToolApprovalRequested {
+                id,
+                tool_name,
+                input,
+            } => {
+                let Some(turn_id) = state.turn_id.as_deref() else {
+                    return;
+                };
+                self.append(
+                    turn_id,
+                    "subagent.approval_requested",
+                    json!({ "id": id, "tool": tool_name, "input": input }),
+                )
+                .await;
+            }
             ChildSessionEvent::ApprovalDecided { id, allowed } => {
                 let Some(turn_id) = state.turn_id.as_deref() else {
                     return;

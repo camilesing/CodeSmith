@@ -50,8 +50,9 @@ lead 用 tmux / iTerm2 面板启动的队友以无头主代理身份运行
 ## 只读角色与 Plan 模式
 
 `explore` 是**强制**只读，而不只是提示词那样写：子代理的工具列表会与其自身注册表中
-声明 `ToolCapability::ReadOnly` 的工具名求交，因此无论以何种方式打开，该类型都无法写文件、
-打补丁或执行 shell。在 `allowed_tools` 里要求写工具会让 spawn 直接失败并列出被拒的工具名，
+声明 `ToolCapability::ReadOnly` 的工具名求交（或声明 `ToolCapability::ReadOnlyByInput`
+的工具——如 shell——且仅限它每次调用判定为只读的输入），因此无论以何种方式打开，该类型都无法
+写文件、打补丁或执行会写入的 shell 命令。在 `allowed_tools` 里要求写工具会让 spawn 直接失败并列出被拒的工具名，
 而不是悄悄收窄后继续运行。求交同时会去掉 spawn 家族（`agent_open` 等），所以 explore
 子代理是叶子节点——请并行开 2–3 个，而不是嵌套。
 
@@ -194,10 +195,11 @@ todo 或计划状态时，使用分叉会话。
 - 子代理显式请求的 `allowed_tools` 会先与父代理的有效集合求交集
   再生效——请求父代理缺少的工具会被静默丢弃，而不会被授予。
 
-注册表执行守卫仍然会阻止需要审批的工具（`write_file`、
-`exec_shell` 等），除非父运行时已被自动批准或该角色被显式赋予
-写权限（`implementer`、`custom`），因此收窄是在审批门控之上
-分层的——而不是替代它。
+注册表执行守卫对每次调用采用与父级 dispatcher 相同的判定（`approval_requirement_for_input`），
+因此收窄是在审批门控之上分层的——而不是替代它：会话姿态自动放行的调用（Agent 模式下沙箱能圈住的
+shell 命令等）在子代理里和父级一样直接运行；会话需要询问的调用通过同一个 `ApprovalRequired` 事件
+在父级提示里提出（线程姿态与「始终允许」同样生效），没有宿主通道或无人应答时拒绝；
+`Suggest` 级写入还需要父级自动批准或写权限角色（`implementer`、`custom`）。
 
 ### `[subagents].inherit_full_registry` 逃生舱口
 
@@ -283,8 +285,8 @@ api_timeout_secs = 900  # 15 minutes; clamped to 1..=1800
 值会被钳制到 `1..=1800`；`0` 和 `unset` 保持 `120` 秒默认值。每次重试
 按会话的 `stream_idle_retry_increment_secs` 放宽窗口，与主 turn 一致。
 
-子代理 turn 的已知限制（刻意如此）：没有压缩与容量门、没有审批提示（其
-委托工具面直接拒绝，或经父级 UI 询问路径），也不向它自己的子代理投递
+子代理 turn 的已知限制（刻意如此）：没有压缩与容量门、没有自己的审批提示（其
+委托工具面把受门控的调用和路径问题经父级 UI 提出，无宿主通道时拒绝），也不向它自己的子代理投递
 完成项。执行限额与主 turn 一致：委托工具调用没有统一上限（`exec_shell`
 经 `timeout_ms` 自管，默认 120 秒、上限 600 秒；取消子代理会终止长调用），
 每次回复的 `max_tokens` 按主 turn 相同的方式由 provider 与模型推导

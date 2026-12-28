@@ -55,6 +55,12 @@ pub enum ToolCapability {
     /// session (`Plan mode is active: … is not a read-only tool`), never
     /// silently allowed.
     AllowedInPlanMode,
+    /// Read-only for *some* inputs, decided per call by
+    /// `ToolSpec::is_read_only_input` (the shell: `wc -l x` reads, `rm x`
+    /// writes). A read-only surface (`explore`, a plan-mode parent's
+    /// children) keeps such a tool and admits it only on the inputs it
+    /// reports read-only; the session's approval policy still applies on top.
+    ReadOnlyByInput,
 }
 
 /// Approval requirement for a tool.
