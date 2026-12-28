@@ -446,14 +446,15 @@ async fn run(
                     let mut text = format!("Tabs ({}):\n", tabs.len());
                     for tab in &tabs {
                         text.push_str(&format!(
-                            "  [{}] {}{} — {}\n",
+                            "  [{}] {}{} — {}{}\n",
                             tab.index,
                             if tab.current { "* " } else { "" },
                             tab.url,
-                            tab.title
+                            tab.title,
+                            if tab.dialog { " (dialog open)" } else { "" }
                         ));
                     }
-                    text.push_str("(* = current; tab_action select/close takes `tab` = index)\n");
+                    text.push_str("(* = current; (dialog open): select the tab, then action=dialog; tab_action select/close takes `tab` = index)\n");
                     Ok(ToolResult::success(text).with_canonical(json!({"tabs": tabs})))
                 }
                 "new" => {
@@ -795,6 +796,13 @@ mod tests {
                             "Second",
                             "<p>page two</p><a href=\"/\">Back home</a>".to_string(),
                         )
+                    } else if path.starts_with("/delayed") {
+                        // Alerts a moment after load: the dialog opens while
+                        // another tab is current.
+                        (
+                            "Delayed",
+                            "<p>late page</p><script>setTimeout(() => alert('late'), 1500)</script>".to_string(),
+                        )
                     } else {
                         (
                             "CS Test",
@@ -843,7 +851,8 @@ mod tests {
     /// Launches the real Chromium the tool finds on this machine (skipped
     /// where there is none): navigate and snapshot, type and click through
     /// refs, evaluate, follow a link, back, a blocking dialog, screenshot,
-    /// tabs, a stale ref, a denying network policy, close.
+    /// tabs, a dialog that opens on a background tab, a stale ref, a denying
+    /// network policy, close.
     #[tokio::test]
     async fn drives_a_real_chromium_through_a_page() {
         if !chromium_available().await {
@@ -952,6 +961,64 @@ mod tests {
             .await
             .expect("select");
         assert!(selected.content.contains("# CS Test"), "{}", selected.content);
+
+        // A dialog on a background tab stays known: open a third tab whose
+        // page alerts a moment later, then go back to the first before it
+        // fires. The alert used to be dropped on arrival — the first tab was
+        // current at the pump — so selecting the third later met a 30 s
+        // command timeout while `action=dialog` said none was open. Now
+        // the tab list names it while another tab is current and busy, and
+        // selecting the tab reports it.
+        let late = tool
+            .execute(json!({"action": "tabs", "tab_action": "new", "url": format!("{base}/delayed")}), &context)
+            .await
+            .expect("new tab at the late-alert page");
+        assert!(late.content.contains("p: late page"), "{}", late.content);
+        let first_again = tool
+            .execute(json!({"action": "tabs", "tab_action": "select", "tab": 0}), &context)
+            .await
+            .expect("back to the first tab");
+        assert!(first_again.content.contains("# CS Test"), "{}", first_again.content);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let listed = loop {
+            // Any action on the first tab drains the event queue with that
+            // tab current — the pump that dropped the background dialog.
+            tool
+                .execute(json!({"action": "snapshot"}), &context)
+                .await
+                .expect("snapshot on the first tab");
+            let listed = tool
+                .execute(json!({"action": "tabs"}), &context)
+                .await
+                .expect("tabs")
+                .content;
+            let flagged = listed
+                .lines()
+                .any(|line| line.contains("[2]") && line.contains("(dialog open)"));
+            if flagged || std::time::Instant::now() > deadline {
+                break listed;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        };
+        assert!(
+            listed.lines().any(|line| line.contains("[2]") && line.contains("(dialog open)")),
+            "the background tab's dialog is named in the list: {listed}"
+        );
+        let met = tool
+            .execute(json!({"action": "tabs", "tab_action": "select", "tab": 2}), &context)
+            .await
+            .expect("select the late tab")
+            .content;
+        assert!(met.contains("Dialog open: alert \"late\""), "{}", met);
+        let answered_late = tool
+            .execute(json!({"action": "dialog", "accept": true}), &context)
+            .await
+            .expect("answer the late alert");
+        assert!(answered_late.content.contains("p: late page"), "{}", answered_late.content);
+        tool
+            .execute(json!({"action": "tabs", "tab_action": "select", "tab": 0}), &context)
+            .await
+            .expect("back to the first tab for the rest");
 
         let stale = tool
             .execute(json!({"action": "click", "ref": "e999"}), &context)

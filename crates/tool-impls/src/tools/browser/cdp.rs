@@ -433,6 +433,9 @@ pub struct TabInfo {
     pub url: String,
     pub title: String,
     pub current: bool,
+    /// A blocking dialog is open on this tab: its page runs no script until
+    /// the model selects it and answers with `action=dialog`.
+    pub dialog: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -466,7 +469,10 @@ pub struct Browser {
     current: usize,
     launched: Launched,
     gate: Arc<NavGate>,
-    dialog: Option<Dialog>,
+    /// Open dialogs by tab session. A background tab's dialog is kept too:
+    /// its page is blocked from then on, and the model meets it the moment
+    /// it selects that tab.
+    dialogs: HashMap<String, Dialog>,
     nav_error: Option<String>,
     cleaned: bool,
 }
@@ -504,7 +510,7 @@ impl Browser {
             current: 0,
             launched,
             gate,
-            dialog: None,
+            dialogs: HashMap::new(),
             nav_error: None,
             cleaned: false,
         };
@@ -531,8 +537,9 @@ impl Browser {
         self.gate.clone()
     }
 
+    /// The current tab's open dialog, if any.
     pub fn dialog(&self) -> Option<Dialog> {
-        self.dialog.clone()
+        self.dialogs.get(self.session()).cloned()
     }
 
     pub fn take_nav_error(&mut self) -> Option<String> {
@@ -605,7 +612,7 @@ impl Browser {
                         if let Some(event) = event {
                             self.absorb(event);
                         }
-                        if self.dialog.is_some() {
+                        if self.dialog().is_some() {
                             return None;
                         }
                     }
@@ -638,21 +645,29 @@ impl Browser {
         }
     }
 
-    /// Track the current tab's dialog state from one event.
+    /// Track dialog state per tab from one event — every tab's, not only the
+    /// current one: a dialog that opens in the background used to be dropped
+    /// on arrival, and once that tab was selected every command waited out
+    /// the timeout while `action=dialog` said none was open.
     fn absorb(&mut self, event: Value) {
-        if event.get("sessionId").and_then(Value::as_str) != Some(self.session()) {
+        let Some(session) = event.get("sessionId").and_then(Value::as_str) else {
             return;
-        }
+        };
         match event.get("method").and_then(Value::as_str) {
             Some("Page.javascriptDialogOpening") => {
                 let params = &event["params"];
-                self.dialog = Some(Dialog {
-                    kind: params["type"].as_str().unwrap_or("alert").to_string(),
-                    message: params["message"].as_str().unwrap_or_default().to_string(),
-                    default_prompt: params["defaultPrompt"].as_str().map(str::to_string),
-                });
+                self.dialogs.insert(
+                    session.to_string(),
+                    Dialog {
+                        kind: params["type"].as_str().unwrap_or("alert").to_string(),
+                        message: params["message"].as_str().unwrap_or_default().to_string(),
+                        default_prompt: params["defaultPrompt"].as_str().map(str::to_string),
+                    },
+                );
             }
-            Some("Page.javascriptDialogClosed") => self.dialog = None,
+            Some("Page.javascriptDialogClosed") => {
+                self.dialogs.remove(session);
+            }
             _ => {}
         }
     }
@@ -660,7 +675,7 @@ impl Browser {
     /// Evaluate script in the current tab; the value comes back as JSON.
     pub async fn evaluate(&mut self, expression: &str) -> Result<Value, CdpError> {
         self.pump();
-        if self.dialog.is_some() {
+        if self.dialog().is_some() {
             return Err(CdpError::DialogOpen);
         }
         let result = self
@@ -702,7 +717,7 @@ impl Browser {
     /// Load `url` in the current tab and wait for its load event (bounded).
     pub async fn navigate(&mut self, url: &str) -> Result<(), CdpError> {
         self.pump();
-        if self.dialog.is_some() {
+        if self.dialog().is_some() {
             return Err(CdpError::DialogOpen);
         }
         self.nav_error = None;
@@ -742,7 +757,7 @@ impl Browser {
 
     async fn navigate_like(&mut self, method: &str, params: Value) -> Result<(), CdpError> {
         self.pump();
-        if self.dialog.is_some() {
+        if self.dialog().is_some() {
             return Err(CdpError::DialogOpen);
         }
         self.nav_error = None;
@@ -757,7 +772,7 @@ impl Browser {
     /// list names the destination, then the page is taken to that entry.
     pub async fn navigate_history(&mut self, delta: i32) -> Result<(), CdpError> {
         self.pump();
-        if self.dialog.is_some() {
+        if self.dialog().is_some() {
             return Err(CdpError::DialogOpen);
         }
         let history = self.send("Page.getNavigationHistory", json!({})).await?;
@@ -844,6 +859,7 @@ impl Browser {
             return self.navigate("about:blank").await;
         }
         let tab = self.tabs.remove(index);
+        self.dialogs.remove(&tab.session_id);
         let _ = self
             .client
             .send(None, "Target.closeTarget", json!({"targetId": tab.target_id}))
@@ -894,6 +910,7 @@ impl Browser {
                         .unwrap_or_default()
                         .to_string(),
                     current: index == self.current,
+                    dialog: self.dialogs.contains_key(&tab.session_id),
                 }
             })
             .collect())
@@ -1156,7 +1173,7 @@ impl Browser {
         prompt_text: Option<&str>,
     ) -> Result<(), CdpError> {
         self.pump();
-        if self.dialog.is_none() {
+        if self.dialog().is_none() {
             return Err(CdpError::Protocol("no dialog is open".into()));
         }
         let mut params = json!({"accept": accept});
@@ -1164,9 +1181,9 @@ impl Browser {
             params["promptText"] = json!(text);
         }
         self.send("Page.handleJavaScriptDialog", params).await?;
-        self.dialog = None;
-        // The page resumes; a load the dialog held back may follow.
         let session = self.session().to_string();
+        self.dialogs.remove(&session);
+        // The page resumes; a load the dialog held back may follow.
         let _ = self
             .client
             .wait_event(Some(&session), &["Page.loadEventFired"], Duration::from_secs(2))
