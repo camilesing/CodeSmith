@@ -299,12 +299,10 @@ impl Snapshot {
         out.push_str(
             "\nRefs (e1…) address elements for click/type/press/hover. Every snapshot reassigns them; a navigation voids them.\n",
         );
-        if out.len() > RENDER_LIMIT {
-            let cut = out
-                .char_indices()
-                .map(|(i, _)| i)
-                .nth(RENDER_LIMIT)
-                .unwrap_or(RENDER_LIMIT);
+        // The cap counts characters: cut at the 20 000th one, and only when
+        // there are that many. (A byte count against a char index once cut
+        // a CJK page mid-character and panicked.)
+        if let Some(cut) = out.char_indices().nth(RENDER_LIMIT).map(|(i, _)| i) {
             out.truncate(cut);
             out.push_str("… (snapshot cut at 20 000 chars; use evaluate for the rest)\n");
         }
@@ -371,6 +369,40 @@ mod tests {
         assert!(text.contains("snapshot truncated at 200"), "{text}");
         assert!(text.len() < 21_500, "{}", text.len());
         assert!(text.contains("snapshot cut at 20 000 chars"), "{}", text.len());
+    }
+
+    /// Regression: the cap compared `len()` (bytes) but indexed
+    /// `char_indices` (chars), so a CJK page past 20 000 bytes with fewer
+    /// characters cut at byte 20 000 — mid-character — and `truncate`
+    /// panicked. The cap counts characters now: under it, nothing is cut.
+    #[test]
+    fn render_cuts_multibyte_text_on_a_char_boundary() {
+        // ~21 100 bytes, ~7 100 characters: past the byte count, under the cap.
+        let captured = json!({
+            "url": "https://e/", "title": "t",
+            "elements": [],
+            "text": [{ "tag": "pp", "text": "汉".repeat(7_000) }],
+            "truncated": false
+        });
+        let text = Snapshot::from_value(&captured).expect("parse").render();
+        let tail: String = text.chars().rev().take(40).collect();
+        assert!(
+            !text.contains("snapshot cut"),
+            "a {}-char snapshot is under the 20 000-char cap; tail (reversed): {tail}",
+            text.chars().count()
+        );
+        assert!(text.ends_with("a navigation voids them.\n"), "tail (reversed): {tail}");
+        // 75 000 bytes, 25 000 characters: cut at the 20 000th character.
+        let captured = json!({
+            "url": "https://e/", "title": "t",
+            "elements": [],
+            "text": [{ "tag": "p", "text": "汉".repeat(25_000) }],
+            "truncated": false
+        });
+        let text = Snapshot::from_value(&captured).expect("parse").render();
+        let tail: String = text.chars().rev().take(40).collect();
+        assert!(text.ends_with("use evaluate for the rest)\n"), "tail (reversed): {tail}");
+        assert!(text.chars().count() < 20_100, "{}", text.chars().count());
     }
 
     #[test]

@@ -269,12 +269,10 @@ fn render_value(value: &Value) -> String {
     } else {
         serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())
     };
-    if text.len() > EVALUATE_LIMIT {
-        let cut = text
-            .char_indices()
-            .map(|(i, _)| i)
-            .nth(EVALUATE_LIMIT)
-            .unwrap_or(EVALUATE_LIMIT);
+    // The cap counts characters: cut at the 20 000th one, and only when
+    // there are that many. (A byte count against a char index once cut a
+    // CJK string mid-character and panicked.)
+    if let Some(cut) = text.char_indices().nth(EVALUATE_LIMIT).map(|(i, _)| i) {
         text.truncate(cut);
         text.push_str("… (evaluate output cut at 20 000 chars; narrow the expression)");
     }
@@ -756,6 +754,23 @@ mod tests {
             tool.approval_requirement_for_input(&json!({"action": "snapshot"}), &context),
             ApprovalRequirement::Auto
         );
+    }
+
+    /// Regression: the cap compared `len()` (bytes) but indexed
+    /// `char_indices` (chars), so a CJK string past 20 000 bytes with fewer
+    /// characters cut at byte 20 000 — mid-character — and `truncate`
+    /// panicked. The cap counts characters now: under it, nothing is cut.
+    #[test]
+    fn evaluate_output_cuts_multibyte_text_on_a_char_boundary() {
+        // 21 000 bytes, 7 000 characters: past the byte count, under the cap.
+        let under = Value::String("汉".repeat(7_000));
+        assert_eq!(render_value(&under), "汉".repeat(7_000), "no cut under the cap");
+        // 75 000 bytes, 25 000 characters: cut at the 20 000th character.
+        let over = Value::String("汉".repeat(25_000));
+        let text = render_value(&over);
+        assert!(text.ends_with("narrow the expression)"), "{}", &text[text.len() - 40..]);
+        assert!(text.starts_with(&"汉".repeat(20_000)), "cut at the 20 000th char");
+        assert!(text.chars().count() < 20_100, "{}", text.chars().count());
     }
 
     // === real-Chromium integration ========================================
