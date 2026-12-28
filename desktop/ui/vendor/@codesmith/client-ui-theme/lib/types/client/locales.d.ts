@@ -7,6 +7,7 @@ export declare const zh: {
     'appearance.system': string;
     'appearance.catppuccin-mocha': string;
     'appearance.solarized-light': string;
+    'appearance.ubuntu-dark': string;
     'fontSize.text.title': string;
     'fontSize.text.description': string;
     'fontSize.text.increase': string;
@@ -39,6 +40,7 @@ export declare const en: {
     'appearance.system': string;
     'appearance.catppuccin-mocha': string;
     'appearance.solarized-light': string;
+    'appearance.ubuntu-dark': string;
     'fontSize.text.title': string;
     'fontSize.text.description': string;
     'fontSize.text.increase': string;
@@ -69,6 +71,7 @@ export declare const ja: {
     'appearance.system': string;
     'appearance.catppuccin-mocha': string;
     'appearance.solarized-light': string;
+    'appearance.ubuntu-dark': string;
     'fontSize.text.title': string;
     'fontSize.text.description': string;
     'fontSize.text.increase': string;
@@ -99,6 +102,7 @@ export declare const es: {
     'appearance.system': string;
     'appearance.catppuccin-mocha': string;
     'appearance.solarized-light': string;
+    'appearance.ubuntu-dark': string;
     'fontSize.text.title': string;
     'fontSize.text.description': string;
     'fontSize.text.increase': string;
@@ -129,6 +133,7 @@ export declare const fr: {
     'appearance.system': string;
     'appearance.catppuccin-mocha': string;
     'appearance.solarized-light': string;
+    'appearance.ubuntu-dark': string;
     'fontSize.text.title': string;
     'fontSize.text.description': string;
     'fontSize.text.increase': string;
@@ -159,6 +164,7 @@ export declare const de: {
     'appearance.system': string;
     'appearance.catppuccin-mocha': string;
     'appearance.solarized-light': string;
+    'appearance.ubuntu-dark': string;
     'fontSize.text.title': string;
     'fontSize.text.description': string;
     'fontSize.text.increase': string;
@@ -189,6 +195,7 @@ export declare const ru: {
     'appearance.system': string;
     'appearance.catppuccin-mocha': string;
     'appearance.solarized-light': string;
+    'appearance.ubuntu-dark': string;
     'fontSize.text.title': string;
     'fontSize.text.description': string;
     'fontSize.text.increase': string;
@@ -219,6 +226,7 @@ export declare const pt: {
     'appearance.system': string;
     'appearance.catppuccin-mocha': string;
     'appearance.solarized-light': string;
+    'appearance.ubuntu-dark': string;
     'fontSize.text.title': string;
     'fontSize.text.description': string;
     'fontSize.text.increase': string;
