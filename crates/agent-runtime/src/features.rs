@@ -62,6 +62,11 @@ pub enum Feature {
     /// section to the system prompt and a runtime nudge when a turn sweeps
     /// serially. Off in `simple`, on from `full` up.
     SubagentFanout,
+    /// Enable the `browser` tool: a headless Chromium this process drives
+    /// over the DevTools protocol (navigate, a ref-addressed snapshot, click,
+    /// type, press, scroll, screenshot, evaluate). Off in `simple` and
+    /// `full`, on in `experiment`.
+    Browser,
 }
 
 impl fmt::Display for Stage {
@@ -259,6 +264,12 @@ pub const FEATURES: &[FeatureSpec] = &[
         id: Feature::SubagentFanout,
         key: "subagent_fanout",
         stage: Stage::Beta,
+        default_enabled: false,
+    },
+    FeatureSpec {
+        id: Feature::Browser,
+        key: "browser",
+        stage: Stage::Experimental,
         default_enabled: false,
     },
 ];

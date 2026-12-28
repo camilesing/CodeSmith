@@ -676,6 +676,12 @@ exec_policy = true
 #                        # read-only children) plus a runtime nudge when a turn
 #                        # reads serially. Presets spell it out: off in `simple`,
 #                        # on from `full` up.
+# browser = true                 # the headless-Chromium `browser` tool (experimental):
+#                        # navigate, ref-addressed click/type/press, screenshot,
+#                        # evaluate; needs a local Chrome/Chromium/Edge
+#                        # (CODESMITH_BROWSER_PATH overrides; nothing is
+#                        # downloaded). Presets spell it out: off in `simple`
+#                        # and `full`, on in `experiment`.
 
 # ─────────────────────────────────────────────────────────────────────────────────
 # Vision Model Configuration (optional)

@@ -1470,6 +1470,7 @@ apply_patch = true
 mcp = true
 exec_policy = true
 # file_freshness = true # read-before-edit validation for edit_file/write_file/fim_edit/apply_patch
+# browser = true # the headless-Chromium `browser` tool (experimental; off in every preset but `experiment`)
 ```
 
 完整注册表：`shell_tool`、`subagents`、`web_search`、`apply_patch`、
@@ -1486,6 +1487,15 @@ exec_policy = true
 它向系统提示加入 `## Sub-Agent Fan-Out` 段落，并在 Agent 与 Yolo 模式下，当一轮
 对话自己做了六次只读调用时注入一条运行时提醒，即便它也开过子代理。预设会显式
 写出它：`simple` 关闭，`full` 和 `experiment` 打开。
+
+第六个默认关闭的开关 `browser`（实验性）注册 `browser` 工具：本进程经 DevTools
+协议驱动的一台无头 Chromium——`navigate`、带 `e1…` 引用（指向可见元素，供
+`click`/`type`/`press`/`hover` 定位）的快照、`screenshot`、`evaluate`。
+`navigate` 与 `web.run` 一样走会话网络策略（策略会弹提示的主机需要审批），
+Chromium 自身的文档请求也按同一策略门控。它需要本机有 Chrome/Chromium/Edge
+可执行文件（`CODESMITH_BROWSER_PATH` 可覆盖；不会下载任何东西）。预设会显式
+写出它：`simple` 和 `full` 关闭，`experiment` 打开；见
+[TOOL_SURFACE_cn.md](TOOL_SURFACE_cn.md)。
 
 `file_freshness`（默认开启）使编辑工具拒绝会话中从未读取过、或自上次
 读取后在磁盘上发生变化的文件——错误信息会提示模型先 `read_file`。

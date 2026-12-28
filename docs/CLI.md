@@ -192,6 +192,17 @@ this fork's users asked for. The ones worth knowing:
   nudge, even when it also opened a child. `codesmith --disable subagent_fanout`
   (or `[features] subagent_fanout = false`) turns it off; see
   [CONFIGURATION.md](CONFIGURATION.md#feature-flags).
+- **The `browser` tool is experimental and off by default.** The `browser`
+  feature flag (off in `simple` and `full`, on in `experiment`) registers
+  the tool that drives a headless Chromium — `navigate`, a snapshot whose
+  `e1…` refs address elements for `click`/`type`/`press`, `screenshot`,
+  `evaluate` — on this machine's Chrome, Chromium or Edge
+  (`CODESMITH_BROWSER_PATH` overrides; nothing is downloaded); `navigate`
+  goes through the session network policy like `web.run`.
+  `codesmith --enable browser` (or `[features] browser = true`) turns it on
+  for a run, `codesmith --disable browser` turns it off; see
+  [TOOL_SURFACE.md](TOOL_SURFACE.md) and
+  [CONFIGURATION.md](CONFIGURATION.md#feature-flags).
 - **`/pr <number|url>`** fetches a GitHub pull request through `gh` — title,
   body, branches, and a truncated diff — into the prompt as an editable
   draft, so it reviews in the session and workspace you already have.

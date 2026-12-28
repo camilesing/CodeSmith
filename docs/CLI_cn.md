@@ -149,6 +149,14 @@ mod 侧也可在运行期用 `disable_command(name)` 达到同样效果——两
   只读调用时会收到一条运行时提醒，即便它也开过子代理。`codesmith --disable subagent_fanout`
   （或 `[features] subagent_fanout = false`）可关闭；见
   [CONFIGURATION_cn.md](CONFIGURATION_cn.md#功能开关)。
+- **`browser` 工具是实验性的，默认关闭。** `browser` 功能开关（`simple` 和
+  `full` 关闭，`experiment` 打开）注册驱动无头 Chromium 的工具——`navigate`、
+  带 `e1…` 引用（供 `click`/`type`/`press` 定位）的快照、`screenshot`、
+  `evaluate`——使用本机的 Chrome、Chromium 或 Edge（`CODESMITH_BROWSER_PATH`
+  可覆盖；不会下载任何东西）；`navigate` 与 `web.run` 一样走会话网络策略。
+  `codesmith --enable browser`（或 `[features] browser = true`）为单次运行打开，
+  `codesmith --disable browser` 关闭；见 [TOOL_SURFACE_cn.md](TOOL_SURFACE_cn.md)
+  与 [CONFIGURATION_cn.md](CONFIGURATION_cn.md#功能开关)。
 - **`/pr <number|url>`** 通过 `gh` 把 GitHub PR —— 标题、正文、分支与截断后的
   diff —— 取回成提示行里的可编辑草稿，于是在你已有的会话与工作区里审阅。
   `--checkout` 会先执行 `gh pr checkout`；`--repo owner/name` 读别的仓库。

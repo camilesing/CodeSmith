@@ -1,7 +1,8 @@
 # Experiment — everything on, including preview feature flags and the
 # invasive seams: vision model, Knowledge On Demand, agent teams,
 # coordinator mode, the layered-context manager, the capacity controller,
-# and DeepSeek beta strict tool mode. Expect rough edges.
+# DeepSeek beta strict tool mode, and the headless-Chromium `browser` tool.
+# Expect rough edges.
 name = "experiment"
 description = "Everything on except auto cost-saving: preview flags, context/capacity seams, strict tool mode, tool-search-on-demand."
 memory_level = "elephant"
@@ -34,3 +35,4 @@ agent_teams = true
 coordinator_mode = true
 file_freshness = true
 subagent_fanout = true
+browser = true

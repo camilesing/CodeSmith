@@ -52,3 +52,4 @@ agent_teams = false
 coordinator_mode = false
 file_freshness = true
 subagent_fanout = false
+browser = false
