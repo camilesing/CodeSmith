@@ -195,15 +195,27 @@ this fork's users asked for. The ones worth knowing:
 - **Fan-out is the default from `full` up.** The `subagent_fanout` feature
   flag (off in `simple`, on in `full` and `experiment`) makes the prompt
   advocate splitting work across sub-agents and routing investigative file
-  reads through read-only `explore` children first — not after the parent's
-  own batch comes back cleared by micro-compaction — overriding the base
-  "read several files in one turn" heuristic and naming the hybrid (one child
+  reads through read-only `explore` children first — for context economy;
+  micro-compaction never clears the live round or the `keep_recent_rounds`
+  latest rounds, so the parent's own batch comes back intact — overriding the
+  base "read several files in one turn" heuristic and naming the hybrid (one child
   for an area plus the parent's own batch for another) as a sweep too. The
   system prompt carries a `## Sub-Agent Fan-Out` section, and in Agent and
   Yolo mode a turn that has made six read-only calls of its own gets a runtime
   nudge, even when it also opened a child. `codesmith --disable subagent_fanout`
   (or `[features] subagent_fanout = false`) turns that guidance off, and
   `/simple` removes the tools it points at; see
+  [CONFIGURATION.md](CONFIGURATION.md#feature-flags).
+- **The `browser` tool is experimental and off by default.** The `browser`
+  feature flag (off in `simple` and `full`, on in `experiment`) registers
+  the tool that drives a headless Chromium — `navigate`, a snapshot whose
+  `e1…` refs address elements for `click`/`type`/`press`, `screenshot`,
+  `evaluate` — on this machine's Chrome, Chromium or Edge
+  (`CODESMITH_BROWSER_PATH` overrides; nothing is downloaded); `navigate`
+  goes through the session network policy like `web.run`.
+  `codesmith --enable browser` (or `[features] browser = true`) turns it on
+  for a run, `codesmith --disable browser` turns it off; see
+  [TOOL_SURFACE.md](TOOL_SURFACE.md) and
   [CONFIGURATION.md](CONFIGURATION.md#feature-flags).
 - **`/pr <number|url>`** fetches a GitHub pull request through `gh` — title,
   body, branches, and a truncated diff — into the prompt as an editable

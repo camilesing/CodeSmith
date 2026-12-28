@@ -82,6 +82,9 @@ use codesmith_agent_runtime::child_journal::{
 use codesmith_agent_runtime::engine::child_turn::{
     ChildEventSink, ChildToolSurface, ChildTurnSpec, ChildTurnStatus, run_child_turn,
 };
+use codesmith_agent_runtime::tools::approval_cache::{
+    build_approval_grouping_key, build_approval_key,
+};
 use codesmith_agent_runtime::utils::spawn_supervised;
 
 pub mod acp;
@@ -7497,10 +7500,13 @@ fn build_assignment_prompt(
 /// Two modes:
 /// - **Full inheritance** (`allowed_tools = None`): the child sees the same
 ///   tool surface as the parent's Agent mode — every tool family including
-///   `with_subagent_tools` (so it can recurse). Approval-gated tools are
-///   callable only when the parent runtime is auto-approved or, for explicit
-///   write-capable roles (`implementer`, `custom`), when the tool's approval
-///   requirement is `Suggest`.
+///   `with_subagent_tools` (so it can recurse). Gated tools are decided
+///   per call by the same verdict the parent's dispatcher reads
+///   (`approval_requirement_for_input`): a call the session posture
+///   auto-allows runs; one it would prompt for is asked in the parent's UI
+///   (`ask_tool_approval`), or refused without a host channel. Write-capable
+///   roles (`implementer`, `custom`) additionally run `Suggest`-level tools
+///   without the parent being auto-approved.
 /// - **Explicit narrow** (`allowed_tools = Some(list)`): legacy / Custom
 ///   path. The registry still builds the full surface, but only the listed
 ///   tool names are visible to the model and callable.
@@ -7533,6 +7539,9 @@ struct SubAgentToolRegistry {
     /// coordinator child: `(store, agent_id)`. Drives the mandate guard —
     /// a closed ticket's worker has every tool call refused.
     ticket: Option<(crate::coordinator::SharedTicketStore, String)>,
+    /// The runtime's `children_read_only` (Plan mode): the policy enforces
+    /// per-call read-only inputs for every type, as it does for `explore`.
+    children_read_only: bool,
 }
 
 /// The child's end of the parent's path-access channel: the parent's event
@@ -7729,9 +7738,11 @@ impl SubAgentToolRegistry {
                 .names()
                 .into_iter()
                 .filter(|name| {
-                    registry
-                        .get(name)
-                        .is_some_and(|tool| tool.capabilities().contains(&ToolCapability::ReadOnly))
+                    registry.get(name).is_some_and(|tool| {
+                        let caps = tool.capabilities();
+                        caps.contains(&ToolCapability::ReadOnly)
+                            || caps.contains(&ToolCapability::ReadOnlyByInput)
+                    })
                 })
                 .map(str::to_string)
                 .collect();
@@ -7764,6 +7775,30 @@ impl SubAgentToolRegistry {
                 // becomes the read-only surface.
                 None => read_only.clone(),
             });
+            // A consumer leaves with its producer. The shell-poll family
+            // declares `ReadOnly`, so the capability filter above keeps it,
+            // while the same filter drops the start tool it waits on
+            // (`exec_shell` is `ExecutesCode` + `Required`). Left in, a child
+            // model invents a `task_id` for a task that can never exist and
+            // spends a call on "Task … not found" (14 of 57 local child
+            // sessions).
+            if let Some(list) = explicit_allowed_tools.as_mut()
+                && !list
+                    .iter()
+                    .any(|name| matches!(name.as_str(), "exec_shell" | "task_shell_start"))
+            {
+                list.retain(|name| {
+                    !matches!(
+                        name.as_str(),
+                        "exec_shell_wait"
+                            | "exec_wait"
+                            | "exec_shell_interact"
+                            | "exec_interact"
+                            | "exec_shell_cancel"
+                            | "task_shell_wait"
+                    )
+                });
+            }
         }
 
         // Router/Worker (coordinator lineage): a direct coordinator child
@@ -7801,6 +7836,7 @@ impl SubAgentToolRegistry {
                 journal: runtime.child_journal.clone(),
             }),
             ticket,
+            children_read_only: runtime.children_read_only,
         }
     }
 
@@ -7860,14 +7896,32 @@ impl SubAgentToolRegistry {
                 .filter(|tool| list.contains(&tool.name))
                 .collect::<Vec<_>>(),
         };
-        if disallowed.is_empty() {
+        let filtered = if disallowed.is_empty() {
             filtered
         } else {
             filtered
                 .into_iter()
                 .filter(|tool| !disallowed.contains(&tool.name.as_str()))
                 .collect()
+        };
+        // One list for the catalog and the gate (as `is_tool_allowed`):
+        // under a non-auto-approved parent the gate refuses `Suggest`-level
+        // tools outside the write-capable roles for every input, so a model
+        // that still sees them calls them and spends a step on a guaranteed
+        // refusal (6 of 57 local child sessions). `Required`-level tools
+        // stay: the gate reads their per-input verdict (or asks the parent's
+        // UI), so whether a call runs is decided per call, not per tool.
+        if self.auto_approve || DelegationPolicy::role_can_delegate_writes(&self.agent_type) {
+            return filtered;
         }
+        filtered
+            .into_iter()
+            .filter(|tool| {
+                self.registry
+                    .get(&tool.name)
+                    .is_none_or(|spec| spec.approval_requirement() != ApprovalRequirement::Suggest)
+            })
+            .collect()
     }
 
     fn unavailable_allowed_tools(&self) -> Vec<String> {
@@ -7887,6 +7941,7 @@ impl SubAgentToolRegistry {
     /// the model-visible catalog ([`Self::tools_for_model`]).
     fn into_surface(self, agent_id: &str) -> ChildToolSurface {
         let catalog = self.tools_for_model(&self.agent_type);
+        let read_only = self.children_read_only || matches!(self.agent_type, SubAgentType::Explore);
         let policy = Arc::new(DelegationPolicy {
             agent_id: agent_id.to_string(),
             agent_type: self.agent_type,
@@ -7895,6 +7950,7 @@ impl SubAgentToolRegistry {
             path_ask: self.path_ask,
             asks: std::sync::atomic::AtomicU64::new(0),
             ticket: self.ticket,
+            read_only,
         });
         let mut delegated = ToolRegistry::new(self.registry.context().clone());
         for inner in self.registry.all() {
@@ -7933,6 +7989,10 @@ struct DelegationPolicy {
     /// every tool call is refused ("ended ticket; new work needs a new
     /// ticket"). `None` for non-coordinator children.
     ticket: Option<(crate::coordinator::SharedTicketStore, String)>,
+    /// A read-only surface (`explore`, or any type under a plan-mode parent):
+    /// a `ReadOnlyByInput` tool is admitted only on inputs it reports
+    /// read-only, whatever the approval policy says.
+    read_only: bool,
 }
 
 impl DelegationPolicy {
@@ -7993,8 +8053,26 @@ impl DelegationPolicy {
                 "Tool {name} not allowed for this sub-agent"
             )));
         }
+        // A read-only surface keeps a per-input tool (`ReadOnlyByInput`)
+        // only for the inputs it reports read-only: an explore child runs
+        // `wc -l x`, never `rm x`, whatever the session posture would allow.
+        if self.read_only
+            && spec
+                .capabilities()
+                .contains(&ToolCapability::ReadOnlyByInput)
+            && !spec.is_read_only_input(input, context)
+        {
+            return Err(ToolError::permission_denied(format!(
+                "Tool {name} is not read-only for this input and this sub-agent is read-only (explore, or a read-only parent); spawn a write-capable type (general, implementer, custom) for it"
+            )));
+        }
         if !self.auto_approve {
-            match spec.approval_requirement() {
+            // The same per-input verdict the parent's dispatcher acts on: a
+            // call the session posture auto-allows (a confinable shell
+            // command in Agent mode, …) runs here exactly as it would in the
+            // parent; one the session would prompt for goes to the parent's
+            // prompt.
+            match spec.approval_requirement_for_input(input, context) {
                 ApprovalRequirement::Auto => {}
                 ApprovalRequirement::Suggest => {
                     // Write/edit/patch tools land here. Explicit
@@ -8002,7 +8080,8 @@ impl DelegationPolicy {
                     // without parent auto-approve so that delegated work
                     // can actually land file changes; read-only roles still
                     // bounce so exploration/review/planning/verifier children
-                    // can't mutate the workspace behind the parent's back.
+                    // can't mutate the workspace — the role is the parent's
+                    // spawn choice, not a question for the user.
                     if !Self::role_can_delegate_writes(&self.agent_type) {
                         return Err(ToolError::permission_denied(format!(
                             "Tool {name} requires approval and is not delegated to {role} sub-agents; rerun the parent with auto approval or pick a write-capable role",
@@ -8011,9 +8090,7 @@ impl DelegationPolicy {
                     }
                 }
                 ApprovalRequirement::Required => {
-                    return Err(ToolError::permission_denied(format!(
-                        "Tool {name} requires approval and cannot run inside this sub-agent unless the parent session is auto-approved"
-                    )));
+                    self.ask_tool_approval(name, spec, input).await?;
                 }
             }
         }
@@ -8023,6 +8100,90 @@ impl DelegationPolicy {
             self.ask_path_access(name, &path).await?;
         }
         Ok(())
+    }
+
+    /// Ask the host to approve this call, in the parent's prompt — the same
+    /// `ApprovalRequired` event and approval router the parent's own gated
+    /// calls use, so the thread's posture, "always allow" grants and the
+    /// card all apply alike. Without a host channel (embeds, tests), on a
+    /// refusal, or when nobody answers in time, the call is refused.
+    async fn ask_tool_approval(
+        &self,
+        name: &str,
+        spec: &dyn ToolSpec,
+        input: &Value,
+    ) -> Result<(), ToolError> {
+        let Some(ask) = &self.path_ask else {
+            return Err(ToolError::permission_denied(format!(
+                "Tool {name} requires approval and cannot run inside this sub-agent: no host approval channel is attached. Rerun the parent with auto approval for it."
+            )));
+        };
+        let id = format!(
+            "sub:{}:{}",
+            self.agent_id,
+            self.asks.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
+        if let Some(journal) = ask.journal.as_ref() {
+            journal
+                .record(ChildSessionEvent::ToolApprovalRequested {
+                    id: id.clone(),
+                    tool_name: name.to_string(),
+                    input: input.clone(),
+                })
+                .await;
+        }
+        if let Some(tx) = &ask.event_tx {
+            let approval_key = build_approval_key(name, input).0;
+            let approval_grouping_key = build_approval_grouping_key(name, input).0;
+            let sent = tx
+                .send(Event::ApprovalRequired {
+                    id: id.clone(),
+                    tool_name: name.to_string(),
+                    description: spec.description().to_string(),
+                    input: input.clone(),
+                    approval_key,
+                    approval_grouping_key,
+                    intent_summary: None,
+                })
+                .await;
+            if sent.is_err() {
+                // The host dropped its event receiver: nobody will ever
+                // answer — fail closed rather than park on the router.
+                return Err(ToolError::permission_denied(format!(
+                    "Tool {name} requires approval but the host's UI event channel closed before the prompt was delivered; the call was not run."
+                )));
+            }
+        }
+        let decision = match ask
+            .router
+            .wait_with_timeout(&id, Some(&ask.cancel_token), PATH_ASK_TIMEOUT)
+            .await
+        {
+            // The child cannot thread a sandbox policy override back through
+            // its gate, so an escalation approval runs with plain semantics.
+            Ok(Some(ApprovalDecision::Approved { .. }))
+            | Ok(Some(ApprovalDecision::RetryWithPolicy { .. })) => Ok(()),
+            Ok(Some(ApprovalDecision::Denied { .. })) => Err(format!(
+                "Tool '{name}' denied by the user. Do not retry this call."
+            )),
+            // Nobody was there to answer (the parent's UI only prompts while
+            // a turn is running) — silence is not consent.
+            Ok(None) => Err(format!(
+                "Timed out waiting for the user to approve '{name}' (the parent's UI only prompts while a turn is running). The call was not run."
+            )),
+            Err(err) => Err(format!(
+                "Approval for '{name}' was not decided ({err:?}); the call was not run."
+            )),
+        };
+        if let Some(journal) = ask.journal.as_ref() {
+            journal
+                .record(ChildSessionEvent::ApprovalDecided {
+                    id,
+                    allowed: decision.is_ok(),
+                })
+                .await;
+        }
+        decision.map_err(ToolError::permission_denied)
     }
 
     /// Ask the host for access to `path`, in the parent's prompt (the child

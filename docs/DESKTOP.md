@@ -546,10 +546,16 @@ Known limitations of the current implementation:
 - The General settings document also serves `locale` (the Language row
   persists across reloads), `ui-settings` (developer tools; default on, which
   restores the Trajectory tab, the changed-files card and scripted HTML
-  previews), and `permission` (the new-session default below). The General
+  previews), the「Built-in browser (experimental)」Switch right after it (the
+  `[features] browser` flag behind the headless-Chromium `browser` tool; its
+  value comes through the preset center — `agentPresets/describe` — and a
+  toggle writes the explicit key into config.toml via `agentPresets/apply`,
+  so it applies after a restart, which the row says beside the switch), and
+  `permission` (the new-session default below). The General
   page's own sub-surfaces are all live: appearance (light/dark/system plus
-  the Catppuccin Mocha and Solarized Light color themes — alias-token
-  tables in `theme-settings.ts` applied by the same presenter; the terminal's
+  the Catppuccin Mocha, Solarized Light and Ubuntu Dark color themes —
+  alias-token tables in `theme-settings.ts` applied by the same presenter;
+  the terminal's
   ANSI 16 colors stay xterm's defaults either way) and typography, the
   expanded font/code-font/terminal settings, work-step display and folding,
   transcript view, language, the shortcuts editor, busy-send behavior, and
@@ -1121,7 +1127,14 @@ Known limitations of the current implementation:
   until a second click). Detection does not depend
   on a client following the session: every prompt arms a per-session
   background watcher on the thread event stream that surfaces approvals and
-  questions on its own, and a turn the queue starts re-arms it. A prompt
+  questions on its own, and a turn the queue starts re-arms it. The watcher
+  also relays the turn lifecycle the way the follow loop does (the
+  `api-session/status` flip, the row's `api-session/activity` stamp,
+  `api-session/error`), so a turn that ends while no client follows the
+  session still leaves the global overview's 运行中 column instead of
+  staying there until the session is opened; the client takes a repeat of a
+  value it holds as a no-op, so a followed session's duplicate frames are
+  harmless. A prompt
   that predates the watcher (foreign HTTP clients, pre-restart turns) still
   needs a follow stream to be surfaced.
 - Desktop sessions follow the same shell rule as every host — the thread's

@@ -401,6 +401,12 @@ pub(super) fn build_turn_tool_registry_builder_for(
     if mode == AppMode::Plan && config.features.enabled(Feature::WebSearch) {
         builder = builder.with_web_tools();
     }
+    // Plan keeps the browser's reading actions (navigate/snapshot/screenshot/
+    // wait): the tool is `ReadOnlyByInput` and refuses its page-changing
+    // actions itself under Plan, the way the gate below refuses a writer.
+    if mode == AppMode::Plan && config.features.enabled(Feature::Browser) {
+        builder = builder.with_browser_tools();
+    }
 
     // Register the `remember` tool only when the user has opted in to
     // user-memory (#489). Without that opt-in the tool would always

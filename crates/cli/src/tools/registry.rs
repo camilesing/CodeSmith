@@ -453,6 +453,14 @@ impl ToolRegistryBuilder {
             .with_tool(Arc::new(AutomationReadTool))
     }
 
+    /// Include the `browser` tool (a headless Chromium driven over the
+    /// DevTools protocol; `crates/tool-impls/src/tools/browser`).
+    #[must_use]
+    pub fn with_browser_tools(self) -> Self {
+        use super::browser::BrowserTool;
+        self.with_tool(Arc::new(BrowserTool))
+    }
+
     /// Include web search tools.
     #[must_use]
     pub fn with_web_tools(self) -> Self {
@@ -679,6 +687,13 @@ impl ToolRegistryBuilder {
         // so a default session's catalog is byte-identical.
         let builder = if features.enabled(Feature::WebSearch) {
             builder.with_web_tools()
+        } else {
+            builder
+        };
+        // The real-engine browser follows its own switch (off in every tier
+        // but `experiment`), placed after the web family.
+        let builder = if features.enabled(Feature::Browser) {
+            builder.with_browser_tools()
         } else {
             builder
         };
@@ -1595,6 +1610,25 @@ mod tests {
             registry.contains("task_shell_wait"),
             "task_shell_wait should be included when allow_shell is true"
         );
+    }
+
+    #[test]
+    fn browser_tool_follows_its_feature_flag() {
+        let tmp = tempdir().expect("tempdir");
+        // The default set is every tier's but `experiment`: no browser.
+        let off = ToolRegistryBuilder::new()
+            .with_agent_tools(false, &Features::with_defaults())
+            .build(ToolContext::new(tmp.path().to_path_buf()));
+        assert!(!off.contains("browser"), "browser must stay off by default");
+
+        let mut features = Features::with_defaults();
+        features.enable(codesmith_agent_runtime::features::Feature::Browser);
+        let on = ToolRegistryBuilder::new()
+            .with_agent_tools(false, &features)
+            .build(ToolContext::new(tmp.path().to_path_buf()));
+        assert!(on.contains("browser"), "the flag registers the browser tool");
+        // The same switch gates Plan mode (tool_setup adds the family there).
+        assert!(!codesmith_agent_runtime::features::Feature::Browser.default_enabled());
     }
 
     // === Fail-closed buildTool tests ===

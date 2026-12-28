@@ -54,14 +54,15 @@ window.__ModuleLoader__.load({
 		/**
 		 * Cube order and marks (figma 501:30015-30017: Light, Dark, System). A color
 		 * theme's swatch is its palette's brand over base: THEME_PALETTES in
-		 * theme-settings.ts is the color authority, these two gradients mirror it.
+		 * theme-settings.ts is the color authority, these gradients mirror it.
 		 */
 		const CUBES = [
 			{ id: "light", labelKey: "appearance.light", Icon: _codesmith_client_ui_primitives.IconLightOutlineMedium },
 			{ id: "dark", labelKey: "appearance.dark", Icon: _codesmith_client_ui_primitives.IconDarkOutlineMedium },
 			{ id: "system", labelKey: "appearance.system", Icon: _codesmith_client_ui_primitives.IconFollowsystemOutlineMedium },
 			{ id: "catppuccin-mocha", labelKey: "appearance.catppuccin-mocha", swatch: "linear-gradient(135deg, #89b4fa 50%, #1e1e2e 50%)" },
-			{ id: "solarized-light", labelKey: "appearance.solarized-light", swatch: "linear-gradient(135deg, #1e6fa8 50%, #fdf6e3 50%)" }
+			{ id: "solarized-light", labelKey: "appearance.solarized-light", swatch: "linear-gradient(135deg, #1e6fa8 50%, #fdf6e3 50%)" },
+			{ id: "ubuntu-dark", labelKey: "appearance.ubuntu-dark", swatch: "linear-gradient(135deg, #e95420 50%, #421134 50%)" }
 		];
 		/**
 		* Render the Appearance row.
@@ -991,7 +992,8 @@ window.__ModuleLoader__.load({
 			"dark",
 			"system",
 			"catppuccin-mocha",
-			"solarized-light"
+			"solarized-light",
+			"ubuntu-dark"
 		];
 		/**
 		 * Base palette each built-in preference renders on; `system` follows the OS.
@@ -1003,17 +1005,22 @@ window.__ModuleLoader__.load({
 			dark: "dark",
 			system: "system",
 			"catppuccin-mocha": "dark",
-			"solarized-light": "light"
+			"solarized-light": "light",
+			"ubuntu-dark": "dark"
 		};
 		/**
 		 * Token tables of the color themes built in beside light/dark, mapped from the
-		 * official Catppuccin Mocha and Solarized Light swatches onto the alias sheet;
-		 * the shiki syntax tokens and the diff colors ride along because the base
+		 * official Catppuccin Mocha, Solarized Light and Ubuntu Yaru swatches onto the
+		 * alias sheet; the shiki syntax tokens and the diff colors ride along because the base
 		 * sheets key those only on the dark attribute. Solarized Light's accent, state
 		 * and diff-marker colors sit one step deeper than the official swatches: the
 		 * official values are 3.0–3.4:1 on the cream base, under AA for text. Mocha's
 		 * layer-1 and layer-3 are the base↔surface0↔surface1 midpoints so inputs,
 		 * toolbars and nested fields lift as gently as they do on the neutral palettes.
+		 * Ubuntu Dark steps the dark→mid→light aubergine line for its surfaces and
+		 * lightens the official orange, green and red (HSL +12–25%) where they read as
+		 * text; the ink on its orange fills is dark aubergine instead of Yaru's white
+		 * (5.1:1 against 3.4:1).
 		 *
 		 * Known limitations (recorded beside the behaviour it owns):
 		 *
@@ -1238,6 +1245,115 @@ window.__ModuleLoader__.load({
 				"--shiki-token-string-expression": "#2aa198",
 				"--shiki-token-punctuation": "#586e75",
 				"--shiki-token-link": "#1e6fa8",
+			}),
+			/** Ubuntu Dark: the Yaru aubergine surface line under Ubuntu orange; accent text lightened for AA. */
+			"ubuntu-dark": Object.freeze({
+				"--dsw-alias-bg-base": "#421134",
+				"--dsw-alias-bg-layer-1": "#4e1a40",
+				"--dsw-alias-bg-layer-2": "#572149",
+				"--dsw-alias-bg-layer-3": "#5e2750",
+				"--dsw-alias-bg-overlay": "#77216f",
+				"--dsw-alias-bg-module-platform": "#572149",
+				"--dsw-alias-bg-multi-select": "#38092a",
+				"--dsw-alias-bg-skeleton": "rgba(247, 247, 247, 0.08)",
+				"--dsw-alias-border-inverted": "rgba(247, 247, 247, 0.06)",
+				"--dsw-alias-border-inverted2": "rgba(247, 247, 247, 0.08)",
+				"--dsw-alias-border-l1": "rgba(247, 247, 247, 0.06)",
+				"--dsw-alias-border-l2-darkmode-thin": "rgba(247, 247, 247, 0.06)",
+				"--dsw-alias-border-l2": "rgba(247, 247, 247, 0.12)",
+				"--dsw-alias-border-l3": "rgba(247, 247, 247, 0.16)",
+				"--dsw-alias-border-l4": "rgba(247, 247, 247, 0.20)",
+				"--dsw-alias-brand-primary": "#e95420",
+				"--dsw-alias-brand-primary-new-colorprimary-new-color": "#e95420",
+				"--dsw-alias-brand-text": "#f7f7f7",
+				"--dsw-alias-button-contrast-fill": "#f7f7f7",
+				"--dsw-alias-button-elevated-fill": "#572149",
+				"--dsw-alias-button-floating-fill": "#38092a",
+				"--dsw-alias-button-floating-hover": "#572149",
+				"--dsw-alias-button-ghost-active-border": "#873b80",
+				"--dsw-alias-button-ghost-active-fill": "#572149",
+				"--dsw-alias-button-ghost-active-hover": "#77216f",
+				"--dsw-alias-button-info-fill": "#007aa6",
+				"--dsw-alias-button-info-hover": "#0098cf",
+				"--dsw-alias-button-primary-dimmed": "#77216f",
+				"--dsw-alias-button-primary-hover": "#f08966",
+				"--dsw-alias-interactive-bg-active": "rgba(247, 247, 247, 0.14)",
+				"--dsw-alias-interactive-bg-hover-accent": "rgba(247, 247, 247, 0.24)",
+				"--dsw-alias-interactive-bg-hover-danger": "rgba(239, 110, 125, 0.15)",
+				"--dsw-alias-interactive-bg-hover-solid": "#572149",
+				"--dsw-alias-interactive-bg-hover": "rgba(247, 247, 247, 0.08)",
+				"--dsw-alias-label-caption": "#b181ac",
+				"--dsw-alias-label-deep-diving": "#c6a7c4",
+				"--dsw-alias-label-deep-diving-shimmer": "rgba(198, 167, 196, 0.35)",
+				"--dsw-alias-label-dimmed": "#873b80",
+				"--dsw-alias-label-primary-bluish": "#ee7f58",
+				"--dsw-alias-label-primary-dimmed": "#d4bdd2",
+				"--dsw-alias-label-primary-foreground": "#2c001e",
+				"--dsw-alias-label-primary-inverted": "#2c001e",
+				"--dsw-alias-label-primary": "#f7f7f7",
+				"--dsw-alias-label-secondary": "#c7a7c4",
+				"--dsw-alias-label-shimmer": "rgba(247, 247, 247, 0.3)",
+				"--dsw-alias-label-tertiary": "#b181ac",
+				"--dsw-alias-link": "#ee7f58",
+				"--dsw-alias-markdown-citation": "#572149",
+				"--dsw-alias-markdown-code-block-banner": "#2c001e",
+				"--dsw-alias-markdown-code-block": "#38092a",
+				"--dsw-alias-markdown-code-segment-selected": "#572149",
+				"--dsw-alias-markdown-code-segment-unselected": "#38092a",
+				"--dsw-alias-markdown-inline-code": "#572149",
+				"--dsw-alias-markdown-placeholder": "#572149",
+				"--dsw-alias-markdown-tag": "#572149",
+				"--dsw-alias-scrollbar-bg-l1": "#572149",
+				"--dsw-alias-scrollbar-bg-l2": "#77216f",
+				"--dsw-alias-scrollbar-hover-l1": "#77216f",
+				"--dsw-alias-scrollbar-hover-l2": "#873b80",
+				"--dsw-alias-state-business-primary": "#ee7f58",
+				"--dsw-alias-state-business-tertiary": "rgba(238, 127, 88, 0.16)",
+				"--dsw-alias-code-diff-added": "rgba(20, 187, 45, 0.12)",
+				"--dsw-alias-code-diff-deleted": "rgba(239, 110, 125, 0.12)",
+				"--dsw-alias-file-diff-added-bg": "rgb(52 68 50)",
+				"--dsw-alias-file-diff-added-gutter": "rgb(41 53 39)",
+				"--dsw-alias-file-diff-added-marker": "#14bb2d",
+				"--dsw-alias-file-diff-deleted-bg": "rgb(118 45 74)",
+				"--dsw-alias-file-diff-deleted-gutter": "rgb(92 35 58)",
+				"--dsw-alias-file-diff-deleted-marker": "#ef6e7d",
+				"--dsw-alias-state-done-primary": "#ac7daa",
+				"--dsw-alias-state-error-primary": "#ef6e7d",
+				"--dsw-alias-state-error-secondary": "#ef6e7d",
+				"--dsw-alias-state-idle-primary": "#836b80",
+				"--dsw-alias-state-success-primary": "#14bb2d",
+				"--dsw-alias-state-success-secondary": "#14bb2d",
+				"--dsw-alias-state-success-tertiary": "rgba(20, 187, 45, 0.15)",
+				"--dsw-alias-state-warn-label": "#f99b11",
+				"--dsw-alias-state-warn-primary": "#f99b11",
+				"--dsw-alias-state-warn-secondary": "#f99b11",
+				"--dsw-alias-state-warn-tertiary": "rgba(249, 155, 17, 0.15)",
+				"--dsw-alias-switch-thumb": "#c7a7c4",
+				"--dsw-alias-toast-bg": "#77216f",
+				"--dsw-alias-toast-label": "#f7f7f7",
+				"--dsw-alias-tooltip-bg": "#77216f",
+				"--dsw-menu-surface-fill": "rgba(87, 33, 73, 0.72)",
+				"--dsw-alias-menu-group-header-fill": "rgba(87, 33, 73, 0.94)",
+				"--dsw-specific-bubble-highlight": "#77216f",
+				"--dsw-specific-bubble": "#572149",
+				"--dsw-specific-input-major": "#38092a",
+				"--dsw-specific-login-input": "#2c001e",
+				"--dsw-specific-selector": "#572149",
+				"--dsw-specific-sidebar-fill": "#38092a",
+				"--dsw-specific-sidebar-nav-item-active-accent": "#572149",
+				"--dsw-specific-sidebar-nav-item-active": "#572149",
+				"--dsw-specific-tip": "#572149",
+				"--dsw-specific-menu": "rgba(87, 33, 73, 0.94)",
+				"--dsw-alias-label-document-preview": "#c7a7c4",
+				"--shiki-token-constant": "#f99b11",
+				"--shiki-token-string": "#14bb2d",
+				"--shiki-token-comment": "#878787",
+				"--shiki-token-keyword": "#ee7f58",
+				"--shiki-token-parameter": "#b992b7",
+				"--shiki-token-function": "#19b6ee",
+				"--shiki-token-string-expression": "#48c5f2",
+				"--shiki-token-punctuation": "#aea79f",
+				"--shiki-token-link": "#ee7f58",
 			})
 		});
 		/** Settings namespace owned by the theme plugin. */
@@ -1798,6 +1914,7 @@ window.__ModuleLoader__.load({
 			"appearance.system": "跟随系统",
 			"appearance.catppuccin-mocha": "Catppuccin Mocha",
 			"appearance.solarized-light": "Solarized Light",
+			"appearance.ubuntu-dark": "Ubuntu Dark",
 			"fontSize.text.title": "字号大小",
 			"fontSize.text.description": "仅影响会话内容的字号",
 			"fontSize.text.increase": "增大字号",
@@ -1828,6 +1945,7 @@ window.__ModuleLoader__.load({
 			"appearance.system": "System",
 			"appearance.catppuccin-mocha": "Catppuccin Mocha",
 			"appearance.solarized-light": "Solarized Light",
+			"appearance.ubuntu-dark": "Ubuntu Dark",
 			"fontSize.text.title": "Font size",
 			"fontSize.text.description": "Only affects conversation content",
 			"fontSize.text.increase": "Increase font size",
@@ -1858,6 +1976,7 @@ window.__ModuleLoader__.load({
 			"appearance.system": "システム",
 			"appearance.catppuccin-mocha": "Catppuccin Mocha",
 			"appearance.solarized-light": "Solarized Light",
+			"appearance.ubuntu-dark": "Ubuntu Dark",
 			"fontSize.text.title": "フォントサイズ",
 			"fontSize.text.description": "会話コンテンツにのみ適用",
 			"fontSize.text.increase": "フォントサイズを大きくする",
@@ -1888,6 +2007,7 @@ window.__ModuleLoader__.load({
 			"appearance.system": "Sistema",
 			"appearance.catppuccin-mocha": "Catppuccin Mocha",
 			"appearance.solarized-light": "Solarized Light",
+			"appearance.ubuntu-dark": "Ubuntu Dark",
 			"fontSize.text.title": "Tamaño de fuente",
 			"fontSize.text.description": "Sólo afecta al contenido de la conversación.",
 			"fontSize.text.increase": "Aumentar el tamaño de fuente",
@@ -1918,6 +2038,7 @@ window.__ModuleLoader__.load({
 			"appearance.system": "Système",
 			"appearance.catppuccin-mocha": "Catppuccin Mocha",
 			"appearance.solarized-light": "Solarized Light",
+			"appearance.ubuntu-dark": "Ubuntu Dark",
 			"fontSize.text.title": "Taille de la police",
 			"fontSize.text.description": "Affecte uniquement le contenu de la conversation",
 			"fontSize.text.increase": "Augmenter la taille de la police",
@@ -1948,6 +2069,7 @@ window.__ModuleLoader__.load({
 			"appearance.system": "System",
 			"appearance.catppuccin-mocha": "Catppuccin Mocha",
 			"appearance.solarized-light": "Solarized Light",
+			"appearance.ubuntu-dark": "Ubuntu Dark",
 			"fontSize.text.title": "Schriftgröße",
 			"fontSize.text.description": "Betrifft nur Konversationsinhalte",
 			"fontSize.text.increase": "Schriftgröße erhöhen",
@@ -1978,6 +2100,7 @@ window.__ModuleLoader__.load({
 			"appearance.system": "Система",
 			"appearance.catppuccin-mocha": "Catppuccin Mocha",
 			"appearance.solarized-light": "Solarized Light",
+			"appearance.ubuntu-dark": "Ubuntu Dark",
 			"fontSize.text.title": "Размер шрифта",
 			"fontSize.text.description": "Влияет только на содержание разговора",
 			"fontSize.text.increase": "Увеличить размер шрифта",
@@ -2008,6 +2131,7 @@ window.__ModuleLoader__.load({
 			"appearance.system": "Sistema",
 			"appearance.catppuccin-mocha": "Catppuccin Mocha",
 			"appearance.solarized-light": "Solarized Light",
+			"appearance.ubuntu-dark": "Ubuntu Dark",
 			"fontSize.text.title": "Tamanho da fonte",
 			"fontSize.text.description": "Afeta apenas o conteúdo da conversa",
 			"fontSize.text.increase": "Aumentar o tamanho da fonte",

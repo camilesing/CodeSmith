@@ -2555,8 +2555,14 @@ fn child_and_background_runtimes_preserve_the_child_turn_config() {
 
 #[tokio::test]
 async fn subagent_registry_blocks_approval_tools_without_parent_auto_approve() {
+    // The gate reads the same per-input verdict the parent's dispatcher
+    // does. With the sandbox off, the posture prompts for every shell
+    // command, so the child — with no host to carry the question — is
+    // stopped at the gate. (A confined `echo hi` is Auto and runs, as in
+    // the parent: `admit_follows_the_per_input_verdict`.)
     let mut runtime = stub_runtime();
     runtime.context.auto_approve = false;
+    runtime.context.sandbox_runtime.enabled = false;
     let registry = SubAgentToolRegistry::new(
         runtime,
         SubAgentType::General,
@@ -2572,7 +2578,7 @@ async fn subagent_registry_blocks_approval_tools_without_parent_auto_approve() {
         json!({"command": "echo hi"}),
     )
     .await
-    .expect_err("approval-gated child tool should be blocked");
+    .expect_err("a call the session would prompt for is blocked without a host");
 
     assert!(
         err.to_string().contains("requires approval"),
@@ -2720,14 +2726,16 @@ async fn explore_role_still_blocks_suggest_writes_without_parent_auto_approve() 
 }
 
 #[tokio::test]
-async fn delegated_write_role_still_blocks_required_tools() {
-    // Required-level tools (exec_shell, etc.) remain gated behind parent
-    // auto-approve regardless of role. Implementer can write files, but it
-    // still can't bypass shell approval just because it's a "write" role.
+async fn delegated_shell_the_session_would_prompt_for_is_refused_without_a_host() {
+    // The real tool, gated by its own per-input verdict: Plan mode's posture
+    // never auto-allows shell, so the verdict is Required deterministically
+    // here, and without a host channel that is a refusal (write-capable role
+    // or not — a role is not a permission).
     let tmp = tempdir().expect("tempdir");
     let mut runtime = stub_runtime();
     runtime.context = ToolContext::new(tmp.path().to_path_buf());
     runtime.context.auto_approve = false;
+    runtime.context.mode = crate::app_state::AppMode::Plan;
     let registry = SubAgentToolRegistry::new(
         runtime,
         SubAgentType::Implementer,
@@ -2743,12 +2751,11 @@ async fn delegated_write_role_still_blocks_required_tools() {
         json!({"command": "echo hi"}),
     )
     .await
-    .expect_err("Required-level shell must still need parent auto-approve");
+    .expect_err("a call the session would prompt for is refused without a host");
     assert!(
-        err.to_string().contains(
-            "cannot run inside this sub-agent unless the parent session is auto-approved"
-        ),
-        "expected Required-level approval message, got: {err}"
+        err.to_string()
+            .contains("requires approval and cannot run inside this sub-agent"),
+        "expected the no-host refusal, got: {err}"
     );
 }
 
@@ -3672,14 +3679,15 @@ fn explore_registry_narrows_to_read_only_tools() {
         "{allowed:?}"
     );
     assert!(
-        !allowed.iter().any(|name| name == "exec_shell"),
-        "{allowed:?}"
+        allowed.iter().any(|name| name == "exec_shell"),
+        "explore keeps the shell it can read with (ReadOnlyByInput): {allowed:?}"
     );
     assert!(
         !allowed.iter().any(|name| name == "agent_open"),
         "an explore child is a leaf — it cannot spawn children: {allowed:?}"
     );
-    // Every kept name is read-only per the registry's own declarations.
+    // Every kept name is read-only per the registry's own declarations —
+    // statically, or per input (the gate then checks each input).
     for name in allowed {
         let caps = registry
             .registry
@@ -3687,11 +3695,70 @@ fn explore_registry_narrows_to_read_only_tools() {
             .expect("a kept name is registered")
             .capabilities();
         assert!(
-            caps.contains(&ToolCapability::ReadOnly),
+            caps.contains(&ToolCapability::ReadOnly)
+                || caps.contains(&ToolCapability::ReadOnlyByInput),
             "'{name}' is not read-only: {caps:?}"
         );
     }
     assert!(registry.refused_non_read_only_tools().is_empty());
+}
+
+/// The shell-poll family declares `ReadOnly`, so the capability filter keeps
+/// it — but its producer (`exec_shell`) is dropped, and a child that sees
+/// `exec_shell_wait` invents a `task_id` for a task that cannot exist
+/// ("Task gitlog-fe not found": 14 of 57 local child sessions). A consumer
+/// leaves the catalog with its producer.
+#[test]
+fn explore_registry_drops_shell_poll_tools_without_their_producer() {
+    // A request that names a poll tool but not its producer: the capability
+    // filter keeps `exec_shell_wait` (ReadOnly), the producer rule drops it
+    // again. (The full surface keeps both — see
+    // `explore_keeps_the_shell_it_can_read_with`.)
+    let registry = make_test_registry(
+        SubAgentType::Explore,
+        Some(vec![
+            "exec_shell_wait".to_string(),
+            "exec_wait".to_string(),
+            "read_file".to_string(),
+        ]),
+    );
+    assert!(
+        registry.registry.contains("exec_shell_wait"),
+        "the stub must register exec_shell_wait for this test to mean anything"
+    );
+    let allowed = registry.allowed_tools.as_ref().expect("narrowed");
+    assert!(
+        allowed.iter().any(|name| name == "read_file"),
+        "{allowed:?}"
+    );
+    for poll in ["exec_shell_wait", "exec_wait"] {
+        assert!(
+            !allowed.iter().any(|name| name == poll),
+            "'{poll}' is a shell consumer without its producer: {allowed:?}"
+        );
+    }
+    assert!(
+        registry.refused_non_read_only_tools().is_empty(),
+        "a poll tool is read-only, so it leaves silently rather than refused"
+    );
+}
+
+#[test]
+fn explore_keeps_the_shell_it_can_read_with() {
+    let registry = make_test_registry(SubAgentType::Explore, None);
+    let allowed = registry.allowed_tools.as_ref().expect("narrowed");
+    assert!(
+        allowed.iter().any(|name| name == "exec_shell"),
+        "the per-input read-only tool stays in the read-only surface: {allowed:?}"
+    );
+    assert!(
+        allowed.iter().any(|name| name == "exec_shell_wait"),
+        "with its producer present the poll tool stays: {allowed:?}"
+    );
+    assert!(
+        !allowed.iter().any(|name| name == "exec_shell_interact"),
+        "an interactive shell is never read-only: {allowed:?}"
+    );
 }
 
 #[test]
@@ -3721,6 +3788,297 @@ fn general_registry_keeps_the_full_surface() {
         "the read-only narrowing belongs to explore, not to every type"
     );
     assert!(registry.refused_non_read_only_tools().is_empty());
+}
+
+/// The model-visible catalog mirrors the gate, per input: under a
+/// non-auto-approved parent the gate refuses `Suggest`-level tools outside
+/// the write-capable roles for every input, so those leave the catalog (a
+/// child that saw them called them and spent a step on a guaranteed
+/// refusal). `Required`-level tools stay — the gate reads their per-input
+/// verdict or asks the parent's UI, so that is decided per call.
+#[test]
+fn catalog_hides_only_what_the_gate_refuses_for_every_input() {
+    fn catalog(registry: &SubAgentToolRegistry) -> Vec<String> {
+        registry
+            .tools_for_model(&registry.agent_type)
+            .into_iter()
+            .map(|tool| tool.name)
+            .collect()
+    }
+
+    // Write-capable role under a non-auto-approved parent: the delegated
+    // writes stay, and so does the shell — its per-input verdict decides.
+    let names = catalog(&make_test_registry(SubAgentType::Implementer, None));
+    assert!(names.iter().any(|n| n == "write_file"), "{names:?}");
+    assert!(names.iter().any(|n| n == "read_file"), "{names:?}");
+    assert!(names.iter().any(|n| n == "exec_shell"), "{names:?}");
+
+    // A read-only stance loses the Suggest-level writes: the role refuses
+    // them for every input.
+    let names = catalog(&make_test_registry(SubAgentType::Plan, None));
+    assert!(!names.iter().any(|n| n == "write_file"), "{names:?}");
+}
+
+/// A tool whose read-only-ness and approval are decided per input — the
+/// shape `exec_shell` has (`wc -l x` reads and is Auto, `rm x` writes and
+/// needs the user). `ro` drives `is_read_only_input`, `auto` the per-input
+/// approval; the static level is always `Required`.
+struct PerInputProbe;
+
+#[async_trait::async_trait]
+impl crate::tools::spec::ToolSpec for PerInputProbe {
+    fn name(&self) -> &'static str {
+        "per_input_probe"
+    }
+
+    fn description(&self) -> &'static str {
+        "Reads or writes, decided per input."
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({"type": "object"})
+    }
+
+    fn capabilities(&self) -> Vec<ToolCapability> {
+        vec![
+            ToolCapability::RequiresApproval,
+            ToolCapability::ReadOnlyByInput,
+        ]
+    }
+
+    fn approval_requirement(&self) -> ApprovalRequirement {
+        ApprovalRequirement::Required
+    }
+
+    fn approval_requirement_for_input(
+        &self,
+        input: &Value,
+        _context: &ToolContext,
+    ) -> ApprovalRequirement {
+        if input.get("auto").and_then(Value::as_bool).unwrap_or(false) {
+            ApprovalRequirement::Auto
+        } else {
+            ApprovalRequirement::Required
+        }
+    }
+
+    fn is_read_only_input(&self, input: &Value, _context: &ToolContext) -> bool {
+        input.get("ro").and_then(Value::as_bool).unwrap_or(false)
+    }
+
+    async fn execute(
+        &self,
+        _input: Value,
+        _context: &ToolContext,
+    ) -> Result<crate::tools::spec::ToolResult, crate::tools::spec::ToolError> {
+        Ok(crate::tools::spec::ToolResult {
+            canonical: None,
+            content: "ran".to_string(),
+            success: true,
+            metadata: None,
+        })
+    }
+}
+
+/// A registry with only the probe visible, over `runtime`'s posture.
+fn probe_registry(agent_type: SubAgentType, runtime: SubAgentRuntime) -> SubAgentToolRegistry {
+    let mut registry = SubAgentToolRegistry::new(
+        runtime,
+        agent_type,
+        Some(vec!["per_input_probe".to_string()]),
+        Arc::new(Mutex::new(TodoList::new())),
+        Arc::new(Mutex::new(PlanState::default())),
+    );
+    registry.registry.register(Arc::new(PerInputProbe));
+    registry
+}
+
+/// The gate reads the same per-input verdict the parent's dispatcher does:
+/// a call the session posture auto-allows runs in the child as it would in
+/// the parent (the six local child sessions refused `pwd && ls` and `grep`
+/// on the static level); one the session would prompt for is refused here,
+/// where no host channel can carry the question.
+#[tokio::test]
+async fn admit_follows_the_per_input_verdict() {
+    let ran = delegated_call(
+        probe_registry(SubAgentType::Implementer, stub_runtime()),
+        "agent_test",
+        "per_input_probe",
+        json!({"auto": true}),
+    )
+    .await
+    .expect("a call the session posture auto-allows runs");
+    assert_eq!(ran, "ran");
+
+    let err = delegated_call(
+        probe_registry(SubAgentType::Implementer, stub_runtime()),
+        "agent_test",
+        "per_input_probe",
+        json!({"auto": false}),
+    )
+    .await
+    .expect_err("no host channel ⇒ a call the session would prompt for is refused");
+    assert!(
+        err.to_string()
+            .contains("requires approval and cannot run inside this sub-agent"),
+        "{err}"
+    );
+}
+
+/// `explore` runs a per-input tool only on the inputs it reports read-only,
+/// whatever the posture would allow — even under an auto-approved parent,
+/// an explorer never writes.
+#[tokio::test]
+async fn explore_runs_a_per_input_tool_only_on_read_only_input() {
+    let ran = delegated_call(
+        probe_registry(SubAgentType::Explore, stub_runtime()),
+        "agent_test",
+        "per_input_probe",
+        json!({"ro": true, "auto": true}),
+    )
+    .await
+    .expect("a read-only input runs");
+    assert_eq!(ran, "ran");
+
+    let err = delegated_call(
+        probe_registry(SubAgentType::Explore, stub_runtime()),
+        "agent_test",
+        "per_input_probe",
+        json!({"ro": false, "auto": true}),
+    )
+    .await
+    .expect_err("a writing input is refused for a read-only role");
+    assert!(
+        err.to_string().contains("not read-only for this input"),
+        "{err}"
+    );
+
+    let mut yolo = stub_runtime();
+    yolo.context.auto_approve = true;
+    let err = delegated_call(
+        probe_registry(SubAgentType::Explore, yolo),
+        "agent_test",
+        "per_input_probe",
+        json!({"ro": false}),
+    )
+    .await
+    .expect_err("the explore contract holds under an auto-approved parent");
+    assert!(
+        err.to_string().contains("not read-only for this input"),
+        "{err}"
+    );
+}
+
+/// A gated call goes to the parent's prompt — the same `ApprovalRequired`
+/// event the parent's own calls raise — and runs when the user approves.
+#[tokio::test]
+async fn a_gated_call_asks_the_parent_ui_and_runs_on_approval() {
+    use crate::core::engine::ApprovalDecision;
+    use crate::core::events::Event;
+
+    let (tx_event, mut rx_event) = tokio::sync::mpsc::channel(8);
+    let (tx_approval, rx_approval) = tokio::sync::mpsc::channel(8);
+    let mut runtime = stub_runtime();
+    runtime.event_tx = Some(tx_event);
+    runtime.approval_router = Some(Arc::new(crate::core::engine::ApprovalRouter::new(
+        rx_approval,
+    )));
+    let registry = probe_registry(SubAgentType::Implementer, runtime);
+
+    let user = tokio::spawn(async move {
+        let event = rx_event.recv().await.expect("the approval event");
+        let Event::ApprovalRequired {
+            id,
+            tool_name,
+            input,
+            approval_key,
+            ..
+        } = event
+        else {
+            panic!("expected ApprovalRequired, got {event:?}");
+        };
+        assert_eq!(tool_name, "per_input_probe");
+        assert_eq!(input["auto"], false);
+        assert!(id.starts_with("sub:agent_test:"), "{id}");
+        assert!(!approval_key.is_empty());
+        tx_approval
+            .send(ApprovalDecision::Approved { id })
+            .await
+            .expect("router alive");
+    });
+
+    let ran = delegated_call(
+        registry,
+        "agent_test",
+        "per_input_probe",
+        json!({"auto": false}),
+    )
+    .await
+    .expect("approved ⇒ runs");
+    user.await.expect("answerer");
+    assert_eq!(ran, "ran");
+}
+
+/// A refusal in the parent's prompt refuses the call, and so does silence:
+/// the parent's UI only prompts while a turn is running, so an ask nobody
+/// answers gives up (`HOST` timeout) instead of wedging the child.
+#[tokio::test(start_paused = true)]
+async fn a_gated_call_is_refused_on_denial_and_on_silence() {
+    use crate::core::engine::ApprovalDecision;
+    use crate::core::events::Event;
+
+    let (tx_event, mut rx_event) = tokio::sync::mpsc::channel(8);
+    let (tx_approval, rx_approval) = tokio::sync::mpsc::channel(8);
+    let mut runtime = stub_runtime();
+    runtime.event_tx = Some(tx_event);
+    runtime.approval_router = Some(Arc::new(crate::core::engine::ApprovalRouter::new(
+        rx_approval,
+    )));
+    let registry = probe_registry(SubAgentType::Implementer, runtime);
+
+    let user = tokio::spawn(async move {
+        let Event::ApprovalRequired { id, .. } = rx_event.recv().await.expect("the approval event")
+        else {
+            panic!("expected ApprovalRequired");
+        };
+        tx_approval
+            .send(ApprovalDecision::Denied { id })
+            .await
+            .expect("router alive");
+    });
+    let err = delegated_call(
+        registry,
+        "agent_test",
+        "per_input_probe",
+        json!({"auto": false}),
+    )
+    .await
+    .expect_err("denied ⇒ refused");
+    user.await.expect("answerer");
+    assert!(err.to_string().contains("denied by the user"), "{err}");
+
+    // Silence: the receivers stay alive (so the prompt is delivered) but
+    // nobody answers; paused time rides out the 300 s deadline at once.
+    let (tx_event, _rx_event) = tokio::sync::mpsc::channel(8);
+    let (_tx_approval, rx_approval) = tokio::sync::mpsc::channel(8);
+    let mut runtime = stub_runtime();
+    runtime.event_tx = Some(tx_event);
+    runtime.approval_router = Some(Arc::new(crate::core::engine::ApprovalRouter::new(
+        rx_approval,
+    )));
+    let err = delegated_call(
+        probe_registry(SubAgentType::Implementer, runtime),
+        "agent_test",
+        "per_input_probe",
+        json!({"auto": false}),
+    )
+    .await
+    .expect_err("silence ⇒ refused, not consent");
+    assert!(
+        err.to_string()
+            .contains("Timed out waiting for the user to approve"),
+        "{err}"
+    );
 }
 
 // === child cwd outside the workspace (`/trust add <path>`) ===
@@ -3912,8 +4270,8 @@ fn plan_mode_runtime_narrows_every_child_type_to_read_only() {
         "{allowed:?}"
     );
     assert!(
-        !allowed.iter().any(|name| name == "exec_shell"),
-        "{allowed:?}"
+        allowed.iter().any(|name| name == "exec_shell"),
+        "the per-input read-only tool stays; the gate checks each input: {allowed:?}"
     );
     assert!(
         !allowed.iter().any(|name| name == "agent_open"),
@@ -3926,7 +4284,8 @@ fn plan_mode_runtime_narrows_every_child_type_to_read_only() {
             .expect("a kept name is registered")
             .capabilities();
         assert!(
-            caps.contains(&ToolCapability::ReadOnly),
+            caps.contains(&ToolCapability::ReadOnly)
+                || caps.contains(&ToolCapability::ReadOnlyByInput),
             "'{name}' is not read-only: {caps:?}"
         );
     }
@@ -4337,6 +4696,7 @@ fn an_excluded_tool_is_refused_at_dispatch_too() {
             path_ask: None,
             asks: Default::default(),
             ticket: None,
+            read_only: false,
         };
         assert!(
             !policy.is_tool_allowed("agent_open"),
@@ -4351,6 +4711,7 @@ fn an_excluded_tool_is_refused_at_dispatch_too() {
         path_ask: None,
         asks: Default::default(),
         ticket: None,
+        read_only: false,
     };
     assert!(general.is_tool_allowed("agent_open"));
 }
@@ -5486,6 +5847,7 @@ async fn a_delegated_call_older_than_30s_runs_to_completion() {
             path_ask: None,
             asks: std::sync::atomic::AtomicU64::new(0),
             ticket: None,
+            read_only: false,
         }),
     };
     let result = tool
@@ -5523,6 +5885,7 @@ async fn ended_ticket_refuses_worker_tool_calls() {
             path_ask: None,
             asks: std::sync::atomic::AtomicU64::new(0),
             ticket: Some((ended_store, "agent_guard".to_string())),
+            read_only: false,
         }),
     };
     let err = tool
@@ -5548,6 +5911,7 @@ async fn ended_ticket_refuses_worker_tool_calls() {
             path_ask: None,
             asks: std::sync::atomic::AtomicU64::new(0),
             ticket: Some((open_store, "agent_guard".to_string())),
+            read_only: false,
         }),
     };
     let result = tool
@@ -6808,6 +7172,7 @@ fn delegated_tool_forwards_spec_default_probes_to_inner() {
             path_ask: None,
             asks: std::sync::atomic::AtomicU64::new(0),
             ticket: None,
+            read_only: false,
         }),
     };
 

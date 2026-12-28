@@ -150,14 +150,23 @@ mod 侧也可在运行期用 `disable_command(name)` 达到同样效果——两
   [SUBAGENTS_cn.md](SUBAGENTS_cn.md#并发上限)。
 - **从 `full` 起，扇出是默认做法。** `subagent_fanout` 功能开关（`simple` 关闭，
   `full` 和 `experiment` 打开）让提示词提倡把工作拆分给子代理，并让调研性的文件
-  读取优先走只读 `explore` 子代理——而不是先自己批量读、等结果被 micro-compaction
-  清掉后再切换——同时覆盖「一轮里读多个文件」的基础启发式，并把混合形态（为一个
+  读取优先走只读 `explore` 子代理——为的是节省上下文，micro-compaction 从不清
+  live round 与最近 `keep_recent_rounds` 轮，主 agent 自己批量读的结果是完好的——
+  同时覆盖「一轮里读多个文件」的基础启发式，并把混合形态（为一个
   领域开了子代理、又为另一个领域自己批量读）也明确定性为 sweep。系统提示带有
   `## Sub-Agent Fan-Out` 段落，并且在 Agent 与 Yolo 模式下，一轮对话自己做了六次
   只读调用时会收到一条运行时提醒，即便它也开过子代理。`codesmith --disable subagent_fanout`
   （或 `[features] subagent_fanout = false`）可关闭这些引导，`/simple` 则把引导指向的
   工具移除；见
   [CONFIGURATION_cn.md](CONFIGURATION_cn.md#功能开关)。
+- **`browser` 工具是实验性的，默认关闭。** `browser` 功能开关（`simple` 和
+  `full` 关闭，`experiment` 打开）注册驱动无头 Chromium 的工具——`navigate`、
+  带 `e1…` 引用（供 `click`/`type`/`press` 定位）的快照、`screenshot`、
+  `evaluate`——使用本机的 Chrome、Chromium 或 Edge（`CODESMITH_BROWSER_PATH`
+  可覆盖；不会下载任何东西）；`navigate` 与 `web.run` 一样走会话网络策略。
+  `codesmith --enable browser`（或 `[features] browser = true`）为单次运行打开，
+  `codesmith --disable browser` 关闭；见 [TOOL_SURFACE_cn.md](TOOL_SURFACE_cn.md)
+  与 [CONFIGURATION_cn.md](CONFIGURATION_cn.md#功能开关)。
 - **`/pr <number|url>`** 通过 `gh` 把 GitHub PR —— 标题、正文、分支与截断后的
   diff —— 取回成提示行里的可编辑草稿，于是在你已有的会话与工作区里审阅。
   `--checkout` 会先执行 `gh pr checkout`；`--repo owner/name` 读别的仓库。

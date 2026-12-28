@@ -127,6 +127,51 @@ fn turn_ended_at_ms(envelope: &Value) -> Option<i64> {
     super::mapper::epoch_ms(envelope.pointer("/payload/turn/ended_at")?.as_str()?)
 }
 
+/// The session-level `$events` frames one runtime envelope owes every
+/// client, followed or not: the `running` flip on every lifecycle event and,
+/// for a settled turn, the list row's `updatedAt` stamp (the only event that
+/// moves it — the client re-pulls the list only on reconnect) and, when the
+/// turn stopped on an error, the error relay. Shared by the follow loop and
+/// the background waterfall watcher, which read the same tail: a turn that
+/// ends while no client follows the session still reaches the global
+/// overview as ended (or 待介入 on an error) instead of reading as running
+/// until the session is opened. Returns the `running` state a lifecycle
+/// event announced. Both readers can be attached at once (a followed session
+/// keeps its watcher); the client takes a repeat of a value it holds as a
+/// no-op, so the duplicate frames are harmless.
+async fn relay_turn_lifecycle(
+    host: &HostState,
+    session_id: &str,
+    envelope: &Value,
+) -> Option<bool> {
+    let event = envelope
+        .get("event")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let running = session_running_flip(event);
+    if let Some(running) = running {
+        host.push_event_frame(session_status_frame(session_id, running))
+            .await;
+    }
+    if !matches!(event, "turn.completed" | "turn.failed") {
+        return running;
+    }
+    let updated_at_ms =
+        turn_ended_at_ms(envelope).unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
+    host.push_event_frame(session_activity_frame(session_id, updated_at_ms))
+        .await;
+    if super::mapper::turn_end_reason(envelope.pointer("/payload/turn")) == Some("error") {
+        host.push_event_frame(session_error_frame(
+            session_id,
+            &turn_error_message(envelope),
+        ))
+        .await;
+    }
+    // The turn may have written files: the `@` index is stale until the next walk.
+    host.reference_index.invalidate();
+    running
+}
+
 /// Repair a thread left in the inconsistent legacy pairing: `yolo` /
 /// `coordinator` mode with `auto_approve` off. The bridge used to PATCH only
 /// the mode when the permission default was full access, and the runtime's
@@ -251,10 +296,11 @@ pub async fn follow(
     // Reconcile `running` on every (re)connect. The live tail below starts at
     // the backend's latest seq, so a `turn.completed` that landed while no
     // follow stream was attached (the user on another session, a page reload,
-    // a dropped stream) is never read again — the background waterfall watcher
-    // cancels the approval but pushes no status — and the client kept a settled
-    // turn showing as running. The thread's open-turn state is the Host-side
-    // truth; the client ignores a repeat of its current value.
+    // a dropped stream) is never read again. The background waterfall watcher
+    // relays that end when one was armed for the session; a turn that started
+    // without one (not prompted through this bridge) is covered only here, by
+    // the thread's open-turn state — the Host-side truth, which the client
+    // takes over a repeat of its current value.
     // Known limitation: the frame rides `$events`, which has no replay — a
     // client whose sink opens after this push holds its own default until the
     // next lifecycle event.
@@ -337,50 +383,19 @@ pub async fn follow(
                 // which decides a submission's placement (queued dock row vs
                 // transcript copy) and the composer's busy look — flips only
                 // on this Host event; the journal frames the follow stream
-                // carries hold turn state, not session state.
-                if let Some(running) = envelope
-                    .get("event")
-                    .and_then(Value::as_str)
-                    .and_then(session_running_flip)
-                {
+                // carries hold turn state, not session state. The announced
+                // value also feeds this loop's own `turn_open` bookkeeping.
+                if let Some(running) = relay_turn_lifecycle(host, &session_id, &envelope).await {
                     turn_open = running;
-                    host.push_event_frame(session_status_frame(&session_id, running))
-                        .await;
                 }
                 match envelope.get("event").and_then(Value::as_str) {
                     // Refresh the control projections (context pressure,
                     // model selection, the queue) for this session now that
-                    // its turn settled with fresh usage.
+                    // its turn settled with fresh usage. The session-level
+                    // frames every client owes (the `running` flip, the row's
+                    // stamp, an error relay) went out with the relay above.
                     Some("turn.completed") | Some("turn.failed") => {
                         push_control_projection(host, &session_id).await;
-                        // The running flip above does not touch the list row's
-                        // `updatedAt`, and the client only re-pulls the list
-                        // on reconnect — so a turn that just ran must date
-                        // its row now, or the sidebar keeps showing the
-                        // session as it was before the turn.
-                        let updated_at_ms = turn_ended_at_ms(&envelope)
-                            .unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
-                        host.push_event_frame(session_activity_frame(
-                            &session_id,
-                            updated_at_ms,
-                        ))
-                        .await;
-                        // A turn that stopped on an error is the user's to
-                        // retry or abandon: the client's error relay and the
-                        // overview's 待介入 column read this session-level
-                        // emit, not the follow-only `turn/end` row.
-                        if super::mapper::turn_end_reason(envelope.pointer("/payload/turn"))
-                            == Some("error")
-                        {
-                            host.push_event_frame(session_error_frame(
-                                &session_id,
-                                &turn_error_message(&envelope),
-                            ))
-                            .await;
-                        }
-                        // The turn may have written files: the `@` index is
-                        // stale until the next walk.
-                        host.reference_index.invalidate();
                     }
                     // A queue drain starts turns no prompt of this bridge
                     // armed the watcher for; re-arm (a no-op while armed).
@@ -748,7 +763,9 @@ pub(super) async fn leave_plan(
 /// turn, a session no client follows) would leave the request invisible to
 /// every `$events` client, and the runtime's own timeout decides. One
 /// watcher per prompted session subscribes to the same tail and routes the
-/// waterfall lifecycle on its own.
+/// waterfall lifecycle on its own, and relays the turn lifecycle beside it
+/// ([`relay_turn_lifecycle`]): with the follow stream gone, this reader is
+/// the only one left to flip `running` off when the turn ends.
 ///
 /// Known limitation: the check-then-spawn window can arm two watchers for
 /// one session; pendings are keyed by runtime event id, cancels are
@@ -823,6 +840,7 @@ async fn watch_session_waterfalls(host: &HostState, session_id: &str) {
                 continue;
             };
             handle_waterfall_envelope(host, session_id, &envelope).await;
+            relay_turn_lifecycle(host, session_id, &envelope).await;
         }
     }
 }

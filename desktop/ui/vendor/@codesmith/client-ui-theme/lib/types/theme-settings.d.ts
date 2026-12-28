@@ -1,7 +1,7 @@
 /** Theme preferences stored in the Host user-settings document. */
 import z from '@codesmith/schemastery';
 /** Built-in preferences accepted at the registry and settings boundaries. */
-export declare const THEME_PREFERENCES: readonly ["light", "dark", "system", "catppuccin-mocha", "solarized-light"];
+export declare const THEME_PREFERENCES: readonly ["light", "dark", "system", "catppuccin-mocha", "solarized-light", "ubuntu-dark"];
 /** Settings namespace owned by the theme plugin. */
 export declare const THEME_SETTINGS_NAMESPACE = "ui-theme";
 /** Field carrying the selected built-in theme preference. */
@@ -19,10 +19,11 @@ export declare const THEME_COLOR_SCHEMES: {
     readonly system: "system";
     readonly "catppuccin-mocha": "dark";
     readonly "solarized-light": "light";
+    readonly "ubuntu-dark": "dark";
 };
 /** Alias-layer token overrides applied as inline variables over the base palette (`--dsw-alias-*`, `--dsw-specific-*`, menu fills, `--shiki-token-*`). */
 export type ThemePalette = Readonly<Record<string, string>>;
-export declare const THEME_PALETTES: Readonly<Record<"catppuccin-mocha" | "solarized-light", ThemePalette>>;
+export declare const THEME_PALETTES: Readonly<Record<"catppuccin-mocha" | "solarized-light" | "ubuntu-dark", ThemePalette>>;
 /** Default preference when the user-settings document has no override. */
 export declare const DEFAULT_PREFERENCE: ThemePreference;
 /** Smallest accepted content font size (px). */

@@ -34,7 +34,7 @@ type Cube = { id: ThemePreference; labelKey: ThemeKey } & (
 /**
  * Cube order and marks (figma 501:30015-30017: Light, Dark, System). A color
  * theme's swatch is its palette's brand over base: THEME_PALETTES in
- * theme-settings.ts is the color authority, these two gradients mirror it.
+ * theme-settings.ts is the color authority, these gradients mirror it.
  */
 const CUBES: readonly Cube[] = [
   { id: 'light', labelKey: 'appearance.light', Icon: IconLightOutlineMedium },
@@ -42,6 +42,7 @@ const CUBES: readonly Cube[] = [
   { id: 'system', labelKey: 'appearance.system', Icon: IconFollowsystemOutlineMedium },
   { id: 'catppuccin-mocha', labelKey: 'appearance.catppuccin-mocha', swatch: 'linear-gradient(135deg, #89b4fa 50%, #1e1e2e 50%)' },
   { id: 'solarized-light', labelKey: 'appearance.solarized-light', swatch: 'linear-gradient(135deg, #1e6fa8 50%, #fdf6e3 50%)' },
+  { id: 'ubuntu-dark', labelKey: 'appearance.ubuntu-dark', swatch: 'linear-gradient(135deg, #e95420 50%, #421134 50%)' },
 ]
 
 /**

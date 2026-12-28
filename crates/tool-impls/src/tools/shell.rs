@@ -733,11 +733,22 @@ impl ToolSpec for ExecShellTool {
             ToolCapability::ExecutesCode,
             ToolCapability::Sandboxable,
             ToolCapability::RequiresApproval,
+            ToolCapability::ReadOnlyByInput,
         ]
     }
 
     fn approval_requirement(&self) -> ApprovalRequirement {
         ApprovalRequirement::Required
+    }
+
+    /// Read-only for some inputs: the command-safety classifier's verdict
+    /// (`is_read_only_command` — every pipeline member a bare read-only
+    /// command, no redirect outside the benign sinks). A read-only child
+    /// (`explore`) runs only these, whatever the session posture would allow.
+    fn is_read_only_input(&self, input: &serde_json::Value, _context: &ToolContext) -> bool {
+        required_str(input, "command")
+            .map(|command| is_read_only_command(command))
+            .unwrap_or(false)
     }
 
     fn approval_requirement_for_input(

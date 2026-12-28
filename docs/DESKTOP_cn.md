@@ -438,9 +438,13 @@ fail-loud 并附构建指引；`[desktop] enabled = false` 显式退出。被拉
   客户端先按 vendored 包自带的预到达默认值（`completion`）渲染，随后才落定。
 - 通用设置文档还服务 `locale`（Language 行跨重启持久）、`ui-settings`
   （开发者工具；默认开启，恢复 Trajectory 标签、changed-files 卡片与脚本
-  HTML 预览）和 `permission`（下条的新会话默认值）。通用页自身的子面全部
-  可用：外观（浅色/深色/跟随系统，外加 Catppuccin Mocha 与 Solarized Light
-  两套配色——`theme-settings.ts` 里的 alias token 表，由同一个 presenter 应用；
+  HTML 预览）、紧随其后的「内置浏览器（实验性）」开关（`[features] browser`
+  开关，即无头 Chromium 的 `browser` 工具；取值经预设中心 `agentPresets/describe`
+  得到，拨动后由 `agentPresets/apply` 把显式键写入 config.toml，因此重启后
+  生效——开关旁有此提示）和 `permission`（下条的新会话默认值）。通用页自身的子面全部
+  可用：外观（浅色/深色/跟随系统，外加 Catppuccin Mocha、Solarized Light 与
+  Ubuntu Dark 三套配色——`theme-settings.ts` 里的 alias token 表，由同一个
+  presenter 应用；
   终端 ANSI 16 色仍为 xterm 默认）与排版、展开后的正文字体/代码字体/终端字体、
   工作步骤展示与
   收起、转录视图、语言、快捷键编辑器、繁忙发送行为、性能与用量详略。
@@ -869,8 +873,13 @@ fail-loud 并附构建指引；`[desktop] enabled = false` 显式退出。被拉
   要再点一次才消失）。检测不依赖客户端正在 follow 该会话：每次 prompt
   都为会话挂一个
   后台 watcher（线程事件流），自行把审批/问题浮出来；队列启动的 turn 会
-  重新挂上它。早于 watcher 的 prompt（外部 HTTP 客户端、重启前的 turn）
-  仍需要 follow 流才会浮现。
+  重新挂上它。同一个 watcher 还按 follow 循环的方式转播 turn 生命周期
+  （`api-session/status` 翻转、行时间戳 `api-session/activity`、
+  `api-session/error`）：没有客户端 follow 的会话 turn 结束时，全局概览里
+  它也会离开「运行中」列，而不是停到打开会话才翻成「已结束」；客户端对
+  已持有值的重复帧按 no-op 处理，被 follow 时两路各发一帧无害。早于
+  watcher 的 prompt（外部 HTTP 客户端、重启前的 turn）仍需要 follow 流
+  才会浮现。
 - 桌面会话遵循与所有宿主相同的 shell 规则——由线程的模式决定，没有对应的
   配置键：`agent` 会话有 shell，沙箱约束在工作区内的命令不弹审批卡直接
   运行；`workspace-write` 预设下对工作区内普通文件的写入

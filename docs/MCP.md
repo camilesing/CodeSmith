@@ -3,7 +3,7 @@
 codesmith can load additional tools via MCP (Model Context Protocol). MCP servers are either local stdio child processes that the REPL spawns, or remote servers reached over Streamable HTTP (with legacy SSE fallback), SSE, or WebSocket.
 
 Browsing note:
-- `web.run` is the canonical built-in browsing tool.
+- `web.run` is the canonical built-in browsing tool — the no-engine fetch-and-read default. `browser`, gated by the experimental `[features] browser` flag, is the real-engine tool: a headless Chromium this process drives (see [TOOL_SURFACE.md](TOOL_SURFACE.md)).
 - `web_search` remains available as a compatibility alias for older prompts and integrations.
 
 Server mode note:

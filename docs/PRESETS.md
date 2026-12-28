@@ -86,6 +86,7 @@ effective values):
 | features: `subagents` / `web_search` / `mcp` | off | on | on |
 | features: `subagent_fanout` (task-splitting and delegated-read prompt, nudge) | off | on | on |
 | features: `vision_model` / `knowledge_on_demand` / `agent_teams` / `coordinator_mode` | off | off | on |
+| features: `browser` (the headless-Chromium `browser` tool) | off | off | on |
 
 Never governed by any tier: safety keys (`yolo`, `approval_policy`,
 `sandbox_mode`), privacy opt-ins (`telemetry`), user content (prompts,

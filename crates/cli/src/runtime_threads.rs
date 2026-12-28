@@ -3113,8 +3113,10 @@ pub fn overlay_thread_with_session(thread: &mut ThreadRecord, meta: &SessionMeta
 /// History is read fresh from the session on every call, so there is no
 /// imported copy to go stale. `runtime` supplies the thread's runtime-only
 /// state, any turns the session does not hold yet — an in-flight turn, or one
-/// whose write-back failed — and the durable tool items that restore results
-/// micro-compaction cleared out of the transcript.
+/// whose write-back failed — the durable tool items that restore results
+/// micro-compaction cleared out of the transcript, and how each written-back
+/// turn ended (status, error, end reason), a fact the transcript does not
+/// record.
 pub fn project_saved_session_detail(
     session: &SavedSession,
     runtime: Option<ThreadDetail>,
@@ -3324,9 +3326,30 @@ pub fn project_saved_session_detail(
             })
             .map(|turn| turn.id.clone())
             .collect();
+        // A written-back turn's messages are in the session, but the session
+        // has no record of how the turn ended: a failed, interrupted or
+        // token-cut turn read as completed on replay. Stamp the runtime's
+        // outcome onto the projected turn with the same prompt — both
+        // summaries are `summarize_text(prompt)`, and equal prompts pair in
+        // order. The transcript keeps owning the content (items, timing,
+        // usage); a runtime turn whose prompt the session does not hold stays
+        // dropped as before.
+        let projected_len = turns.len();
+        let mut stamped = HashSet::new();
         for turn in runtime.turns {
             if live.contains(&turn.id) {
                 turns.push(turn);
+                continue;
+            }
+            let target = turns[..projected_len]
+                .iter_mut()
+                .filter(|projected| !stamped.contains(&projected.id))
+                .find(|projected| projected.input_summary == turn.input_summary);
+            if let Some(projected) = target {
+                stamped.insert(projected.id.clone());
+                projected.status = turn.status;
+                projected.error = turn.error;
+                projected.end_reason = turn.end_reason;
             }
         }
         for item in runtime.items {
@@ -7222,6 +7245,88 @@ Replaced 1 occurrence in frontend/src/views/system/semantic/SuggestionPanel.vue"
             "the summary carries the restored result: {}",
             edit.summary
         );
+    }
+
+    /// A written-back turn's messages are in the session, but the session has
+    /// no record of how the turn ended, and the projection stamped every
+    /// transcript turn `completed`: a turn the runtime closed as `failed`
+    /// lost its error on reopen, so the transcript showed no failure while
+    /// the overview filed the session under 待介入 from the live envelope
+    /// (desktop: `thr_0dc9dace`, a reasoning repetition loop).
+    #[test]
+    fn saved_session_projection_keeps_a_written_back_turns_outcome() {
+        let messages = vec![
+            Message {
+                role: "user".to_string(),
+                content: vec![ContentBlock::Text {
+                    text: "fix the panel".to_string(),
+                    cache_control: None,
+                }],
+            },
+            Message {
+                role: "assistant".to_string(),
+                content: vec![ContentBlock::Text {
+                    text: "working on it".to_string(),
+                    cache_control: None,
+                }],
+            },
+        ];
+        let session = codesmith_session::store::create_saved_session_with_id_and_mode(
+            "sess_failed".to_string(),
+            &messages,
+            "test-model",
+            std::path::Path::new("/tmp/projected"),
+            0,
+            None,
+            Some("agent"),
+        );
+        // Ended before the session's last write-back: not live, so the
+        // projection reads the turn from the transcript.
+        let ended = session.metadata.updated_at - chrono::Duration::seconds(1);
+        let error = "reasoning repetition loop: the last 256 bytes of reasoning recurred 8+ times within 64 KiB; aborting the stream";
+        let runtime = ThreadDetail {
+            thread: sample_thread("sess_failed"),
+            turns: vec![TurnRecord {
+                schema_version: CURRENT_RUNTIME_SCHEMA_VERSION,
+                id: "turn_failed".to_string(),
+                thread_id: "sess_failed".to_string(),
+                status: RuntimeTurnStatus::Failed,
+                input_summary: summarize_text("fix the panel", SUMMARY_LIMIT),
+                created_at: ended,
+                started_at: Some(ended),
+                ended_at: Some(ended),
+                duration_ms: Some(1_668_666),
+                usage: None,
+                error: Some(error.to_string()),
+                end_reason: None,
+                item_ids: Vec::new(),
+                steer_count: 0,
+                tool_catalog: None,
+                base_url: None,
+                model: None,
+            }],
+            items: Vec::new(),
+            queue: Vec::new(),
+            latest_seq: 0,
+            turn_usages: Vec::new(),
+        };
+
+        let detail = project_saved_session_detail(&session, Some(runtime));
+
+        assert_eq!(
+            detail.turns.len(),
+            1,
+            "the written-back turn is not re-added as live"
+        );
+        let turn = &detail.turns[0];
+        assert!(
+            turn.id.starts_with("turn_sr_"),
+            "the transcript's own turn, stamped: {}",
+            turn.id
+        );
+        assert_eq!(turn.status, RuntimeTurnStatus::Failed);
+        assert_eq!(turn.error.as_deref(), Some(error));
+        assert!(turn.usage.is_none(), "usage stays on the session ledger");
     }
 
     /// The engine frames every prompt as [`<turn_meta>` envelope, prompt text]

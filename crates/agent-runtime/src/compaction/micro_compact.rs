@@ -3,6 +3,13 @@
 //! Clears content from old tool results (file reads, shell output, grep, etc.)
 //! while preserving message structure. Triggered by time gaps (>=60 min since
 //! last assistant message) or byte thresholds. Not triggered in subagents.
+//!
+//! What a pass never clears (ZCode's keep-recent posture): the live round —
+//! results the model has not answered yet — and the `keep_recent_rounds`
+//! most recent completed rounds ([`protect_from`]). Clearing the live round
+//! showed the model "[tool result cleared]" for reads it had just made, and
+//! it routed its reads through sub-agents (which never micro-compact) to
+//! dodge the sweep (thr_b0b8a77d: 53 cleared results, 8 children).
 
 use std::time::Instant;
 
@@ -47,6 +54,10 @@ const EARLIER_CLEARED_PLACEHOLDER: &str =
     "[result cleared by an earlier CodeSmith version; re-run the tool to see it again]";
 /// Compiled fallback for the time trigger (60-minute threshold).
 const DEFAULT_TIME_TRIGGER_GAP_SECS: u64 = 3600;
+/// Compiled fallback for the keep-recent window (ZCode's
+/// `DEFAULT_MICROCOMPACT_KEEP_RECENT_TOOL_RESULTS`): the most recent
+/// completed rounds a pass leaves intact on top of the live round.
+pub const DEFAULT_KEEP_RECENT_ROUNDS: usize = 5;
 
 /// The effective compact-policy knobs (published policy → compiled
 /// fallbacks). Cached per call — callers read fields directly.
@@ -88,6 +99,12 @@ pub(crate) fn policy_read() -> CompactPolicyKnobs {
             0,
             64 * 1024,
         ),
+        keep_recent_rounds: codesmith_agent::policy::policy_usize(
+            codesmith_agent::policy::PolicyKind::CompactPolicy,
+            "keep_recent_rounds",
+            DEFAULT_KEEP_RECENT_ROUNDS,
+            64,
+        ),
     }
 }
 
@@ -106,6 +123,11 @@ pub(crate) struct CompactPolicyKnobs {
     /// (`register_sweep_rule`) carry their own replacement parameters.
     pub keep_head_chars: usize,
     pub keep_tail_chars: usize,
+    /// The keep-recent window's width: completed rounds (an assistant
+    /// tool-use message plus the results answering it) a cadence pass never
+    /// clears, newest first, on top of the always-kept live round. The
+    /// engine owns the window ([`protect_from`]); this knob is its width.
+    pub keep_recent_rounds: usize,
 }
 
 /// Per-session micro-compaction state.
@@ -229,7 +251,13 @@ fn compiled_builtin_rule() -> ResolvedSweepRule {
     let knobs = policy_read();
     ResolvedSweepRule {
         label: "builtin".to_string(),
-        eligible: Box::new(|view| is_micro_compactable_tool(view.tool)),
+        // Errors and media results are never cleared (ZCode's
+        // `clearErrorResults = false` and media guard): a failure line is
+        // what the next turn reasons from, and an image cannot be re-read
+        // from a placeholder.
+        eligible: Box::new(|view| {
+            is_micro_compactable_tool(view.tool) && !view.is_error && !view.has_media
+        }),
         placeholder: knobs.cleared_placeholder,
         keep_head_chars: knobs.keep_head_chars,
         keep_tail_chars: knobs.keep_tail_chars,
@@ -241,15 +269,20 @@ fn compiled_builtin_rule() -> ResolvedSweepRule {
 /// compiled builtin rule always answers last, so behavior without mods is
 /// byte-for-byte the pre-seam pass.
 ///
-/// Known limitation: the builtin rule does not look at `in_live_round` —
-/// under its own time/byte cadence it clears live-round results too (the
-/// pre-seam behavior). A pass fired only by a script rule's presence must
-/// therefore run [`SweepRules::without_builtin`].
+/// A pass fired only by a script rule's presence must run
+/// [`SweepRules::without_builtin`]. What no rule may clear — the live round
+/// and the `keep_recent_rounds` most recent completed rounds — is decided
+/// before dispatch ([`protect_from`]): engine policy, binding on scripts.
 pub struct SweepRules {
     script_rules: Vec<ResolvedSweepRule>,
     builtin_rule: ResolvedSweepRule,
     /// Whether the builtin rule answers last in this pass's dispatch.
     builtin_participates: bool,
+    /// Completed rounds a pass leaves intact, newest first (the live round
+    /// is always intact). Seeded from the `compact-policy` knob; an
+    /// overflow-recovery pass narrows it to 0 ([`Self::keeping_recent_rounds`])
+    /// since the cascade's next steps are dearer than old results.
+    keep_recent_rounds: usize,
 }
 
 impl Default for SweepRules {
@@ -297,6 +330,7 @@ impl SweepRules {
             script_rules,
             builtin_rule: compiled_builtin_rule(),
             builtin_participates: true,
+            keep_recent_rounds: policy_read().keep_recent_rounds,
         }
     }
 
@@ -307,14 +341,23 @@ impl SweepRules {
             script_rules: Vec::new(),
             builtin_rule: compiled_builtin_rule(),
             builtin_participates: true,
+            keep_recent_rounds: policy_read().keep_recent_rounds,
         }
+    }
+
+    /// Narrow the keep window. An overflow-recovery pass runs with `0` —
+    /// every completed round clearable, the live round still not.
+    #[must_use]
+    pub fn keeping_recent_rounds(mut self, rounds: usize) -> Self {
+        self.keep_recent_rounds = rounds;
+        self
     }
 
     /// The dispatch for a pass fired by a script rule's presence alone:
     /// script rules only. The builtin rule keeps its own time/byte cadence
     /// ([`builtin_cadence_due`]) — riding a presence-fired pass it would
-    /// clear every compactable result, the live round included, on each
-    /// step a script rule has a claim.
+    /// clear every compactable result past the keep window on each step a
+    /// script rule has a claim.
     #[must_use]
     pub fn without_builtin(mut self) -> Self {
         self.builtin_participates = false;
@@ -350,13 +393,10 @@ impl SweepRules {
         }
         let tool_use_names = collect_tool_use_names(messages);
         let builtin_placeholder = policy_read().cleared_placeholder;
-        let live_from = messages
-            .iter()
-            .rposition(|m| m.role == "assistant")
-            .map_or(0, |idx| idx + 1);
+        let from = protect_from(messages, self.keep_recent_rounds);
         messages
             .iter()
-            .take(live_from)
+            .take(from)
             .flat_map(|msg| msg.content.iter())
             .any(|block| {
                 sweep_decision_for(
@@ -415,9 +455,10 @@ fn sweep_view_of<'a>(
 /// Triggers when:
 /// 1. Time trigger: >=60 minutes since last assistant message
 /// 2. Cache trigger: accumulated bytes_cleared exceeds threshold
-/// 3. Enough compactable bytes to clear, OR any loaded sweep rule claims
-///    a completed-round result (loading a rule switches the cadence — no
-///    host knob gates it).
+/// 3. Enough CLEARABLE bytes — compactable results beyond the keep window
+///    ([`protect_from`]) that a rule would claim — OR any loaded sweep rule
+///    claims such a result (loading a rule switches the cadence — no host
+///    knob gates it).
 ///
 /// Does NOT trigger in subagents (is_subagent=true).
 pub fn should_trigger_micro_compact(
@@ -429,7 +470,7 @@ pub fn should_trigger_micro_compact(
     if is_subagent {
         return false;
     }
-    builtin_cadence_due(messages, state) || sweep.any_script_rule_claims(messages, state)
+    builtin_cadence_due(messages, state, sweep) || sweep.any_script_rule_claims(messages, state)
 }
 
 /// Whether the time trigger fires: at least `gap_secs` since the last
@@ -445,7 +486,11 @@ fn time_gap_due(last_at: Option<Instant>, now: Instant, gap_secs: u64) -> bool {
 /// [`should_trigger_micro_compact`], without the script-rule presence
 /// lane. A pass that fires while this is `false` was fired by a script
 /// rule alone and must dispatch [`SweepRules::without_builtin`].
-pub fn builtin_cadence_due(messages: &[Message], state: &MicroCompactState) -> bool {
+pub fn builtin_cadence_due(
+    messages: &[Message],
+    state: &MicroCompactState,
+    sweep: &SweepRules,
+) -> bool {
     // Time trigger: large gap since last assistant message means cache is stale.
     if time_gap_due(
         state.last_assistant_message_at,
@@ -460,64 +505,79 @@ pub fn builtin_cadence_due(messages: &[Message], state: &MicroCompactState) -> b
         return true;
     }
 
-    // Check if there are enough micro-compactable tool results to warrant clearing.
-    let compactable_count = count_compactable_tool_results(messages);
-    compactable_count > 0 && estimate_compactable_bytes(messages) >= state.cache_trigger_threshold
+    // Enough clearable bytes to warrant a pass. Measured past the keep
+    // window: compactable bytes inside it would trip the trigger on every
+    // step for a pass that has nothing to do.
+    estimate_clearable_bytes(messages, state, sweep) >= state.cache_trigger_threshold
 }
 
-/// Count how many tool results in messages are from micro-compactable tools.
-fn count_compactable_tool_results(messages: &[Message]) -> usize {
-    let tool_use_names = collect_tool_use_names(messages);
-
-    messages
-        .iter()
-        .flat_map(|msg| msg.content.iter())
-        .filter(|block| {
-            if let ContentBlock::ToolResult { tool_use_id, .. } = block {
-                tool_use_names
-                    .get(tool_use_id)
-                    .is_some_and(|name| is_micro_compactable_tool(name))
-            } else {
-                false
+/// The first message index a pass may clear. Everything at or after it is the
+/// model's unread or still-fresh input and stays intact, whatever a rule
+/// says:
+///
+/// - the live round: at/after the last assistant message, i.e. results the
+///   model has not answered yet;
+/// - the `keep_recent_rounds` most recent completed rounds (a round = an
+///   assistant message carrying tool-use blocks plus the results answering
+///   it), ZCode's `keepRecentToolResults`. Fewer completed rounds than the
+///   window protects the whole completed region.
+///
+/// Engine policy ("what to keep"), so it binds script rules too; a rule's
+/// `in_live_round` view field stays for finer decisions on what does reach
+/// dispatch.
+fn protect_from(messages: &[Message], keep_recent_rounds: usize) -> usize {
+    let last_assistant = messages.iter().rposition(|m| m.role == "assistant");
+    let live_from = last_assistant.map_or(0, |idx| idx + 1);
+    if keep_recent_rounds == 0 {
+        return live_from;
+    }
+    // The last assistant message opens the live round (its results follow
+    // it); completed rounds open at earlier assistant tool-use messages.
+    let completed_until = last_assistant.unwrap_or(0);
+    let mut starts_seen = 0usize;
+    for idx in (0..completed_until).rev() {
+        let round_start = messages[idx].role == "assistant"
+            && messages[idx]
+                .content
+                .iter()
+                .any(|block| matches!(block, ContentBlock::ToolUse { .. }));
+        if round_start {
+            starts_seen += 1;
+            if starts_seen == keep_recent_rounds {
+                return idx;
             }
-        })
-        .count()
+        }
+    }
+    0
 }
 
-/// Estimate total bytes in micro-compactable tool results.
-fn estimate_compactable_bytes(messages: &[Message]) -> usize {
+/// Estimate the bytes a pass would clear now: for every tool result before
+/// [`protect_from`], the same decision the pass makes (already-cleared,
+/// too-small, error, media and unclaimed results count zero), summed.
+fn estimate_clearable_bytes(
+    messages: &[Message],
+    state: &MicroCompactState,
+    sweep: &SweepRules,
+) -> usize {
     let tool_use_names = collect_tool_use_names(messages);
-
+    let builtin_placeholder = policy_read().cleared_placeholder;
+    let from = protect_from(messages, sweep.keep_recent_rounds);
     messages
         .iter()
+        .take(from)
         .flat_map(|msg| msg.content.iter())
         .filter_map(|block| {
-            if let ContentBlock::ToolResult {
-                tool_use_id,
-                content,
-                content_blocks,
-                ..
-            } = block
-            {
-                if tool_use_names
-                    .get(tool_use_id)
-                    .is_some_and(|name| is_micro_compactable_tool(name))
-                {
-                    // The payload can live in `content_blocks` with `content`
-                    // as a short fallback — size both, or large structured
-                    // results look uncompactable here and under-trigger.
-                    let blocks_len = content_blocks
-                        .as_ref()
-                        .and_then(|b| serde_json::to_string(b).ok())
-                        .map_or(0, |s| s.len());
-                    Some(content.len() + blocks_len)
-                } else {
-                    None
-                }
-            } else {
-                None
-            }
+            sweep_decision_for(
+                block,
+                &tool_use_names,
+                false,
+                state,
+                &builtin_placeholder,
+                sweep,
+                false,
+            )
         })
+        .map(|(_, _, saved)| saved)
         .sum()
 }
 
@@ -616,20 +676,20 @@ pub fn micro_compact_messages(
 ) -> usize {
     let tool_use_names = collect_tool_use_names(messages);
     let builtin_placeholder = policy_read().cleared_placeholder;
-    let live_from = messages
-        .iter()
-        .rposition(|m| m.role == "assistant")
-        .map_or(0, |idx| idx + 1);
+    let from = protect_from(messages, sweep.keep_recent_rounds);
     let mut bytes_cleared = 0usize;
 
     for (msg_idx, msg) in messages.iter_mut().enumerate() {
+        if msg_idx >= from {
+            break; // the live round and the keep window are never targets
+        }
         for block in msg.content.iter_mut() {
             // Decide (read-only borrow), then execute (mutable) — the
             // split keeps the borrow checker and the dispatch honest.
             let Some((tool_use_id, replacement, saved)) = sweep_decision_for(
                 block,
                 &tool_use_names,
-                msg_idx >= live_from,
+                false,
                 state,
                 &builtin_placeholder,
                 sweep,
@@ -700,6 +760,286 @@ mod tests {
         }
     }
 
+    /// One COMPLETED round: an assistant tool-use and the result that
+    /// answers it.
+    fn completed_round(id: &str, tool: &str, result: &str, is_error: Option<bool>) -> Vec<Message> {
+        vec![
+            tool_use_msg(id, tool, json!({})),
+            Message {
+                role: "user".to_string(),
+                content: vec![ContentBlock::ToolResult {
+                    tool_use_id: id.to_string(),
+                    content: result.to_string(),
+                    is_error,
+                    content_blocks: None,
+                }],
+            },
+        ]
+    }
+
+    fn result_at(messages: &[Message], idx: usize) -> String {
+        match &messages[idx].content[0] {
+            ContentBlock::ToolResult { content, .. } => content.clone(),
+            other => panic!("expected tool result at {idx}, got {other:?}"),
+        }
+    }
+
+    /// Regression (thr_b0b8a77d): the pre-request pass cleared the LIVE
+    /// round — results the model had just asked for and not yet answered —
+    /// so every fresh read came back "[tool result cleared]" and the model
+    /// worked around it by routing reads through sub-agents (which never
+    /// micro-compact). The live round is never a target.
+    #[test]
+    fn live_round_results_are_never_cleared() {
+        let _guard = policy_test_lock();
+        // Four reads in one live round, 20 KB each: 80 KB of compactable
+        // bytes trips the 32 KB byte trigger.
+        let mut messages = vec![msg("user", "fix the logo")];
+        messages.push(Message {
+            role: "assistant".to_string(),
+            content: (0..4)
+                .map(|i| ContentBlock::ToolUse {
+                    id: format!("r{i}"),
+                    name: "read_file".to_string(),
+                    input: json!({ "path": format!("f{i}") }),
+                    caller: None,
+                })
+                .collect(),
+        });
+        for i in 0..4 {
+            messages.push(tool_result_msg(&format!("r{i}"), &"x".repeat(20 * 1024)));
+        }
+        let mut state = MicroCompactState::default();
+        let sweep = SweepRules::compiled();
+        // 80 KB compactable, none of it clearable: the trigger measures what
+        // a pass could clear, and a direct pass is a no-op — the live round
+        // is the model's unread input.
+        assert!(!should_trigger_micro_compact(
+            &messages, &state, false, &sweep
+        ));
+
+        let cleared = micro_compact_messages(&mut messages, &mut state, &sweep);
+        assert_eq!(cleared, 0, "the live round is the model's unread input");
+        for i in 0..4 {
+            assert_eq!(
+                result_at(&messages, 2 + i).len(),
+                20 * 1024,
+                "read {i} intact"
+            );
+        }
+        assert!(state.cleared_tool_ids.is_empty());
+    }
+
+    /// The builtin rule never clears error or media results (ZCode's
+    /// `clearErrorResults = false` and media guard): a failure line is what
+    /// the next turn reasons from, and an image cannot be re-read from a
+    /// placeholder. Seeded six rounds deep so the keep window is no shield —
+    /// only the rule's own eligibility stands between them and a clear.
+    #[test]
+    fn builtin_rule_leaves_error_and_media_results_intact() {
+        let _guard = policy_test_lock();
+        let failing = format!("error: pattern invalid\n{}", "context ".repeat(2000));
+        let mut messages = vec![
+            msg("user", "go"),
+            tool_use_msg("e1", "exec_shell", json!({ "command": "make" })),
+            Message {
+                role: "user".to_string(),
+                content: vec![ContentBlock::ToolResult {
+                    tool_use_id: "e1".to_string(),
+                    content: failing.clone(),
+                    is_error: Some(true),
+                    content_blocks: None,
+                }],
+            },
+            tool_use_msg("m1", "read_file", json!({ "path": "shot.png" })),
+            Message {
+                role: "user".to_string(),
+                content: vec![ContentBlock::ToolResult {
+                    tool_use_id: "m1".to_string(),
+                    content: "see image".to_string(),
+                    is_error: None,
+                    content_blocks: Some(vec![json!({
+                        "type": "image",
+                        "data": "x".repeat(4096),
+                    })]),
+                }],
+            },
+        ];
+        for i in 0..6 {
+            messages.extend(completed_round(
+                &format!("s{i}"),
+                "grep_files",
+                &"hit ".repeat(50),
+                None,
+            ));
+        }
+        messages.push(msg("assistant", "done"));
+
+        let mut state = MicroCompactState::default();
+        let cleared = micro_compact_messages(&mut messages, &mut state, &SweepRules::compiled());
+        // The first small round is beyond the window and still clears — the
+        // pass ran; the error and the media result are what it refused.
+        assert!(cleared > 0, "an old uneventful round still clears");
+        assert_eq!(result_at(&messages, 2), failing, "error result intact");
+        let ContentBlock::ToolResult {
+            content,
+            content_blocks,
+            ..
+        } = &messages[4].content[0]
+        else {
+            panic!("expected tool result");
+        };
+        assert_eq!(content, "see image", "media result intact");
+        assert!(content_blocks.is_some(), "media blocks not dropped");
+        assert!(!state.cleared_tool_ids.contains("e1"));
+        assert!(!state.cleared_tool_ids.contains("m1"));
+    }
+
+    /// ZCode's keep window: the `keep_recent_rounds` most recent COMPLETED
+    /// rounds stay readable; only rounds older than that clear.
+    #[test]
+    fn keep_recent_rounds_protects_the_latest_completed_rounds() {
+        let _guard = policy_test_lock();
+        let mut messages = vec![msg("user", "go")];
+        for i in 0..7 {
+            messages.extend(completed_round(
+                &format!("r{i}"),
+                "read_file",
+                &"x".repeat(2048),
+                None,
+            ));
+        }
+        messages.push(msg("assistant", "done"));
+
+        let mut state = MicroCompactState::default();
+        let cleared = micro_compact_messages(
+            &mut messages,
+            &mut state,
+            &SweepRules::compiled().keeping_recent_rounds(2),
+        );
+        assert!(cleared > 0);
+        // user(0), then round i at 1 + 2i (tool_use) and 2 + 2i (result).
+        for i in 0..7 {
+            let content = result_at(&messages, 2 + 2 * i);
+            if i < 5 {
+                assert_eq!(
+                    content, DEFAULT_CLEARED_PLACEHOLDER,
+                    "round {i} is past the window"
+                );
+            } else {
+                assert_eq!(content.len(), 2048, "round {i} is inside the window");
+            }
+        }
+        assert_eq!(state.cleared_tool_ids.len(), 5);
+    }
+
+    /// The byte trigger asks what a pass could clear — bytes beyond the keep
+    /// window — so compactable bytes that all sit inside the window (or in
+    /// the live round) do not trip it step after step for a pass with
+    /// nothing to do.
+    #[test]
+    fn trigger_counts_only_bytes_beyond_the_keep_window() {
+        use codesmith_agent::policy::{PolicyKind, clear_published_policies, publish_policies};
+        use std::collections::HashMap;
+        let _guard = policy_test_lock();
+        let mut messages = vec![msg("user", "go")];
+        for i in 0..3 {
+            messages.extend(completed_round(
+                &format!("r{i}"),
+                "read_file",
+                &"x".repeat(20 * 1024),
+                None,
+            ));
+        }
+        messages.push(msg("assistant", "done"));
+        // 60 KB compactable, every byte of it inside the default 5-round
+        // window — not clearable, so the 32 KB trigger stays quiet.
+        let state = MicroCompactState::default();
+        let sweep = SweepRules::compiled();
+        assert!(!builtin_cadence_due(&messages, &state, &sweep));
+        assert!(!should_trigger_micro_compact(
+            &messages, &state, false, &sweep
+        ));
+
+        // Narrow the window to one round: the two oldest rounds (40 KB) are
+        // clearable and the trigger fires.
+        let mut set = HashMap::new();
+        set.insert(
+            PolicyKind::CompactPolicy,
+            serde_json::json!({ "keep_recent_rounds": 1 }),
+        );
+        publish_policies(set);
+        let sweep = SweepRules::compiled();
+        assert_eq!(sweep.keep_recent_rounds, 1);
+        assert!(builtin_cadence_due(&messages, &state, &sweep));
+        // A fresh live round on top adds compactable but not clearable bytes:
+        // the trigger was already due, and a second live-only transcript
+        // is not.
+        messages.extend(completed_round(
+            "live",
+            "read_file",
+            &"y".repeat(40 * 1024),
+            None,
+        ));
+        assert_eq!(
+            estimate_clearable_bytes(&messages, &state, &sweep),
+            2 * (20 * 1024 - DEFAULT_CLEARED_PLACEHOLDER.len()),
+            "the live round's 40 KB is not counted"
+        );
+        clear_published_policies();
+    }
+
+    /// An overflow-recovery pass narrows the window to 0 — every completed
+    /// round clearable — but the live round is still the model's unread input.
+    #[test]
+    fn emergency_keep_zero_still_protects_the_live_round() {
+        let _guard = policy_test_lock();
+        let mut messages = vec![
+            msg("user", "go"),
+            tool_use_msg("old", "read_file", json!({})),
+            tool_result_msg("old", &"x".repeat(40 * 1024)),
+            msg("assistant", "seen"),
+            tool_use_msg("live", "read_file", json!({})),
+            tool_result_msg("live", &"y".repeat(40 * 1024)),
+        ];
+        let mut state = MicroCompactState::default();
+        let cleared = micro_compact_messages(
+            &mut messages,
+            &mut state,
+            &SweepRules::compiled().keeping_recent_rounds(0),
+        );
+        assert!(cleared > 0);
+        assert_eq!(result_at(&messages, 2), DEFAULT_CLEARED_PLACEHOLDER);
+        assert_eq!(
+            result_at(&messages, 5).len(),
+            40 * 1024,
+            "live round intact"
+        );
+        assert_eq!(state.cleared_tool_ids.len(), 1);
+    }
+
+    /// The window width is a `compact-policy` knob: compiled default 5, a
+    /// published override wins.
+    #[test]
+    fn keep_recent_rounds_reads_the_published_policy() {
+        use codesmith_agent::policy::{PolicyKind, clear_published_policies, publish_policies};
+        use std::collections::HashMap;
+        let _guard = policy_test_lock();
+        assert_eq!(policy_read().keep_recent_rounds, DEFAULT_KEEP_RECENT_ROUNDS);
+        assert_eq!(
+            SweepRules::compiled().keep_recent_rounds,
+            DEFAULT_KEEP_RECENT_ROUNDS
+        );
+        let mut set = HashMap::new();
+        set.insert(
+            PolicyKind::CompactPolicy,
+            serde_json::json!({ "keep_recent_rounds": 1 }),
+        );
+        publish_policies(set);
+        assert_eq!(SweepRules::compiled().keep_recent_rounds, 1);
+        clear_published_policies();
+    }
+
     #[test]
     fn trigger_does_not_latch_after_a_pass_and_drift_does_not_reclear() {
         let _guard = policy_test_lock();
@@ -709,12 +1049,17 @@ mod tests {
         let mut messages = vec![
             tool_use_msg("c1", "file_read", json!({"path": "a"})),
             tool_result_msg("c1", &"x".repeat(64 * 1024)),
+            msg("assistant", "done"),
         ];
         let mut state = MicroCompactState {
             cache_trigger_threshold: 1024,
             ..MicroCompactState::default()
         };
-        let first = micro_compact_messages(&mut messages, &mut state, &SweepRules::compiled());
+        let first = micro_compact_messages(
+            &mut messages,
+            &mut state,
+            &SweepRules::compiled().keeping_recent_rounds(0),
+        );
         assert!(first > 0);
         assert_eq!(state.bytes_cleared, first);
 
@@ -727,7 +1072,11 @@ mod tests {
                 "[result cleared by an earlier CodeSmith version; re-run the tool to see it again]"
                     .to_string();
         }
-        let second = micro_compact_messages(&mut messages, &mut state, &SweepRules::compiled());
+        let second = micro_compact_messages(
+            &mut messages,
+            &mut state,
+            &SweepRules::compiled().keeping_recent_rounds(0),
+        );
         assert_eq!(second, 0, "already-cleared id must not re-clear on drift");
         // bytes_cleared reflects the (empty) latest pass — the trigger
         // re-arms instead of latching.
@@ -834,7 +1183,9 @@ mod tests {
         .expect("elide-uneventful compiles");
         let runner = codesmith_extensions::ExtensionRunner::new();
         runner.retain_mod(std::sync::Arc::new(m));
-        SweepRules::from_runner(Some(&std::sync::Arc::new(runner)))
+        // One-round fixtures: the window is closed so the rule, not the
+        // window, decides.
+        SweepRules::from_runner(Some(&std::sync::Arc::new(runner))).keeping_recent_rounds(0)
     }
 
     /// A state whose byte lane stays quiet, so only a script rule's
@@ -909,6 +1260,7 @@ mod tests {
         let _guard = policy_test_lock();
         let (sweep, _) = elision_sweep();
 
+        let failing = format!("error: pattern invalid\n{}", "context ".repeat(40));
         let mut messages = vec![
             tool_use_msg("t1", "grep", serde_json::json!({})),
             tool_result_msg("t1", &"hit ".repeat(200)),
@@ -917,7 +1269,7 @@ mod tests {
                 role: "user".to_string(),
                 content: vec![ContentBlock::ToolResult {
                     tool_use_id: "t2".into(),
-                    content: format!("error: pattern invalid\n{}", "context ".repeat(40)),
+                    content: failing.clone(),
                     is_error: Some(true),
                     content_blocks: None,
                 }],
@@ -934,7 +1286,9 @@ mod tests {
         let ContentBlock::ToolResult { content, .. } = &messages[3].content[0] else {
             panic!("expected tool result");
         };
-        assert_eq!(content, "[tool result cleared for context economy]");
+        // The script rule refuses errors and the builtin rule — which the
+        // dispatch falls through to — refuses them too.
+        assert_eq!(content, &failing, "error results survive the builtin rule");
 
         codesmith_agent::policy::clear_published_policies();
     }
@@ -957,7 +1311,7 @@ mod tests {
         ];
         assert!(should_trigger_micro_compact(&messages, &st, false, &sweep));
         assert!(
-            !builtin_cadence_due(&messages, &st),
+            !builtin_cadence_due(&messages, &st, &sweep),
             "only the script rule's presence fired"
         );
 
@@ -1035,8 +1389,8 @@ mod tests {
             ..MicroCompactState::default()
         };
         publish_policies(set);
-        let fresh_due = builtin_cadence_due(&messages, &fresh);
-        let recorded_due = builtin_cadence_due(&messages, &recorded);
+        let fresh_due = builtin_cadence_due(&messages, &fresh, &SweepRules::compiled());
+        let recorded_due = builtin_cadence_due(&messages, &recorded, &SweepRules::compiled());
         codesmith_agent::policy::clear_published_policies();
         assert!(!fresh_due, "no timestamp, no time trigger");
         assert!(recorded_due, "a recorded timestamp makes the lane due");
@@ -1053,7 +1407,11 @@ mod tests {
         ];
         let mut state = MicroCompactState::default();
 
-        let cleared = micro_compact_messages(&mut messages, &mut state, &SweepRules::compiled());
+        let cleared = micro_compact_messages(
+            &mut messages,
+            &mut state,
+            &SweepRules::compiled().keeping_recent_rounds(0),
+        );
 
         assert!(cleared > 0);
         let ContentBlock::ToolResult { content, .. } = &messages[1].content[0] else {
@@ -1143,13 +1501,17 @@ mod tests {
                 }],
             },
         ];
+        // A trailing assistant closes the round; the window is shut so the
+        // blocks, not the window, are under test.
+        messages.push(msg("assistant", "seen"));
+        let sweep = SweepRules::compiled().keeping_recent_rounds(0);
         assert!(
-            estimate_compactable_bytes(&messages) >= 4096,
-            "estimate must count content_blocks bytes"
+            estimate_clearable_bytes(&messages, &MicroCompactState::default(), &sweep) >= 4_000,
+            "estimate must count content_blocks bytes (net of the placeholder)"
         );
 
         let mut state = MicroCompactState::default();
-        let cleared = micro_compact_messages(&mut messages, &mut state, &SweepRules::compiled());
+        let cleared = micro_compact_messages(&mut messages, &mut state, &sweep);
         // 4KB of blocks minus the ~42-char placeholder still clears >4KB.
         assert!(cleared >= 4_000, "cleared bytes must include the blocks");
         let ContentBlock::ToolResult {
@@ -1178,6 +1540,7 @@ mod tests {
                 "cache_trigger_threshold": 1,
                 "micro_compactable_tools": ["custom_tool"],
                 "cleared_placeholder": "[gone]",
+                "keep_recent_rounds": 0,
             }),
         );
         publish_policies(set);
@@ -1203,6 +1566,7 @@ mod tests {
                     content_blocks: None,
                 }],
             },
+            msg("assistant", "seen"),
         ];
         let mut st = MicroCompactState::default();
         let cleared = micro_compact_messages(&mut messages, &mut st, &SweepRules::compiled());
@@ -1234,6 +1598,7 @@ mod tests {
                 "cleared_placeholder": "[cleared]",
                 "keep_head_chars": 10,
                 "keep_tail_chars": 5,
+                "keep_recent_rounds": 0,
             }),
         );
         publish_policies(set);
@@ -1251,6 +1616,7 @@ mod tests {
                     content_blocks: None,
                 }],
             },
+            msg("assistant", "seen"),
         ];
         let mut st = MicroCompactState::default();
         let cleared = micro_compact_messages(&mut messages, &mut st, &SweepRules::compiled());

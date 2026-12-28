@@ -31,6 +31,10 @@ shlex = "1.3.0"
 similar = "2"
 thiserror.workspace = true
 tokio.workspace = true
+# The `browser` tool's DevTools client: a plain `ws://` connection to the
+# Chromium it launches (already a workspace dependency; no new crate).
+futures-util.workspace = true
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect"] }
 tracing.workspace = true
 uuid.workspace = true
 toml.workspace = true

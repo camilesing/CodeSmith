@@ -147,6 +147,7 @@ const FEATURE_KEYS: &[&str] = &[
     "coordinator_mode",
     "file_freshness",
     "subagent_fanout",
+    "browser",
 ];
 
 pub fn catalog() -> &'static [CatalogKey] {

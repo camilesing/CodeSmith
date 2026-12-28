@@ -1680,6 +1680,7 @@ apply_patch = true
 mcp = true
 exec_policy = true
 # file_freshness = true # read-before-edit validation for edit_file/write_file/fim_edit/apply_patch
+# browser = true # the headless-Chromium `browser` tool (experimental; off in every preset but `experiment`)
 ```
 
 The full registry: `shell_tool`, `subagents`, `web_search`, `apply_patch`,
@@ -1691,14 +1692,27 @@ default to off and gate preview functionality: `vision_model` (the
 
 A fifth off-by-default flag, `subagent_fanout`, makes the prompt advocate
 splitting work across sub-agents and routing investigative file reads through
-read-only `explore` children first — not after the parent's own batch comes
-back cleared by micro-compaction — overriding the base "read several files in
-one turn" heuristic and naming the hybrid (one child for an area plus the
-parent's own batch for another) as a sweep too. It adds the
+read-only `explore` children first — overriding the base "read several files
+in one turn" heuristic and naming the hybrid (one child for an area plus the
+parent's own batch for another) as a sweep too. (Micro-compaction keeps the
+parent's own batch intact — the live round and the `keep_recent_rounds`
+latest rounds are never cleared — so the fan-out is for context economy,
+not a workaround for cleared reads.) It adds the
 `## Sub-Agent Fan-Out` section to the system prompt and, in Agent and Yolo
 mode, pushes a runtime note when a turn has made six read-only calls of its
 own, even when it also opened a child. The presets spell it out: off in
 `simple`, on in `full` and `experiment`.
+
+A sixth off-by-default flag, `browser` (Experimental), registers the
+`browser` tool: a headless Chromium this process drives over the DevTools
+protocol — `navigate`, a snapshot whose `e1…` refs address visible elements
+for `click`/`type`/`press`/`hover`, `screenshot`, `evaluate`. `navigate` goes
+through the session network policy like `web.run` (a host the policy would
+prompt for requires approval), and Chromium's own document requests are
+gated the same way. It needs a Chrome/Chromium/Edge executable on the
+machine (`CODESMITH_BROWSER_PATH` overrides; nothing is downloaded). The
+presets spell it out: off in `simple` and `full`, on in `experiment`; see
+[TOOL_SURFACE.md](TOOL_SURFACE.md).
 
 `file_freshness` (default on) makes editing tools reject files that were
 never read in the session or that changed on disk since their last read —

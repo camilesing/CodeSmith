@@ -7,6 +7,7 @@ import { AppWebEntry } from '@codesmith/client-web'
 import * as brandModule from './brand-plugin'
 import { buildBootGraph } from './boot-graph.generated'
 import { create as createPresetCenter } from './preset-center-plugin'
+import { create as createBrowserSetting } from './browser-setting-plugin'
 import { create as createWorkspacePreferences } from './workspace-preferences-plugin'
 import { create as createSubagentCatalog } from './subagent-catalog-plugin'
 import { create as createTicketBoard } from './ticket-board-plugin'
@@ -157,6 +158,12 @@ const invoke = (globalThis as { __TAURI__?: { core?: { invoke?: TauriInvoke } } 
     id: '@codesmith/desktop-preset-center',
     factory: load => createPresetCenter(load ?? (() => {
       throw new Error('codesmith desktop: preset center requires the client module table')
+    })),
+  })
+  loader.__ModuleLoader__?.load?.({
+    id: '@codesmith/desktop-browser-setting',
+    factory: load => createBrowserSetting(load ?? (() => {
+      throw new Error('codesmith desktop: the browser setting requires the client module table')
     })),
   })
   loader.__ModuleLoader__?.load?.({
