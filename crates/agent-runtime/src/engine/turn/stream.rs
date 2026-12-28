@@ -174,6 +174,23 @@ fn rate_limit_hold_budget() -> Option<std::time::Duration> {
     .map(std::time::Duration::from_secs)
 }
 
+/// Bounded quick retries for a 429 ahead of the env-gated long hold. A
+/// parallel child spawn trips a provider's per-minute throttle, and with
+/// `CODESMITH_RATE_LIMIT_HOLD_SECS` unset the first 429 hard-failed the
+/// child turn (two of 57 local child sessions died at step 2). Two short
+/// waits ride out a burst; a real quota wall still falls through to the
+/// hold or the fail path exactly as before.
+const RATE_LIMIT_QUICK_RETRY_DELAYS: &[std::time::Duration] = &[
+    std::time::Duration::from_secs(2),
+    std::time::Duration::from_secs(8),
+];
+
+/// The wait before quick retry number `spent + 1`; `None` once the bounded
+/// budget is spent.
+fn rate_limit_quick_retry_delay(spent: u32) -> Option<std::time::Duration> {
+    RATE_LIMIT_QUICK_RETRY_DELAYS.get(spent as usize).copied()
+}
+
 /// The idle-watchdog window for the upcoming stream attempt: the configured
 /// base, widened by `increment` for every transparent retry already spent.
 /// `None` base (watchdog disabled) stays `None`; a `Duration::ZERO`
@@ -1163,6 +1180,40 @@ impl HostAgentExecutor {
         }
     }
 
+    /// One bounded quick retry for a 429 (see
+    /// [`RATE_LIMIT_QUICK_RETRY_DELAYS`]): sleeps the next scheduled delay
+    /// while honouring cancellation and counts the attempt in `spent`.
+    /// Returns `false` when the budget is spent or the cancel token fired.
+    async fn try_rate_limit_quick_retry(
+        &self,
+        cancel_token: &Option<tokio_util::sync::CancellationToken>,
+        spent: &mut u32,
+    ) -> bool {
+        let Some(delay) = rate_limit_quick_retry_delay(*spent) else {
+            return false;
+        };
+        self.emit_status(format!(
+            "Rate limited; retrying in {}s (quick retry {}/{})",
+            delay.as_secs(),
+            *spent + 1,
+            RATE_LIMIT_QUICK_RETRY_DELAYS.len()
+        ))
+        .await;
+        tokio::select! {
+            biased;
+            _ = async {
+                match cancel_token {
+                    Some(token) => token.cancelled().await,
+                    None => std::future::pending::<()>().await,
+                }
+            } => false,
+            _ = tokio::time::sleep(delay) => {
+                *spent += 1;
+                true
+            }
+        }
+    }
+
     /// Env-gated long hold for provider quota walls. Reads
     /// `CODESMITH_RATE_LIMIT_HOLD_SECS` once (total wait budget per stuck
     /// request, e.g. 7200 to ride out a GLM 5h-usage-cap window). When set and
@@ -1278,6 +1329,9 @@ impl HostAgentExecutor {
         // Accumulated quota-wall hold time for this request (env-gated; stays
         // zero unless CODESMITH_RATE_LIMIT_HOLD_SECS is set).
         let mut rate_limit_held = std::time::Duration::ZERO;
+        // Quick 429 retries already spent this round — always available,
+        // unlike the hold below.
+        let mut rate_limit_quick_retries: u32 = 0;
         // Extension-forced retries past the default budget this round (see
         // the Empty arm's retry decision; bounded by
         // MAX_EXTENSION_RETRY_OVERRIDES).
@@ -1349,15 +1403,19 @@ impl HostAgentExecutor {
                             return Ok(StreamRoundOutcome::RecoveredContextOverflow);
                         }
                         // Not a context-length error, no probe, budget exhausted,
-                        // or recovery failed — unless this is a rate-limit /
-                        // quota wall with hold budget remaining (env-gated),
-                        // hard-fail the turn. Pre-stream 429s die here today;
-                        // the hold keeps long agent runs alive through a
-                        // provider's usage-cap window instead.
+                        // or recovery failed — unless a rate-limit wall can be
+                        // ridden out (bounded quick retries, then the env-gated
+                        // quota hold), hard-fail the turn.
                         if classify_error_message(&message) == ErrorCategory::RateLimit
-                            && self
-                                .try_rate_limit_hold(&cancel_token, &mut rate_limit_held)
+                            && (self
+                                .try_rate_limit_quick_retry(
+                                    &cancel_token,
+                                    &mut rate_limit_quick_retries,
+                                )
                                 .await
+                                || self
+                                    .try_rate_limit_hold(&cancel_token, &mut rate_limit_held)
+                                    .await)
                         {
                             continue;
                         }
@@ -1761,18 +1819,25 @@ impl HostAgentExecutor {
                         }
                         continue;
                     }
-                    // Budget exhausted → surface the failure, unless the env
-                    // -gated quota-wall hold can ride it out (rate limits are
-                    // the one exhausted-budget case where waiting longer is
-                    // known to help: the window resets on the provider side).
+                    // Budget exhausted → surface the failure, unless a
+                    // rate-limit wall can be ridden out (rate limits are the
+                    // one exhausted-budget case where waiting longer is known
+                    // to help: the window resets on the provider side) — the
+                    // bounded quick retries first, then the env-gated hold.
                     if category == ErrorCategory::RateLimit
-                        && self
-                            .try_rate_limit_hold(&cancel_token, &mut rate_limit_held)
+                        && (self
+                            .try_rate_limit_quick_retry(
+                                &cancel_token,
+                                &mut rate_limit_quick_retries,
+                            )
                             .await
+                            || self
+                                .try_rate_limit_hold(&cancel_token, &mut rate_limit_held)
+                                .await)
                     {
-                        // Held through one poll interval — restart the round
-                        // with a fresh transparent-retry budget so the next
-                        // genuine outage still gets its 3 attempts.
+                        // Waited out one interval — restart the round with a
+                        // fresh transparent-retry budget so the next genuine
+                        // outage still gets its 3 attempts.
                         *stream_retry_attempts = 0;
                         continue;
                     }
@@ -2237,6 +2302,8 @@ mod tests {
     use crate::tools::spec::{ApprovalRequirement, ToolContext, ToolSpec};
 
     enum MockRound {
+        /// `create_message_stream` itself fails — the pre-stream arm.
+        FailBefore(String),
         /// Stream the events, then die mid-flight with an error.
         EventsThenErr(Vec<StreamEvent>, String),
         /// Stream the events and end cleanly (no trailing error).
@@ -2290,6 +2357,7 @@ mod tests {
             let next = self.rounds.lock().unwrap().pop_front();
             Box::pin(async move {
                 let items: Vec<anyhow::Result<StreamEvent>> = match next {
+                    Some(MockRound::FailBefore(msg)) => return Err(anyhow::anyhow!(msg)),
                     Some(MockRound::Events(events)) => events.into_iter().map(Ok).collect(),
                     Some(MockRound::EventsThenErr(events, msg)) => events
                         .into_iter()
@@ -3340,6 +3408,68 @@ mod tests {
         assert_eq!(records[0].error_category, "authentication");
         assert_eq!(records[0].transparent_retries, 0);
         assert!(!records[0].partial_content);
+    }
+
+    /// A pre-stream 429 gets the bounded quick retries: two throttled
+    /// attempts, then the clean third round completes the turn (the two local
+    /// child sessions that died at step 2 on 2026-12-23).
+    #[tokio::test(start_paused = true)]
+    async fn pre_stream_429_quick_retries_then_completes() {
+        let mut sess = fresh_session();
+        let mut history = SessionChatHistory::new(&mut sess);
+        let throttled = "ProviderError: SSE Error: Invalid status code 429 Too Many Requests \
+                        with message: rate_limit_error";
+        let mock = std::sync::Arc::new(RetryMockLlm::new(vec![
+            MockRound::FailBefore(throttled.to_string()),
+            MockRound::FailBefore(throttled.to_string()),
+            MockRound::Events(usage_round(10, 5)),
+        ]));
+        let executor = stream_test_executor(&mock, codesmith_agent::tools::ToolSet::new());
+
+        executor
+            .run(&mut history, "go".to_string())
+            .await
+            .expect("two quick retries ride out the throttle");
+        assert_eq!(
+            mock.call_counts().len(),
+            3,
+            "the initial request + two quick retries, then the clean round"
+        );
+        assert!(
+            executor.take_failed_attempts().is_empty(),
+            "a 429 that the quick retries rode out is not a failed attempt"
+        );
+    }
+
+    /// The quick-retry budget is bounded: a 429 that persists past both waits
+    /// still fails the turn, recorded under the rate_limit category.
+    #[tokio::test(start_paused = true)]
+    async fn pre_stream_429_quick_retries_are_bounded() {
+        let mut sess = fresh_session();
+        let mut history = SessionChatHistory::new(&mut sess);
+        let throttled = "ProviderError: SSE Error: Invalid status code 429 Too Many Requests \
+                        with message: rate_limit_error";
+        let mock = std::sync::Arc::new(RetryMockLlm::new(vec![
+            MockRound::FailBefore(throttled.to_string()),
+            MockRound::FailBefore(throttled.to_string()),
+            MockRound::FailBefore(throttled.to_string()),
+            MockRound::Events(usage_round(10, 5)),
+        ]));
+        let executor = stream_test_executor(&mock, codesmith_agent::tools::ToolSet::new());
+
+        let err = executor
+            .run(&mut history, "go".to_string())
+            .await
+            .expect_err("a persistent 429 still fails the turn");
+        assert!(err.to_string().contains("429"), "{err}");
+        assert_eq!(
+            mock.call_counts().len(),
+            3,
+            "one request + two quick retries, then the fail path"
+        );
+        let records = executor.take_failed_attempts();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].error_category, "rate_limit");
     }
 
     /// A stream death after billed output surfaces as partial content AND

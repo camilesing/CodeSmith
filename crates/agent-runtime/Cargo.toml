@@ -72,6 +72,8 @@ tokenizers = { version = "0.23.1", default-features = false, features = ["fancy-
 # this the un-featured `cargo test -p codesmith-agent-runtime --lib`
 # cannot resolve `async_stream` (CI's --all-features masked it).
 async-stream = { version = "0.3.6" }
+# `start_paused` for the backoff tests (tokio's `full` excludes test-util).
+tokio = { workspace = true, features = ["test-util"] }
 pretty_assertions = "1.4"
 tiny_http = "0.12"
 
