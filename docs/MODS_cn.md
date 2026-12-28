@@ -267,8 +267,10 @@ register_policy("shell-output", #{
   `preserved_total_bytes`）、`compact-policy`（`cache_trigger_threshold`、
   `time_trigger_gap_secs`、`micro_compactable_tools`、
   `cleared_placeholder`、`keep_head_chars`、`keep_tail_chars`（编译
-  内建清扫规则的替换参数——清除后围绕占位符保留的头/尾字符；omp 式
-  逐轮淘汰现为编译清扫规则 `register_sweep_rule`，不再是旋钮）
+  内建清扫规则的替换参数——清除后围绕占位符保留的头/尾字符）、
+  `keep_recent_rounds`（除 live round 外一趟清扫永不触碰的最近若干已完成
+  轮次，即 ZCode 的 keep-recent 窗口——字节触发器只统计窗口之外的内容；
+  omp 式逐轮淘汰现为编译清扫规则 `register_sweep_rule`，不再是旋钮）
   —— 压缩引擎本体留在 Rust；摘要提示词由多个会话
   来源合并而成、并非单一模板，故不进此接缝）、`large-output-route`
   （`threshold_tokens`、`per_tool` —— 路由决策；utility LLM 综合调用留在

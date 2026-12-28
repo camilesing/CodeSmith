@@ -284,7 +284,10 @@ recompile.
   `time_trigger_gap_secs`, `micro_compactable_tools`,
   `cleared_placeholder`, `keep_head_chars`, `keep_tail_chars` (the
   compiled builtin sweep rule's replacement parameters — the head/tail a
-  cleared result keeps around the placeholder; omp-style elision is now
+  cleared result keeps around the placeholder), `keep_recent_rounds` (the
+  completed rounds a pass never clears on top of the live round, ZCode's
+  keep-recent window — the byte trigger counts only what sits past it;
+  omp-style elision is now
   a compiled sweep rule, `register_sweep_rule`, not a knob)
   — the compaction engine itself stays in Rust;
   the summarizer prompt is merged from several session sources and is

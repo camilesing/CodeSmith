@@ -5514,6 +5514,7 @@ mod tests {
             compact["cleared_placeholder"],
             serde_json::json!("[tool result cleared for context economy]")
         );
+        assert_eq!(compact["keep_recent_rounds"], serde_json::json!(5));
         let route = defaults
             .iter()
             .find(|(k, _)| *k == codesmith_agent::policy::PolicyKind::LargeOutputRoute)

@@ -1479,8 +1479,9 @@ exec_policy = true
 `agent_teams` 和 `coordinator_mode`。
 
 第五个默认关闭的开关 `subagent_fanout` 让提示词提倡把工作拆分给子代理，并让
-调研性的文件读取优先走只读 `explore` 子代理——而不是先自己批量读、等结果被
-micro-compaction 清掉后再切换——同时覆盖「一轮里读多个文件」的基础启发式，并把
+调研性的文件读取优先走只读 `explore` 子代理——为的是节省上下文：micro-compaction
+从不清 live round 与最近 `keep_recent_rounds` 轮，主 agent 自己批量读的结果是完好的——
+同时覆盖「一轮里读多个文件」的基础启发式，并把
 混合形态（为一个领域开了子代理、又为另一个领域自己批量读）也明确定性为 sweep：
 它向系统提示加入 `## Sub-Agent Fan-Out` 段落，并在 Agent 与 Yolo 模式下，当一轮
 对话自己做了六次只读调用时注入一条运行时提醒，即便它也开过子代理。预设会显式

@@ -81,10 +81,12 @@
 //!    keeps the transcript within the model's context window. At the top of
 //!    each step (after steer drain, before the LSP flush), the executor runs a
 //!    two-stage shrink mirroring the retired turn handler's pre-request
-//!    compaction (the retired turn handler): (a) **micro-compaction** — if the
-//!    accumulated tool-result bytes breach the `32KB` cache trigger,
-//!    [`micro_compact_messages`] rewrites stale tool results to the cleared
-//!    placeholder (no LLM call); then (b) **auto-compaction** — if
+//!    compaction (the retired turn handler): (a) **micro-compaction** — if
+//!    the bytes a pass could clear (tool results past the live round and the
+//!    `keep_recent_rounds` latest rounds — never the model's unread input)
+//!    breach the `32KB` cache trigger, [`micro_compact_messages`] rewrites
+//!    those stale tool results to the cleared placeholder (no LLM call);
+//!    then (b) **auto-compaction** — if
 //!    [`should_compact`] passes (enough messages past the keep-recent window),
 //!    [`compact_messages_safe`] calls the LLM for a summary and replaces the
 //!    transcript with the compacted one. Both stages wholesale-replace the
@@ -2838,9 +2840,9 @@ impl HostAgentExecutor {
             if should_trigger_micro_compact(&history.messages(), &state, false, &sweep) {
                 // A pass fired by a script rule's presence alone dispatches
                 // script rules only: the builtin rule keeps its own
-                // time/byte cadence instead of clearing every compactable
-                // result (the live round included) on each such step.
-                let sweep = if builtin_cadence_due(&history.messages(), &state) {
+                // time/byte cadence instead of clearing every old compactable
+                // result on each such step.
+                let sweep = if builtin_cadence_due(&history.messages(), &state, &sweep) {
                     sweep
                 } else {
                     sweep.without_builtin()
@@ -3429,9 +3431,13 @@ impl HostAgentExecutor {
         // already micro-compacted with persistent state if a `CompactionProbe`
         // is present), so a second pass with fresh state re-examines all
         // messages but only clears content that hasn't been cleared yet.
+        // Emergency: the keep window is 0 — every completed round is
+        // clearable; the live round (results the model has not answered)
+        // still is not.
         {
             let sweep =
-                crate::compaction::micro_compact::SweepRules::from_runner(self.extension.as_ref());
+                crate::compaction::micro_compact::SweepRules::from_runner(self.extension.as_ref())
+                    .keeping_recent_rounds(0);
             let mut msgs = history.messages().to_vec();
             let mut local_state = MicroCompactState::default();
             let cleared = micro_compact_messages(&mut msgs, &mut local_state, &sweep);
@@ -10740,8 +10746,37 @@ mod tests {
         }
     }
 
-    /// Seed a `file_read` tool call + a >32 KB tool result so micro-compaction's
-    /// byte trigger fires (`estimate_compactable_bytes >= 32 KB`).
+    /// Seed `n` small completed rounds (`file_read` + a one-line result) so
+    /// the rounds seeded before them sit past micro-compaction's keep window.
+    fn seed_small_rounds(sess: &mut Session, n: usize) {
+        for i in 0..n {
+            sess.add_message(Message {
+                role: "assistant".to_string(),
+                content: vec![ContentBlock::ToolUse {
+                    id: format!("small{i}"),
+                    name: "file_read".to_string(),
+                    input: serde_json::json!({"path": format!("s{i}.rs")}),
+                    caller: None,
+                }],
+            });
+            sess.add_message(Message {
+                role: "user".to_string(),
+                content: vec![ContentBlock::ToolResult {
+                    tool_use_id: format!("small{i}"),
+                    content: "ok".to_string(),
+                    is_error: None,
+                    content_blocks: None,
+                }],
+            });
+        }
+    }
+
+    /// Seed a `file_read` tool call + a >32 KB tool result, then five small
+    /// rounds and the model's answer, so the big read is a COMPLETED round
+    /// past micro-compaction's `keep_recent_rounds = 5` window: a pass
+    /// (pre-request or recovery) clears it, and the byte trigger fires
+    /// (`estimate_clearable_bytes >= 32 KB`). As the latest round — or
+    /// worse, the live round — it would stay by design.
     fn seed_large_file_read(sess: &mut Session) {
         sess.add_message(Message {
             role: "assistant".to_string(),
@@ -10759,6 +10794,14 @@ mod tests {
                 content: "x".repeat(33_000),
                 is_error: None,
                 content_blocks: None,
+            }],
+        });
+        seed_small_rounds(sess, 5);
+        sess.add_message(Message {
+            role: "assistant".to_string(),
+            content: vec![ContentBlock::Text {
+                text: "seen".to_string(),
+                cache_control: None,
             }],
         });
     }

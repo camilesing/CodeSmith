@@ -182,9 +182,10 @@ this fork's users asked for. The ones worth knowing:
 - **Fan-out is the default from `full` up.** The `subagent_fanout` feature
   flag (off in `simple`, on in `full` and `experiment`) makes the prompt
   advocate splitting work across sub-agents and routing investigative file
-  reads through read-only `explore` children first — not after the parent's
-  own batch comes back cleared by micro-compaction — overriding the base
-  "read several files in one turn" heuristic and naming the hybrid (one child
+  reads through read-only `explore` children first — for context economy;
+  micro-compaction never clears the live round or the `keep_recent_rounds`
+  latest rounds, so the parent's own batch comes back intact — overriding the
+  base "read several files in one turn" heuristic and naming the hybrid (one child
   for an area plus the parent's own batch for another) as a sweep too. The
   system prompt carries a `## Sub-Agent Fan-Out` section, and in Agent and
   Yolo mode a turn that has made six read-only calls of its own gets a runtime
