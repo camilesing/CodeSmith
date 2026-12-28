@@ -448,12 +448,13 @@ mod tests {
     /// `close` (every CLI exit path that unwinds) must end the process.
     #[cfg(unix)]
     #[test]
+    #[ignore = "needs a Chrome/Chromium/Edge executable on this machine — run with --ignored"]
     fn dropping_the_runtime_kills_the_browser() {
         use super::super::cdp::{Browser, NavGate};
-        if find_executable().is_err() {
-            eprintln!("skipping: no Chromium on this machine");
-            return;
-        }
+        assert!(
+            find_executable().is_ok(),
+            "run with --ignored on a machine with Chrome, Chromium or Edge installed (or CODESMITH_BROWSER_PATH)"
+        );
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()

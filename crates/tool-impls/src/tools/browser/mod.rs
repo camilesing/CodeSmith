@@ -848,17 +848,18 @@ mod tests {
             .is_ok()
     }
 
-    /// Launches the real Chromium the tool finds on this machine (skipped
-    /// where there is none): navigate and snapshot, type and click through
+    /// Launches the real Chromium the tool finds on this machine: navigate
+    /// and snapshot, type and click through
     /// refs, evaluate, follow a link, back, a blocking dialog, screenshot,
     /// tabs, a dialog that opens on a background tab, a stale ref, a denying
     /// network policy, close.
     #[tokio::test]
+    #[ignore = "needs a Chrome/Chromium/Edge executable on this machine — run with --ignored"]
     async fn drives_a_real_chromium_through_a_page() {
-        if !chromium_available().await {
-            eprintln!("skipping: no Chromium on this machine");
-            return;
-        }
+        assert!(
+            chromium_available().await,
+            "run with --ignored on a machine with Chrome, Chromium or Edge installed (or CODESMITH_BROWSER_PATH)"
+        );
         let dir = tempfile::tempdir().expect("tempdir");
         let port = fixture_server().await;
         let context = ToolContext::new(dir.path())
