@@ -324,7 +324,9 @@ pub async fn launch(exe: &Path) -> Result<Launched, String> {
                 .to_string();
             if let Some(port) = port {
                 let process = keep(child, user_data_dir).await;
-                sweep_stale_profiles();
+                // A leftover profile is a tree of thousands of files: the
+                // sweep stays off the runtime (no blocking I/O inline).
+                tokio::task::spawn_blocking(sweep_stale_profiles);
                 return Ok(Launched {
                     process,
                     port,
