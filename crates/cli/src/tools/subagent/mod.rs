@@ -7884,14 +7884,37 @@ impl SubAgentToolRegistry {
                 .filter(|tool| list.contains(&tool.name))
                 .collect::<Vec<_>>(),
         };
-        if disallowed.is_empty() {
+        let filtered = if disallowed.is_empty() {
             filtered
         } else {
             filtered
                 .into_iter()
                 .filter(|tool| !disallowed.contains(&tool.name.as_str()))
                 .collect()
+        };
+        // One list for the catalog and the gate (as `is_tool_allowed`):
+        // under a non-auto-approved parent `DelegationPolicy::admit` refuses
+        // `Required`-level tools for every input (it reads the static level)
+        // and `Suggest`-level tools outside the write-capable roles. A model
+        // that still sees them calls them and spends a step on a guaranteed
+        // refusal (6 of 57 local child sessions), so the catalog hides what
+        // the gate would always refuse.
+        if self.auto_approve {
+            return filtered;
         }
+        let writes_delegated = DelegationPolicy::role_can_delegate_writes(&self.agent_type);
+        filtered
+            .into_iter()
+            .filter(|tool| {
+                self.registry
+                    .get(&tool.name)
+                    .is_none_or(|spec| match spec.approval_requirement() {
+                        ApprovalRequirement::Auto => true,
+                        ApprovalRequirement::Suggest => writes_delegated,
+                        ApprovalRequirement::Required => false,
+                    })
+            })
+            .collect()
     }
 
     fn unavailable_allowed_tools(&self) -> Vec<String> {

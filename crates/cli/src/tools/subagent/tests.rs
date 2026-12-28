@@ -3753,6 +3753,46 @@ fn general_registry_keeps_the_full_surface() {
     assert!(registry.refused_non_read_only_tools().is_empty());
 }
 
+/// The model-visible catalog mirrors the gate: under a non-auto-approved
+/// parent `DelegationPolicy::admit` refuses `Required`-level tools for every
+/// input (it reads the static level) and `Suggest`-level tools outside the
+/// write-capable roles — a child that sees `exec_shell` calls it and spends a
+/// step on a guaranteed refusal (6 of 57 local child sessions).
+#[test]
+fn catalog_hides_tools_the_gate_would_always_refuse() {
+    fn catalog(registry: &SubAgentToolRegistry) -> Vec<String> {
+        registry
+            .tools_for_model(&registry.agent_type)
+            .into_iter()
+            .map(|tool| tool.name)
+            .collect()
+    }
+
+    // Write-capable role under a non-auto-approved parent: the delegated
+    // writes stay, the Required-level shell leaves.
+    let names = catalog(&make_test_registry(SubAgentType::Implementer, None));
+    assert!(names.iter().any(|n| n == "write_file"), "{names:?}");
+    assert!(names.iter().any(|n| n == "read_file"), "{names:?}");
+    assert!(!names.iter().any(|n| n == "exec_shell"), "{names:?}");
+
+    // Read-only stances lose the Suggest-level writes too.
+    let names = catalog(&make_test_registry(SubAgentType::Plan, None));
+    assert!(!names.iter().any(|n| n == "write_file"), "{names:?}");
+
+    // An auto-approved parent lifts the gate, so the catalog keeps shell.
+    let mut runtime = stub_runtime();
+    runtime.context.auto_approve = true;
+    let lifted = SubAgentToolRegistry::new(
+        runtime,
+        SubAgentType::General,
+        None,
+        Arc::new(Mutex::new(TodoList::new())),
+        Arc::new(Mutex::new(PlanState::default())),
+    );
+    let names = catalog(&lifted);
+    assert!(names.iter().any(|n| n == "exec_shell"), "{names:?}");
+}
+
 // === child cwd outside the workspace (`/trust add <path>`) ===
 
 #[test]
