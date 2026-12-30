@@ -69,7 +69,10 @@ pub(crate) struct Cli {
     pub(crate) yolo: bool,
 
     /// Maximum number of concurrent sub-agents (1-32)
-    #[arg(long)]
+    #[arg(
+        long,
+        value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..=32)
+    )]
     pub(crate) max_subagents: Option<usize>,
 
     /// Path to config file
@@ -776,7 +779,11 @@ pub(crate) struct ServeArgs {
     #[arg(long, default_value_t = 7878)]
     port: u16,
     /// Background task worker count (1-8)
-    #[arg(long, default_value_t = 2)]
+    #[arg(
+        long,
+        default_value_t = 2,
+        value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..=8)
+    )]
     workers: usize,
     /// Additional CORS origin to allow (repeatable). Stacks on top of the
     /// built-in defaults (localhost:3000, localhost:1420, tauri://localhost).
@@ -1320,7 +1327,7 @@ pub(crate) async fn real_main() -> Result<()> {
                         runtime_api::RuntimeApiOptions {
                             host: bind_host.host,
                             port: args.port,
-                            workers: args.workers.clamp(1, 8),
+                            workers: args.workers,
                             cors_origins,
                             auth_token: args.auth_token,
                             insecure_no_auth: args.insecure_no_auth,
