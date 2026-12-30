@@ -125,7 +125,8 @@ codesmith mcp add-self
 选项：
 
 - `--name <NAME>` —— 自定义服务器名（默认：`codesmith`）
-- `--workspace <PATH>` —— 服务器的工作区目录
+- `--workspace <PATH>` —— 服务器的工作区目录（写作二进制顶层 `--workspace`，位于
+  `serve --mcp` 之前，即 CLI 实际读取该参数的位置）
 
 ### 手动配置
 

@@ -5359,11 +5359,7 @@ pub(crate) async fn run_mcp_command(config: &Config, command: McpCommand) -> Res
                 .map_err(|e| anyhow!("Cannot resolve current binary path: {e}"))?;
             let exe_str = exe_path.to_string_lossy().to_string();
 
-            let mut args = vec!["serve".to_string(), "--mcp".to_string()];
-            if let Some(ref ws) = workspace {
-                args.push("--workspace".to_string());
-                args.push(ws.clone());
-            }
+            let args = mcp_add_self_args(workspace.as_deref());
 
             let mut cfg = load_mcp_config(&config_path)?;
             if cfg.servers.contains_key(&name) {
@@ -5408,6 +5404,23 @@ pub(crate) async fn run_mcp_command(config: &Config, command: McpCommand) -> Res
             Ok(())
         }
     }
+}
+
+/// The argv `mcp add-self` stores for the self-entry: the binary runs
+/// `serve --mcp`, and a pinned workspace rides the binary's *top-level*
+/// `--workspace` flag — it must precede the subcommand, because `serve`
+/// itself has no such flag and clap rejected the entry this used to write
+/// (`serve --mcp --workspace <ws>`: "unexpected argument"), so the server
+/// never started and `mcp validate` failed (IT round 1, BUG-MCP-01).
+#[must_use]
+fn mcp_add_self_args(workspace: Option<&str>) -> Vec<String> {
+    let mut args = Vec::new();
+    if let Some(ws) = workspace.filter(|ws| !ws.trim().is_empty()) {
+        args.push("--workspace".to_string());
+        args.push(ws.to_string());
+    }
+    args.extend(["serve".to_string(), "--mcp".to_string()]);
+    args
 }
 
 pub(crate) fn load_mcp_config(path: &Path) -> Result<McpConfig> {
@@ -10839,6 +10852,30 @@ mod setup_session_tests {
             .expect("persist update with custom id");
             assert_eq!(custom_again, "custom-exec-session-1");
         });
+    }
+
+    /// IT round 1 (BUG-MCP-01): the pinned workspace is the binary's
+    /// top-level flag, so it must come before `serve`.
+    #[test]
+    fn add_self_puts_the_workspace_flag_before_serve() {
+        let cli = Cli::try_parse_from([
+            "codesmith",
+            "--workspace",
+            "/tmp/pinned-ws",
+            "serve",
+            "--mcp",
+        ])
+        .expect("the generated argv must parse");
+        assert_eq!(
+            cli.workspace.as_deref(),
+            Some(std::path::Path::new("/tmp/pinned-ws"))
+        );
+        assert_eq!(
+            mcp_add_self_args(Some("/tmp/pinned-ws")),
+            ["--workspace", "/tmp/pinned-ws", "serve", "--mcp"]
+        );
+        assert_eq!(mcp_add_self_args(None), ["serve", "--mcp"]);
+        assert_eq!(mcp_add_self_args(Some("  ")), ["serve", "--mcp"]);
     }
 
     #[test]

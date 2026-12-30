@@ -133,7 +133,9 @@ This resolves the current binary path, generates a config entry that runs `codes
 Options:
 
 - `--name <NAME>` — custom server name (default: `codesmith`)
-- `--workspace <PATH>` — workspace directory for the server
+- `--workspace <PATH>` — workspace directory for the server (written as the
+  binary's top-level `--workspace` flag ahead of `serve --mcp`, which is where the
+  CLI reads it)
 
 ### Manual Config
 
