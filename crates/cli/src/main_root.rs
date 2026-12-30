@@ -1162,7 +1162,7 @@ pub(crate) async fn real_main() -> Result<()> {
                 crate::run_mcp_server_command(&mut store)
             }
             Commands::Thread(args) => crate::run_thread_command(args.command),
-            Commands::AppServer(args) => crate::run_app_server_command(args),
+            Commands::AppServer(args) => crate::run_app_server_command(args).await,
             Commands::Metrics(args) => crate::run_metrics_command(args),
             Commands::Docker => {
                 print!("{}", crate::DOCKER_USAGE);

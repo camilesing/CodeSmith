@@ -1270,13 +1270,14 @@ fn sandbox_check_decision(command: &str, ask: ApprovalModeArg) -> Result<ExecPol
     })
 }
 
-pub(crate) fn run_app_server_command(args: AppServerArgs) -> Result<()> {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .context("failed to create tokio runtime")?;
+/// Run the local app-server on the caller's runtime. The dispatcher is
+/// already inside one (`main_root`'s `block_on`), so a second `block_on`
+/// here panicked at startup — "Cannot start a runtime from within a
+/// runtime" — in both `--port` and `--stdio` modes (IT round 1,
+/// BUG-SERVE-08).
+pub(crate) async fn run_app_server_command(args: AppServerArgs) -> Result<()> {
     if args.stdio {
-        return runtime.block_on(run_app_server_stdio(args.config));
+        return run_app_server_stdio(args.config).await;
     }
     let listen: SocketAddr = format!("{}:{}", args.host, args.port)
         .parse()
@@ -1286,13 +1287,14 @@ pub(crate) fn run_app_server_command(args: AppServerArgs) -> Result<()> {
                 args.host, args.port
             )
         })?;
-    runtime.block_on(run_app_server(AppServerOptions {
+    run_app_server(AppServerOptions {
         listen,
         config_path: args.config,
         auth_token: args.auth_token.or_else(app_server_token_from_env),
         insecure_no_auth: args.insecure_no_auth,
         cors_origins: args.cors_origin,
-    }))
+    })
+    .await
 }
 
 fn app_server_token_from_env() -> Option<String> {
