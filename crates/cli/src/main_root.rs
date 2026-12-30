@@ -157,7 +157,8 @@ pub(crate) struct Cli {
     /// Sandbox mode override.
     #[arg(long)]
     pub(crate) sandbox_mode: Option<String>,
-    /// Bare run: no live status-line refreshes (plain output only).
+    /// Accepted for compatibility, currently ignored: nothing reads it; a
+    /// warning says so at startup.
     #[arg(long)]
     pub(crate) bare: bool,
 }
