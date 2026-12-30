@@ -1232,7 +1232,7 @@ async fn ensure_thread_materialized(state: &RuntimeApiState, id: &str) -> Result
     if state
         .runtime_threads
         .has_thread(id)
-        .map_err(|err| ApiError::internal(err.to_string()))?
+        .map_err(map_thread_err)?
     {
         return Ok(());
     }
@@ -2638,7 +2638,7 @@ async fn get_thread(
     let runtime = if state
         .runtime_threads
         .has_thread(&id)
-        .map_err(|err| ApiError::internal(err.to_string()))?
+        .map_err(map_thread_err)?
     {
         Some(
             state
@@ -2686,7 +2686,7 @@ async fn get_thread_goal(
     if !state
         .runtime_threads
         .has_thread(&id)
-        .map_err(|err| ApiError::internal(err.to_string()))?
+        .map_err(map_thread_err)?
     {
         // A not-yet-opened session has no runtime state: report "not loaded,
         // no goal" rather than 404 — viewing a session must not require an
@@ -2784,7 +2784,7 @@ async fn start_thread_turn(
     if state
         .runtime_threads
         .has_thread(&id)
-        .map_err(|err| ApiError::internal(err.to_string()))?
+        .map_err(map_thread_err)?
         || saved_session_exists(&state, &id).await?
     {
         ensure_thread_materialized(&state, &id).await?;
@@ -2830,7 +2830,7 @@ async fn enqueue_thread_item(
     if state
         .runtime_threads
         .has_thread(&id)
-        .map_err(|err| ApiError::internal(err.to_string()))?
+        .map_err(map_thread_err)?
         || saved_session_exists(&state, &id).await?
     {
         ensure_thread_materialized(&state, &id).await?;
@@ -2964,7 +2964,7 @@ async fn stream_thread_events(
     let thread = if state
         .runtime_threads
         .has_thread(&id)
-        .map_err(|err| ApiError::internal(err.to_string()))?
+        .map_err(map_thread_err)?
     {
         Some(
             state
