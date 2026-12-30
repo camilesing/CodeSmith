@@ -2149,10 +2149,16 @@ impl RuntimeThreadManager {
 
         // An empty `model` or `worker_model` is not refused: it restores the
         // runtime's global default for that field (see the record update).
-        if let Some(mode) = req.mode.as_ref()
-            && mode.trim().is_empty()
-        {
-            bail!("mode must not be empty");
+        if let Some(mode) = req.mode.as_deref() {
+            // A spelling the runtime cannot map is refused, not stored: a
+            // `{"mode":"bogus"}` PATCH used to persist and answer 200 (IT
+            // round 1, BUG-SERVE-03).
+            if mode.trim().is_empty() {
+                bail!("mode must not be empty");
+            }
+            if AppMode::from_setting(mode).is_none() {
+                bail!("unknown mode {mode:?} (agent | yolo | plan | coordinator)");
+            }
         }
 
         // Applied to the record as it is on disk now, never to a copy read
