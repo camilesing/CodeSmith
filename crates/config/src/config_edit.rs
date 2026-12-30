@@ -1,17 +1,21 @@
 //! Surgical `config.toml` edits: set or unset one dotted path in a
 //! [`toml_edit::DocumentMut`] without disturbing comments, formatting, or
 //! unknown keys. Persist with [`crate::write_config_file_private`] (atomic
-//! tmp+fsync+rename, 0600) — never through `ConfigStore::save`, which
-//! round-trips the typed `ConfigToml` and drops comments and extras.
+//! tmp+fsync+rename, 0600). [`crate::ConfigStore::save`] renders through
+//! [`doc_apply_diff`] — the loaded text with only the changed leaves edited
+//! in — so every writer that persists the store keeps the file's comments
+//! and extras; the plain `toml::to_string_pretty` round-trip is its fallback
+//! when there is no text to preserve or the diff cannot be expressed.
 //!
 //! The one-way migration of the renamed model keys
 //! ([`migrate_former_model_keys`]) edits the same document, so a writer
 //! that persists it upgrades the file as it writes.
 //!
 //! Known limitations: no array-index path segments (lists are replaced
-//! whole); a set through an inline-table intermediate is refused — only
-//! real tables are descended into; the migration does not walk
-//! `[profiles.<name>]` tables (like the loader's resolver).
+//! whole); a set through an inline-table *intermediate* is refused — only
+//! a real table is descended into, and an inline table receives its own
+//! leaf; the migration does not walk `[profiles.<name>]` tables (like the
+//! loader's resolver).
 
 use toml_edit::{DocumentMut, Item, Key, Table, Value};
 
@@ -81,6 +85,13 @@ pub fn doc_set(doc: &mut DocumentMut, path: &str, value: toml::Value) -> Result<
             .or_insert_with(|| Item::Table(Table::new()));
         match entry {
             Item::Table(nested) => table = nested,
+            // The leaf sits inside an inline table (`sandbox = { mode = … }`):
+            // set it there in place rather than refusing the path. Deeper
+            // hops through one are still refused.
+            Item::Value(Value::InlineTable(inline)) if index + 2 == segments.len() => {
+                inline.insert(segments[index + 1].to_string(), to_edit_value(value));
+                return Ok(());
+            }
             Item::Value(Value::InlineTable(_)) => {
                 return Err(format!(
                     "config path {path:?}: segment {segment:?} is an inline value, not a table"
@@ -95,6 +106,72 @@ pub fn doc_set(doc: &mut DocumentMut, path: &str, value: toml::Value) -> Result<
         }
     }
     unreachable!("split_path rejects empty segment lists")
+}
+
+/// Apply the leaf-level difference between two typed configs — each
+/// serialized to a `toml::Value` — to the document: a leaf whose value
+/// changed, or that is new, is set; a leaf the new config no longer has is
+/// unset. Tables on both sides are walked; arrays and inline tables are
+/// leaves, replaced whole. A key the two sides agree on is not touched, so
+/// its comment and formatting survive — this is what lets `ConfigStore`
+/// persist a `config set` without rewriting the rest of the file.
+pub fn doc_apply_diff(
+    doc: &mut DocumentMut,
+    old: &toml::Value,
+    new: &toml::Value,
+) -> Result<(), String> {
+    let (toml::Value::Table(old), toml::Value::Table(new)) = (old, new) else {
+        return Err("config diff needs a table on both sides".to_string());
+    };
+    let Ok(defaults) = toml::Value::try_from(crate::ConfigToml::default()) else {
+        return Err("config defaults do not serialize".to_string());
+    };
+    diff_table(doc, "", old, new, Some(&defaults))
+}
+
+/// [`doc_apply_diff`] over one table: sub-tables present on both sides are
+/// descended into first, then changed and new leaves are set, then leaves
+/// the new config dropped are unset (a dropped sub-table leaves as a
+/// whole; `doc_unset` folds a parent its last leaf just left). A key the
+/// file never spelled that still equals the typed default — the empty
+/// `[providers.X.http_headers]` tables a `ConfigToml` serializes — is not
+/// a change; writing it would litter the user's file with empty tables.
+fn diff_table(
+    doc: &mut DocumentMut,
+    prefix: &str,
+    old: &toml::Table,
+    new: &toml::Table,
+    defaults: Option<&toml::Value>,
+) -> Result<(), String> {
+    let path_of = |key: &str| {
+        if prefix.is_empty() {
+            key.to_string()
+        } else {
+            format!("{prefix}.{key}")
+        }
+    };
+    let default_child = |key: &str| defaults.and_then(|value| value.get(key));
+    for (key, old_item) in old {
+        if let (toml::Value::Table(old_child), Some(toml::Value::Table(new_child))) =
+            (old_item, new.get(key))
+        {
+            diff_table(doc, &path_of(key), old_child, new_child, default_child(key))?;
+        }
+    }
+    for (key, new_item) in new {
+        match old.get(key) {
+            Some(old_item) if old_item == new_item => continue,
+            // Walked above.
+            Some(toml::Value::Table(_)) if matches!(new_item, toml::Value::Table(_)) => continue,
+            // An unspellable default: not a change.
+            None if default_child(key) == Some(new_item) => continue,
+            _ => doc_set(doc, &path_of(key), new_item.clone())?,
+        }
+    }
+    for key in old.keys().filter(|key| !new.contains_key(*key)) {
+        doc_unset(doc, &path_of(key))?;
+    }
+    Ok(())
 }
 
 /// Remove the leaf at `path`. Returns `Ok(false)` when the key is absent.
@@ -268,6 +345,74 @@ mod tests {
         assert!(doc_unset(&mut doc, "sandbox.network.enabled").expect("unset succeeds"));
         let rendered = doc.to_string();
         assert!(!rendered.contains("[sandbox"), "{rendered:?}");
+    }
+
+    /// A set whose last hop lands inside an inline table edits it in
+    /// place; one that would pass *through* it is still refused.
+    #[test]
+    fn set_edits_a_leaf_inside_an_inline_table() {
+        let mut doc = doc("[sandbox]\nfilesystem = { mode = \"read-only\" }\n");
+        doc_set(
+            &mut doc,
+            "sandbox.filesystem.mode",
+            "workspace-write".into(),
+        )
+        .expect("set succeeds");
+        let rendered = doc.to_string();
+        assert!(
+            rendered.contains("filesystem = { mode = \"workspace-write\" }"),
+            "{rendered}"
+        );
+        assert!(doc_set(&mut doc, "sandbox.filesystem.mode.deeper", true.into()).is_err());
+    }
+
+    /// The diff a `ConfigStore::save` applies: only the changed leaf moves
+    /// (its comment above survives; a value's own trailing decor is the one
+    /// thing `doc_set` does not carry), an unknown table and an untouched
+    /// sibling keep their text, a dropped leaf leaves its table, and a
+    /// default the file never spelled is not written in.
+    #[test]
+    fn diff_touches_only_what_changed() {
+        let mut doc = doc(
+            "# keep me\nlog_level = \"info\"\nprovider = \"deepseek\"\n\n[extra]\nunknown = 1\n\n[sandbox]\nnetwork = { enabled = false }\n",
+        );
+        let old: toml::Value = toml::from_str(doc.to_string().as_str()).expect("parses");
+        let mut new = old.clone();
+        let table = new.as_table_mut().expect("table");
+        table.insert("log_level".into(), "debug".into());
+        // A typed default the file never spelled: empty, nothing to write.
+        table.insert(
+            "http_headers".into(),
+            toml::Value::Table(toml::Table::new()),
+        );
+        table
+            .get_mut("sandbox")
+            .expect("sandbox")
+            .as_table_mut()
+            .expect("table")
+            .get_mut("network")
+            .expect("network")
+            .as_table_mut()
+            .expect("table")
+            .insert("enabled".into(), true.into());
+        table.remove("provider");
+        doc_apply_diff(&mut doc, &old, &new).expect("diff applies");
+        let rendered = doc.to_string();
+        assert!(
+            rendered.starts_with("# keep me\nlog_level = \"debug\"\n"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("[extra]\nunknown = 1"), "{rendered}");
+        assert!(
+            rendered.contains("network = { enabled = true }"),
+            "{rendered}"
+        );
+        assert!(!rendered.contains("provider"), "{rendered}");
+        assert!(!rendered.contains("http_headers"), "{rendered}");
+        // What the file says is the diff, minus the unspellable default.
+        let back: toml::Value = toml::from_str(&rendered).expect("round-trips");
+        new.as_table_mut().expect("table").remove("http_headers");
+        assert_eq!(&back, &new, "the rendered file says what the diff meant");
     }
 
     #[test]

@@ -2631,6 +2631,12 @@ pub fn resolve_former_model_keys(raw: &str) -> (String, Vec<String>) {
 pub struct ConfigStore {
     path: PathBuf,
     pub config: ConfigToml,
+    /// The text the file held when loaded (after the former-key resolver),
+    /// kept so [`Self::save`] can edit only the changed keys into it and
+    /// leave every comment, formatting choice and unknown key alone.
+    /// `None` when there was no file (or a test built the store by hand):
+    /// the save serializes the typed config whole.
+    raw: Option<String>,
 }
 
 impl ConfigStore {
@@ -2640,6 +2646,7 @@ impl ConfigStore {
             return Ok(Self {
                 path,
                 config: ConfigToml::default(),
+                raw: None,
             });
         }
 
@@ -2655,6 +2662,7 @@ impl ConfigStore {
         Ok(Self {
             path,
             config: parsed,
+            raw: Some(raw),
         })
     }
 
@@ -2664,13 +2672,64 @@ impl ConfigStore {
                 format!("failed to create config directory {}", parent.display())
             })?;
         }
-        let body = toml::to_string_pretty(&self.config).context("failed to serialize config")?;
+        let body = self.render()?;
         // Atomic — a fsynced sibling temp file renamed over the target —
         // like every other config write. Truncating the live file in place
         // used to leave it empty or torn on a crash. A symlinked config
         // keeps being followed.
         let target = fs::canonicalize(&self.path).unwrap_or_else(|_| self.path.clone());
         write_config_file_private(&target, &body)
+    }
+
+    /// The file body a save writes. With the loaded text in hand, the
+    /// difference between the config as loaded and the config now is
+    /// edited into that text key by key (`config_edit::doc_apply_diff`), so
+    /// a `config set` moves one line and the rest of the file — comments,
+    /// hand-written tables, keys nothing reads — stays as the user wrote
+    /// it. The rendered file is parsed back and must equal the config now;
+    /// anything else (no text to preserve, a diff the document cannot
+    /// express, a former-key alias the text spells differently) falls back
+    /// to serializing the typed config whole, which is what every save did
+    /// before and is still correct — just comment-less.
+    fn render(&self) -> Result<String> {
+        let plain = || toml::to_string_pretty(&self.config).context("failed to serialize config");
+        let Some(raw) = self.raw.as_deref() else {
+            return plain();
+        };
+        let Ok(mut doc) = raw.parse::<toml_edit::DocumentMut>() else {
+            return plain();
+        };
+        let Ok(loaded) = toml::from_str::<ConfigToml>(raw) else {
+            return plain();
+        };
+        // Upgrade a former-named model key in place before the diff edits
+        // it, so `set main_model` lands on the renamed line and not beside
+        // it.
+        for line in config_edit::migrate_former_model_keys(&mut doc) {
+            tracing::info!(target: "codesmith::config", "{line}");
+        }
+        let (Ok(old), Ok(new)) = (
+            toml::Value::try_from(&loaded),
+            toml::Value::try_from(&self.config),
+        ) else {
+            return plain();
+        };
+        if config_edit::doc_apply_diff(&mut doc, &old, &new).is_err() {
+            return plain();
+        }
+        let body = doc.to_string();
+        // The rendered file must reload to exactly the config now — comments
+        // are kept only where keeping them changes nothing else. Parsed
+        // through the typed schema first, so the defaults serde fills in on
+        // both sides cancel out and the comparison is between two configs,
+        // not between a file and its serialization.
+        match toml::from_str::<ConfigToml>(&body)
+            .ok()
+            .and_then(|cfg| toml::Value::try_from(&cfg).ok())
+        {
+            Some(written) if written == new => Ok(body),
+            _ => plain(),
+        }
     }
 
     #[must_use]
@@ -4425,6 +4484,7 @@ unix_socket_path = "/tmp/cw-hooks.sock"
 
         let store = ConfigStore {
             path: path.clone(),
+            raw: None,
             config: ConfigToml {
                 api_key: Some("new-secret".to_string()),
                 ..ConfigToml::default()
@@ -4518,6 +4578,7 @@ unix_socket_path = "/tmp/cw-hooks.sock"
 
         let store = ConfigStore {
             path: path.clone(),
+            raw: None,
             config: ConfigToml {
                 api_key: Some("new-secret".to_string()),
                 ..ConfigToml::default()
@@ -4563,6 +4624,7 @@ unix_socket_path = "/tmp/cw-hooks.sock"
 
         let store = ConfigStore {
             path: link.clone(),
+            raw: None,
             config: ConfigToml {
                 api_key: Some("new-secret".to_string()),
                 ..ConfigToml::default()
@@ -6465,6 +6527,48 @@ backend = "openai-compat"
         assert!(std::ptr::eq(a, b));
     }
 
+    /// Found in IT round 1 (BUG-CFG-02): `config set` rewrote the whole
+    /// file from the typed config, dropping every comment and every key
+    /// nothing reads. A save now edits the loaded text in place.
+    #[test]
+    fn save_edits_the_loaded_text_and_keeps_comments_and_extras() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "# top comment\nprovider = \"deepseek\" # trailing\n\n[extra]\nunknown_key = 1\n",
+        )
+        .expect("fixture");
+        let mut store = ConfigStore::load(Some(path.clone())).expect("loads");
+        store.config.set_value("log_level", "debug").expect("set");
+        store.save().expect("save");
+        let text = std::fs::read_to_string(&path).expect("read back");
+        assert!(text.starts_with("# top comment\n"), "{text}");
+        assert!(
+            text.contains("provider = \"deepseek\" # trailing"),
+            "{text}"
+        );
+        assert!(text.contains("[extra]\nunknown_key = 1"), "{text}");
+        assert!(text.contains("log_level = \"debug\""), "{text}");
+        // The typed defaults the file never spelled stay out of it.
+        assert!(!text.contains("http_headers"), "{text}");
+        assert!(!text.contains("[providers"), "{text}");
+        // An unset removes its line and nothing else.
+        store.config.unset_value("log_level").expect("unset");
+        store.save().expect("save");
+        let text = std::fs::read_to_string(&path).expect("read back");
+        assert!(!text.contains("log_level"), "{text}");
+        assert!(
+            text.contains("# top comment") && text.contains("unknown_key = 1"),
+            "{text}"
+        );
+        // The written file reloads to the same config.
+        let reloaded = ConfigStore::load(Some(path)).expect("reloads");
+        let written = toml::Value::try_from(&store.config).expect("serializes");
+        let back = toml::Value::try_from(&reloaded.config).expect("serializes");
+        assert_eq!(written, back);
+    }
+
     #[test]
     fn config_store_load_defaults_parse_and_read_failures() {
         use tempfile::TempDir;
@@ -6510,6 +6614,7 @@ backend = "openai-compat"
         fs::write(&blocker, "x").expect("seed blocker");
         let store = ConfigStore {
             path: blocker.join(CONFIG_FILE_NAME),
+            raw: None,
             config: ConfigToml::default(),
         };
         let err = store.save().expect_err("parent is a file");
@@ -6523,6 +6628,7 @@ backend = "openai-compat"
         fs::create_dir_all(&as_dir).expect("mkdir");
         let store = ConfigStore {
             path: as_dir,
+            raw: None,
             config: ConfigToml::default(),
         };
         let err = store.save().expect_err("path is a directory");
