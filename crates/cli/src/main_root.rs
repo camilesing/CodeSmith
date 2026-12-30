@@ -141,7 +141,8 @@ pub(crate) struct Cli {
     /// Custom API base URL.
     #[arg(long)]
     pub(crate) base_url: Option<String>,
-    /// Output verbosity for headless runs.
+    /// Accepted for compatibility, currently ignored: nothing reads it (headless
+    /// verbosity is --output-format); a warning says so at startup.
     #[arg(long)]
     pub(crate) output_mode: Option<String>,
     /// Log level override.
