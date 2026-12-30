@@ -1102,6 +1102,23 @@ pub(crate) fn run_config_command(store: &mut ConfigStore, command: ConfigCommand
             store.config.set_value(&key, &value)?;
             store.save()?;
             println!("set {key}");
+            // `model` is the custom-provider root fallback and sits under
+            // `main_model` everywhere; a user meaning to change the main model
+            // with `config set model` saw no effect and no hint (IT round 1,
+            // BUG-CFG-01).
+            if key == "model" {
+                let main = store
+                    .config
+                    .main_model
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|model| !model.is_empty())
+                    .unwrap_or("<unset>");
+                println!(
+                    "note: `model` is the fallback under `main_model` (currently {main}); \
+                     `codesmith config set main_model <id>` changes the main model"
+                );
+            }
             Ok(())
         }
         ConfigCommand::Unset { key } => {
