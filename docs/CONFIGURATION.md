@@ -63,8 +63,8 @@ Consolidated resolution order (highest first):
    file's top-level keys, then the per-project overlay merged on top
 3. API-key fallbacks after any explicit CLI `--api-key`, by caller:
    runtime client construction (REPL, `exec`, `serve`) resolves
-   `config -> env -> store`; `codesmith auth status` and the library
-   runtime-options resolver probe `config -> store -> env`
+   `config -> env -> store`, and `codesmith auth status` reports the same
+   order; the library runtime-options resolver probes `config -> store -> env`
 4. managed config (`managed_config_path`, default
    `/etc/codesmith/managed_config.toml`), applied after user + env values
 5. requirements validation (`requirements_path`, default
@@ -571,8 +571,8 @@ Most runtime environment variables override config values. API-key variables are
 fallbacks after saved config values — and so is a provider's `<PROVIDER>_BASE_URL`,
 with `CODESMITH_BASE_URL` as the exception (see the resolution order above).
 Runtime client construction consults the API-key variables before the credential
-store (`config -> env -> store`); `auth status` and the library resolver probe the
-store before the environment.
+store (`config -> env -> store`), and `auth status` names the source that order
+picks; the library resolver probes the store before the environment.
 
 App-level variables all use the `CODESMITH_*` prefix:
 

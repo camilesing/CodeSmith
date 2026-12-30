@@ -57,8 +57,8 @@ preset = "experiment"  # 全部开启，含预览特性与侵入式机制
 2. 配置文件值——先应用选中的 `[profiles.<name>]` 档案覆盖文件顶层键，
    再在其上合并项目级 overlay
 3. API 密钥回退链（在任何显式 CLI `--api-key` 之后，按调用方区分）：
-   运行时客户端构造（REPL、`exec`、`serve`）按 `config -> env -> store`；
-   `codesmith auth status` 与库级 runtime-options 解析器按
+   运行时客户端构造（REPL、`exec`、`serve`）按 `config -> env -> store`，
+   `codesmith auth status` 也按同一顺序报告；库级 runtime-options 解析器按
    `config -> store -> env`
 4. 托管配置（`managed_config_path`，默认
    `/etc/codesmith/managed_config.toml`），在用户 + 环境变量值之后应用
@@ -515,8 +515,8 @@ main_model = "codesmith-coder:1.3b"
 
 大多数运行时环境变量会覆盖配置值。API 密钥变量排在已保存配置之后，provider 的
 `<PROVIDER>_BASE_URL` 也是如此，`CODESMITH_BASE_URL` 是例外（见上文解析顺序）。
-运行时客户端构造先于凭据存储查询 API 密钥变量（`config -> env -> store`），而
-`auth status` 与库级解析器先探测存储、再探测环境变量。
+运行时客户端构造先于凭据存储查询 API 密钥变量（`config -> env -> store`），
+`auth status` 报告的也是这一顺序选中的来源；库级解析器先探测存储、再探测环境变量。
 
 应用级变量统一使用 `CODESMITH_*` 前缀：
 

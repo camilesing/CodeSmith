@@ -847,19 +847,23 @@ fn auth_status_lines(store: &ConfigStore, secrets: &Secrets) -> Vec<String> {
     let keyring_key = keyring_key.filter(|_| store_consulted);
     let env_key = provider_env_value(provider);
 
+    // The runtime's order (`main_root::resolve_api_key_source`): config,
+    // then the environment, then the secret store. Status used to list the
+    // store before the env and named a store key "active" while requests
+    // went out with the env key (IT round 1, BUG-AUTH-01).
     let active_source = if config_key.is_some() {
         "config"
-    } else if keyring_key.is_some() {
-        "secret store"
     } else if env_key.is_some() {
         "env"
+    } else if keyring_key.is_some() {
+        "secret store"
     } else {
         "missing"
     };
     let active_last4 = config_key
         .map(last4_label)
-        .or_else(|| keyring_key.as_deref().map(last4_label))
-        .or_else(|| env_key.as_ref().map(|(_, value)| last4_label(value)));
+        .or_else(|| env_key.as_ref().map(|(_, value)| last4_label(value)))
+        .or_else(|| keyring_key.as_deref().map(last4_label));
     let active_label = active_last4
         .map(|last4| format!("{active_source} (last4: {last4})"))
         .unwrap_or_else(|| active_source.to_string());
@@ -881,7 +885,7 @@ fn auth_status_lines(store: &ConfigStore, secrets: &Secrets) -> Vec<String> {
         ),
         format!("active source: {active_label}"),
         if store_consulted {
-            "lookup order: config -> secret store -> env".to_string()
+            "lookup order: config -> env -> secret store".to_string()
         } else {
             "lookup order: config -> env (the runtime does not read the secret store for this provider)"
                 .to_string()
