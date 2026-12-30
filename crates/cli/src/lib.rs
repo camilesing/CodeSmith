@@ -1232,7 +1232,9 @@ pub(crate) fn run_thread_command(command: ThreadCommand) -> Result<()> {
 
 pub(crate) fn run_sandbox_check(command: String, ask: ApprovalModeArg) -> Result<()> {
     let decision = sandbox_check_decision(&command, ask)?;
-    println!(
+    // The verdict is the command's stdout; the caveat rides stderr so
+    // `codesmith sandbox check "ls" | jq .` parses (IT round 1, BUG-APPR-02).
+    eprintln!(
         "note: decision computed with the built-in default policy (user exec rules not loaded)"
     );
     println!("{}", serde_json::to_string_pretty(&decision)?);
