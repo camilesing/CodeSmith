@@ -37,7 +37,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use codesmith_agent::llm_client::{LlmClient, StreamEventBox};
 use codesmith_agent::models::MessageRequest;
 use rig_core::client::CompletionClient;
@@ -96,6 +96,39 @@ pub(crate) fn build_header_map(
         }
     }
     map
+}
+
+/// The reqwest client behind the adapter's HTTP shims (`/models`, FIM,
+/// translate). Honours the provider's extra headers; the shim adds bearer
+/// auth + JSON body per call. Bounded: these are LLM round-trips, so the
+/// total window is generous while a connect stall still fails fast. FIM on
+/// large prompt+suffix pairs can legitimately run past two minutes, so the
+/// cap is env-tunable (the engine has no deadline covering these single
+/// POSTs, so "no total timeout" is not an option). `what` names the
+/// provider in the build error.
+pub(crate) fn shim_http_client(
+    http_headers: &std::collections::HashMap<String, String>,
+    what: &str,
+) -> Result<reqwest::Client> {
+    let timeout_secs = match std::env::var("CODESMITH_SHIM_TIMEOUT_SECS") {
+        Ok(raw) => raw.trim().parse::<u64>().context(
+            "CODESMITH_SHIM_TIMEOUT_SECS must be a number of seconds \
+             (the provider HTTP shim's total request cap)",
+        )?,
+        Err(_) => 120,
+    };
+    let mut default_headers = build_header_map(http_headers);
+    // The shim injects `Authorization: Bearer …` per request; a user-supplied
+    // Authorization in the defaults would be appended alongside it (reqwest
+    // merges per-request over defaults), leaving two competing credentials on
+    // the wire. Drop it so there is exactly one source of auth.
+    default_headers.remove(reqwest::header::AUTHORIZATION);
+    reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(timeout_secs))
+        .default_headers(default_headers)
+        .build()
+        .with_context(|| format!("failed to build the {what} HTTP shim client"))
 }
 
 /// One extra header as typed name + value, or the reason it cannot travel.
@@ -403,13 +436,15 @@ where
     }
 
     fn list_models(&self) -> Pin<Box<dyn Future<Output = Result<Vec<String>>> + Send + '_>> {
-        // Only the `deepseek` factory wires an HTTP shim into `RigLlmClient`
-        // (for FIM/translate); other providers pass `None` and inherit the
-        // "empty list" behaviour. Reusing the FIM http client for `/models` is
-        // sound because the two surfaces coincide on DeepSeek (same base_url +
-        // bearer auth). OpenAI-compat `/models` for the other providers is a
-        // separate future improvement — today those return empty, matching the
-        // trait default.
+        // `/models` rides the same HTTP shim as FIM/translate: same base_url,
+        // same bearer auth, the OpenAI-shaped `{data: [{id}]}` payload. The
+        // factories with an OpenAI-compatible `/models` (deepseek and the
+        // openai-compat family, which includes custom `[[providers.custom]]`
+        // gateways) wire that shim in; the rest pass `None` and inherit the
+        // "empty list" behaviour, matching the trait default. Found in IT
+        // round 1 (BUG-MODEL-01): the openai-compat family passed `None`, so
+        // `codesmith models` under a custom provider sent no request and
+        // printed "No models returned by the API."
         let Some(http) = self.http.clone() else {
             return Box::pin(async move { Ok(Vec::new()) });
         };

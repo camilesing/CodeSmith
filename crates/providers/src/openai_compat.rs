@@ -22,7 +22,7 @@ use codesmith_agent::provider::{ProviderConfig, ProviderFactory, ProviderId};
 use rig_core::providers::openai;
 
 use crate::rig_adapter::{
-    GenericShaper, H2FallbackClient, RigLlmClient, build_header_map, header_pairs,
+    GenericShaper, H2FallbackClient, RigLlmClient, build_header_map, header_pairs, shim_http_client,
 };
 
 /// Factory for a single OpenAI-compatible builtin provider kind. Identical
@@ -127,16 +127,19 @@ impl ProviderFactory for OpenAiCompatFactory {
             .build()
             .with_context(|| format!("failed to build rig openai-compat '{}' client", self.name))?;
 
+        // The `/models` list (and FIM/translate, for a gateway that proxies
+        // DeepSeek) ride the HTTP shim: same base_url, same bearer auth.
+        // Without it `codesmith models` under a custom provider sent no
+        // request and reported an empty catalog (IT round 1, BUG-MODEL-01).
+        let http = shim_http_client(&cfg.http_headers, self.name)?;
+
         let adapter = RigLlmClient::new(
             client,
             default_model,
             GenericShaper::new(self.name),
             base_url,
-            // No FIM/translate endpoints behind LlmClient for this family,
-            // so the adapter needs neither the http shim nor a copy of the
-            // api key (all api_key readers are gated on the shim).
-            None,
-            None,
+            Some(cfg.api_key.clone()),
+            Some(http),
         );
         Ok(Arc::new(adapter.with_headers(header_pairs(&cfg.http_headers))) as LlmClientHandle)
     }
