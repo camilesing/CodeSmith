@@ -644,7 +644,9 @@ pub(crate) struct SetupArgs {
     /// Print a compact, read-only status report (no network calls)
     #[arg(long, default_value_t = false, conflicts_with_all = ["mcp", "skills", "tools", "plugins", "all", "local", "clean"])]
     status: bool,
-    /// Remove regenerable session checkpoints (latest + offline_queue)
+    /// List the regenerable session checkpoints (latest + offline_queue) that
+    /// `--clean --force` removes: a dry run on its own, like `--force` for
+    /// every other `setup` write.
     #[arg(long, default_value_t = false, conflicts_with_all = ["mcp", "skills", "tools", "plugins", "all", "local", "status"])]
     clean: bool,
 }
