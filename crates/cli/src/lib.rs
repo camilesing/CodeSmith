@@ -370,6 +370,25 @@ Pinned tags, local image builds, volume ownership, and non-interactive
 pipelines: https://github.com/camilesing/CodeSmith/blob/main/docs/DOCKER.md
 ";
 
+/// The bare (non-option) words argv holds, joined as one prompt, when
+/// *every* argument is a bare word — a prompt typed without `-p`
+/// (`codesmith explain this function`), not a mistyped subcommand. An
+/// option anywhere means a later word may be its value, so this stays
+/// `None` there and the single-word shape below answers instead. Found in
+/// IT round 1 (BUG-BOOT-01): a multi-word prompt got clap's raw usage error
+/// with no hint that `-p` was the missing piece.
+pub(crate) fn all_bare_words<S: AsRef<std::ffi::OsStr>>(argv: &[S]) -> Option<String> {
+    let mut words = Vec::new();
+    for arg in argv.iter().skip(1) {
+        let text = arg.as_ref().to_str()?;
+        if text.starts_with('-') {
+            return None;
+        }
+        words.push(text);
+    }
+    (!words.is_empty()).then(|| words.join(" "))
+}
+
 /// True when argv holds exactly one free (non-option) word — the shape in
 /// which clap reports `InvalidSubcommand` for a mistyped subcommand name.
 /// Free words cannot reach the model: the prompt is delivered only through
@@ -404,7 +423,11 @@ pub(crate) fn is_single_bare_word<S: AsRef<std::ffi::OsStr>>(argv: &[S]) -> bool
 /// Built through the context path rather than `Command::error`, because a raw
 /// message is rendered as-is and would drop the `tip:` lines; the context
 /// formatter is what draws them.
-fn unknown_subcommand_error(word: &str) -> clap::Error {
+///
+/// `suggested` carries clap's own tips for the error being replaced ("a
+/// similar subcommand exists"), so they survive; the first word is the
+/// subcommand clap rejected, the prompt spelling is what the user typed.
+fn unknown_subcommand_error(word: &str, prompt: &str, suggested: Vec<String>) -> clap::Error {
     let mut cmd = Cli::command();
     let usage = cmd.render_usage();
     let mut err = clap::Error::new(ErrorKind::InvalidSubcommand).with_cmd(&cmd);
@@ -413,14 +436,20 @@ fn unknown_subcommand_error(word: &str) -> clap::Error {
         ContextValue::String(word.to_string()),
     );
     err.insert(ContextKind::Usage, ContextValue::StyledStr(usage));
+    // A multi-word prompt is quoted so the hint pastes back as one argument.
+    let spelled = if prompt.contains(char::is_whitespace) {
+        format!("\"{prompt}\"")
+    } else {
+        prompt.to_string()
+    };
+    let mut tips = suggested;
+    tips.push(format!(
+        "to send this as a prompt, run: codesmith -p {spelled}"
+    ));
+    tips.push("run `codesmith --help` to see all commands".to_string());
     err.insert(
         ContextKind::Suggested,
-        ContextValue::StyledStrs(vec![
-            StyledStr::from(format!(
-                "to send this as a prompt, run: codesmith -p {word}"
-            )),
-            StyledStr::from("run `codesmith --help` to see all commands"),
-        ]),
+        ContextValue::StyledStrs(tips.into_iter().map(StyledStr::from).collect()),
     );
     err
 }
@@ -2465,7 +2494,7 @@ mod tests {
 
     #[test]
     fn unknown_subcommand_error_uses_clap_usage_shape() {
-        let err = unknown_subcommand_error("docotr");
+        let err = unknown_subcommand_error("docotr", "docotr", Vec::new());
 
         assert_eq!(err.kind(), ErrorKind::InvalidSubcommand);
         let rendered = err.to_string();
@@ -2481,6 +2510,46 @@ mod tests {
                 "missing {token:?} in:\n{rendered}"
             );
         }
+    }
+
+    /// IT round 1 (BUG-BOOT-01): a multi-word prompt spelled without `-p`
+    /// gets the hint with its whole (quoted) text, and clap's similar-
+    /// subcommand tip survives the replacement error.
+    #[test]
+    fn unknown_subcommand_error_hints_a_multi_word_prompt_and_keeps_claps_tips() {
+        let err = unknown_subcommand_error(
+            "explain",
+            "explain this function",
+            vec!["a similar subcommand exists: 'execpolicy'".to_string()],
+        );
+        let rendered = err.to_string();
+        assert!(
+            rendered.contains("tip: a similar subcommand exists: 'execpolicy'"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains(
+                "tip: to send this as a prompt, run: codesmith -p \"explain this function\""
+            ),
+            "{rendered}"
+        );
+
+        assert_eq!(
+            all_bare_words(&["codesmith", "explain", "this", "function"]),
+            Some("explain this function".to_string())
+        );
+        assert_eq!(
+            all_bare_words(&["codesmith", "docotr"]),
+            Some("docotr".to_string())
+        );
+        // An option may own the next word: no joined hint.
+        assert_eq!(
+            all_bare_words(&["codesmith", "docotr", "--model", "x"]),
+            None
+        );
+        assert_eq!(all_bare_words(&["codesmith", "--", "one", "two"]), None);
+        assert_eq!(all_bare_words(&["codesmith"]), None);
+        assert!(is_single_bare_word(&["codesmith", "--verbose", "docotr"]));
     }
 
     #[test]

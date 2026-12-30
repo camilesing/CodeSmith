@@ -1075,9 +1075,22 @@ pub(crate) async fn real_main() -> Result<()> {
             if err.kind() == clap::error::ErrorKind::InvalidSubcommand
                 && let Some(clap::error::ContextValue::String(word)) =
                     err.get(clap::error::ContextKind::InvalidSubcommand)
-                && crate::is_single_bare_word(&argv)
             {
-                crate::unknown_subcommand_error(word).exit();
+                // A prompt typed without `-p` (every word bare) hints with
+                // the whole text; a lone mistyped word beside options hints
+                // with that word. clap's "a similar subcommand exists"
+                // travels with either.
+                let prompt = crate::all_bare_words(&argv)
+                    .or_else(|| crate::is_single_bare_word(&argv).then(|| word.clone()));
+                if let Some(prompt) = prompt {
+                    let suggested = match err.get(clap::error::ContextKind::Suggested) {
+                        Some(clap::error::ContextValue::StyledStrs(tips)) => {
+                            tips.iter().map(ToString::to_string).collect()
+                        }
+                        _ => Vec::new(),
+                    };
+                    crate::unknown_subcommand_error(word, &prompt, suggested).exit();
+                }
             }
             err.exit();
         }
