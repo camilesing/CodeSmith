@@ -70,7 +70,12 @@ regex = "1.11"
 # thread (see refresh_kimi_oauth_token), never directly on the tokio
 # runtime — the blocking client panics on a runtime worker.
 reqwest = { workspace = true, features = ["blocking", "json", "stream", "multipart", "form", "rustls", "http2", "gzip", "brotli"] }
-rustyline = "14.0.0"
+# `buffer-redux`: the stdin `BufReader` reads whatever is queued, so a
+# keystroke that lands while a command runs is already consumed past the
+# Enter that submitted the previous line. Without the feature rustyline's
+# `unbuffer()` drops those bytes (IT round 1: a queued second command
+# vanished; same for a multi-line paste); with it they start the next line.
+rustyline = { version = "14.0.0", features = ["buffer-redux"] }
 schemars.workspace = true
 semver.workspace = true
 serde.workspace = true
