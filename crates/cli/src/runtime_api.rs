@@ -10,14 +10,14 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use async_stream::stream;
-use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
+use axum::Router;
+use axum::extract::{DefaultBodyLimit, FromRequest, Path, Query, Request, State};
 use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::Html;
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post, put};
-use axum::{Json, Router};
 use chrono::Utc;
 use codesmith_protocol::runtime::{RUNTIME_EVENT_ENVELOPE_SCHEMA_VERSION, RuntimeEventEnvelope};
 use serde::{Deserialize, Serialize};
@@ -706,6 +706,7 @@ pub fn build_router(state: RuntimeApiState) -> Router {
         .route("/mobile", get(mobile_page))
         .route("/mobile/", get(mobile_page))
         .merge(api_routes)
+        .fallback(api_not_found)
         .layer(cors_layer(&state.cors_origins))
         // Turn attachments ride the request body as canonical base64, so
         // the body has to fit a full attachment budget — far past axum's
@@ -3708,6 +3709,79 @@ impl ApiError {
             message: message.into(),
         }
     }
+}
+
+/// `axum::Json` whose *rejections* are the API's error shape. The plain
+/// text axum emits by default for a malformed body broke `| jq .` on every
+/// bad request (IT round 1, BUG-SERVE-01); the response side is unchanged.
+struct Json<T>(T);
+
+impl<S, T> FromRequest<S> for Json<T>
+where
+    S: Send + Sync,
+    T: serde::de::DeserializeOwned + Send + Sync + 'static,
+{
+    type Rejection = ApiError;
+
+    async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
+        match axum::Json::<T>::from_request(req, state).await {
+            Ok(axum::Json(value)) => Ok(Self(value)),
+            // Each rejection keeps its own status (400 malformed JSON, 413
+            // over the body ceiling, 415 wrong content type); only the body
+            // changes shape.
+            Err(rejection) => Err(ApiError {
+                status: rejection.status(),
+                message: rejection.body_text(),
+            }),
+        }
+    }
+}
+
+impl<T> From<T> for Json<T> {
+    fn from(value: T) -> Self {
+        Self(value)
+    }
+}
+
+// The same surface axum's own `Json` has, so handlers and tests that read
+// through one see no difference.
+impl<T> std::fmt::Debug for Json<T>
+where
+    T: std::fmt::Debug,
+{
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Json").field(&self.0).finish()
+    }
+}
+
+impl<T> std::ops::Deref for Json<T> {
+    type Target = T;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<T> std::ops::DerefMut for Json<T> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl<T> IntoResponse for Json<T>
+where
+    T: serde::Serialize,
+{
+    fn into_response(self) -> Response {
+        axum::Json(self.0).into_response()
+    }
+}
+
+/// Every unrouted path answers in the API's error shape — the default 404
+/// came with an empty body, so a client piping through `jq` saw nothing (IT
+/// round 1, BUG-SERVE-01).
+async fn api_not_found() -> ApiError {
+    ApiError::not_found("no such route")
 }
 
 impl IntoResponse for ApiError {
