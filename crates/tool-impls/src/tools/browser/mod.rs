@@ -39,8 +39,8 @@ use codesmith_agent_runtime::network_policy::{
     Decision, host_from_url, network_approval_requirement,
 };
 use codesmith_agent_runtime::tools::spec::{
-    ApprovalRequirement, ToolCapability, ToolContext, ToolError, ToolResult, ToolSpec, optional_bool,
-    optional_str, optional_u64, required_str,
+    ApprovalRequirement, ToolCapability, ToolContext, ToolError, ToolResult, ToolSpec,
+    optional_bool, optional_str, optional_u64, required_str,
 };
 use serde_json::{Value, json};
 use tokio::sync::Mutex as AsyncMutex;
@@ -95,7 +95,10 @@ fn lookup(namespace: &str) -> Option<Arc<Session>> {
     let map = sessions().lock().unwrap_or_else(|e| e.into_inner());
     let found = map.get(namespace).cloned();
     if let Some(session) = &found {
-        *session.last_access.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+        *session
+            .last_access
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Instant::now();
     }
     found
 }
@@ -124,8 +127,12 @@ async fn acquire(namespace: &str, context: &ToolContext) -> Result<Arc<Session>,
         let idle: Vec<String> = map
             .iter()
             .filter(|(_, session)| {
-                now.duration_since(*session.last_access.lock().unwrap_or_else(|e| e.into_inner()))
-                    > IDLE_TTL
+                now.duration_since(
+                    *session
+                        .last_access
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner()),
+                ) > IDLE_TTL
             })
             .map(|(key, _)| key.clone())
             .collect();
@@ -138,7 +145,10 @@ async fn acquire(namespace: &str, context: &ToolContext) -> Result<Arc<Session>,
             let oldest = map
                 .iter()
                 .min_by_key(|(_, session)| {
-                    *session.last_access.lock().unwrap_or_else(|e| e.into_inner())
+                    *session
+                        .last_access
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
                 })
                 .map(|(key, _)| key.clone());
             match oldest {
@@ -175,7 +185,9 @@ fn normalize_url(raw: &str) -> Result<String, ToolError> {
         return Err(ToolError::invalid_input(format!("{raw:?} is not a URL")));
     };
     match parsed.scheme() {
-        "http" | "https" | "about" if parsed.scheme() != "about" || parsed.as_str() == "about:blank" => {
+        "http" | "https" | "about"
+            if parsed.scheme() != "about" || parsed.as_str() == "about:blank" =>
+        {
             Ok(parsed.to_string())
         }
         other => Err(ToolError::invalid_input(format!(
@@ -193,9 +205,7 @@ fn target_of(input: &Value) -> Result<Option<Target>, ToolError> {
     match (x, y) {
         (Some(x), Some(y)) => Ok(Some(Target::Point(x, y))),
         (None, None) => Ok(None),
-        _ => Err(ToolError::invalid_input(
-            "coordinates need both x and y",
-        )),
+        _ => Err(ToolError::invalid_input("coordinates need both x and y")),
     }
 }
 
@@ -329,14 +339,12 @@ async fn run(
             }
             let double = optional_bool(input, "double_click", false)?;
             let before = browser.arm().await;
-            browser.click(&target, button, double).await.map_err(cdp_error)?;
+            browser
+                .click(&target, button, double)
+                .await
+                .map_err(cdp_error)?;
             browser.settle(before).await;
-            report(
-                browser,
-                &format!("Clicked {}", target.describe()),
-                true,
-            )
-            .await
+            report(browser, &format!("Clicked {}", target.describe()), true).await
         }
         "type" => {
             let text = required_str(input, "text")?;
@@ -425,8 +433,7 @@ async fn run(
         "wait" => {
             let selector = optional_str(input, "selector");
             let text = optional_str(input, "text");
-            let timeout = optional_u64(input, "timeout_ms", DEFAULT_WAIT_MS)?
-                .min(MAX_WAIT_MS);
+            let timeout = optional_u64(input, "timeout_ms", DEFAULT_WAIT_MS)?.min(MAX_WAIT_MS);
             browser
                 .wait_for(selector, text, Duration::from_millis(timeout))
                 .await
@@ -591,7 +598,8 @@ impl ToolSpec for BrowserTool {
             return ApprovalRequirement::Suggest;
         }
         if let Some(url) = input.get("url").and_then(Value::as_str)
-            && let Some(host) = host_from_url(&normalize_url(url).unwrap_or_else(|_| url.to_string()))
+            && let Some(host) =
+                host_from_url(&normalize_url(url).unwrap_or_else(|_| url.to_string()))
             && network_approval_requirement(context.network_policy.as_ref(), &host, TOOL_POLICY_ID)
                 == ApprovalRequirement::Required
         {
@@ -628,7 +636,10 @@ impl ToolSpec for BrowserTool {
         }
         let session = acquire(&namespace, context).await?;
         let mut browser = session.browser.lock().await;
-        *session.last_access.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+        *session
+            .last_access
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Instant::now();
         if browser.is_closed() {
             tracing::warn!(
                 target: "browser",
@@ -642,9 +653,7 @@ impl ToolSpec for BrowserTool {
                 .await
                 .map_err(ToolError::not_available)?;
         }
-        browser
-            .gate()
-            .set_decider(context.network_policy.clone());
+        browser.gate().set_decider(context.network_policy.clone());
         run(&mut browser, action, &input, context).await
     }
 }
@@ -656,7 +665,10 @@ mod tests {
 
     #[test]
     fn url_normalization_adds_https_and_refuses_other_schemes() {
-        assert_eq!(normalize_url("example.com/x").unwrap(), "https://example.com/x");
+        assert_eq!(
+            normalize_url("example.com/x").unwrap(),
+            "https://example.com/x"
+        );
         assert_eq!(normalize_url(" http://a.b ").unwrap(), "http://a.b/");
         assert_eq!(normalize_url("about:blank").unwrap(), "about:blank");
         assert!(normalize_url("file:///etc/passwd").is_err());
@@ -700,7 +712,10 @@ mod tests {
             tool.approval_requirement_for_input(&json!({"action": "type", "text": "x"}), &context),
             ApprovalRequirement::Suggest
         );
-        assert!(tool.capabilities().contains(&ToolCapability::ReadOnlyByInput));
+        assert!(
+            tool.capabilities()
+                .contains(&ToolCapability::ReadOnlyByInput)
+        );
         assert!(!tool.capabilities().contains(&ToolCapability::WritesFiles));
         for action in ACTIONS {
             assert!(
@@ -724,7 +739,9 @@ mod tests {
 
     #[test]
     fn a_prompting_network_policy_asks_before_a_navigation() {
-        use codesmith_agent_runtime::network_policy::{Decision, NetworkPolicy, NetworkPolicyDecider};
+        use codesmith_agent_runtime::network_policy::{
+            Decision, NetworkPolicy, NetworkPolicyDecider,
+        };
         let prompting = NetworkPolicyDecider::new(
             NetworkPolicy {
                 default: Decision::Prompt.into(),
@@ -765,12 +782,23 @@ mod tests {
     fn evaluate_output_cuts_multibyte_text_on_a_char_boundary() {
         // 21 000 bytes, 7 000 characters: past the byte count, under the cap.
         let under = Value::String("汉".repeat(7_000));
-        assert_eq!(render_value(&under), "汉".repeat(7_000), "no cut under the cap");
+        assert_eq!(
+            render_value(&under),
+            "汉".repeat(7_000),
+            "no cut under the cap"
+        );
         // 75 000 bytes, 25 000 characters: cut at the 20 000th character.
         let over = Value::String("汉".repeat(25_000));
         let text = render_value(&over);
-        assert!(text.ends_with("narrow the expression)"), "{}", &text[text.len() - 40..]);
-        assert!(text.starts_with(&"汉".repeat(20_000)), "cut at the 20 000th char");
+        assert!(
+            text.ends_with("narrow the expression)"),
+            "{}",
+            &text[text.len() - 40..]
+        );
+        assert!(
+            text.starts_with(&"汉".repeat(20_000)),
+            "cut at the 20 000th char"
+        );
         assert!(text.chars().count() < 20_100, "{}", text.chars().count());
     }
 
@@ -862,13 +890,16 @@ mod tests {
         );
         let dir = tempfile::tempdir().expect("tempdir");
         let port = fixture_server().await;
-        let context = ToolContext::new(dir.path())
-            .with_state_namespace("browser-integration".to_string());
+        let context =
+            ToolContext::new(dir.path()).with_state_namespace("browser-integration".to_string());
         let tool = BrowserTool;
         let base = format!("http://127.0.0.1:{port}");
 
         let first = tool
-            .execute(json!({"action": "navigate", "url": format!("{base}/")}), &context)
+            .execute(
+                json!({"action": "navigate", "url": format!("{base}/")}),
+                &context,
+            )
             .await
             .expect("navigate");
         assert!(
@@ -884,7 +915,10 @@ mod tests {
         assert!(!first.content.contains("Dialog open"), "{}", first.content);
 
         let typed = tool
-            .execute(json!({"action": "type", "ref": name, "text": "Ada", "replace": true}), &context)
+            .execute(
+                json!({"action": "type", "ref": name, "text": "Ada", "replace": true}),
+                &context,
+            )
             .await
             .expect("type");
         assert!(typed.content.contains("value=\"Ada\""), "{}", typed.content);
@@ -892,9 +926,16 @@ mod tests {
             .execute(json!({"action": "click", "ref": go}), &context)
             .await
             .expect("click");
-        assert!(clicked.content.contains("h1: Hi Ada"), "{}", clicked.content);
+        assert!(
+            clicked.content.contains("h1: Hi Ada"),
+            "{}",
+            clicked.content
+        );
         let evaluated = tool
-            .execute(json!({"action": "evaluate", "expression": "document.title"}), &context)
+            .execute(
+                json!({"action": "evaluate", "expression": "document.title"}),
+                &context,
+            )
             .await
             .expect("evaluate");
         assert_eq!(evaluated.content, "CS Test");
@@ -929,19 +970,35 @@ mod tests {
             .execute(json!({"action": "snapshot"}), &context)
             .await
             .expect("snapshot under a dialog");
-        assert!(refused.content.contains("Dialog open"), "{}", refused.content);
+        assert!(
+            refused.content.contains("Dialog open"),
+            "{}",
+            refused.content
+        );
         let answered = tool
             .execute(json!({"action": "dialog", "accept": true}), &context)
             .await
             .expect("dialog");
-        assert!(!answered.content.contains("Dialog open"), "{}", answered.content);
-        assert!(answered.content.contains("# CS Test"), "{}", answered.content);
+        assert!(
+            !answered.content.contains("Dialog open"),
+            "{}",
+            answered.content
+        );
+        assert!(
+            answered.content.contains("# CS Test"),
+            "{}",
+            answered.content
+        );
 
         let shot = tool
             .execute(json!({"action": "screenshot"}), &context)
             .await
             .expect("screenshot");
-        assert!(shot.content.contains("Screenshot saved:"), "{}", shot.content);
+        assert!(
+            shot.content.contains("Screenshot saved:"),
+            "{}",
+            shot.content
+        );
         let shots = std::fs::read_dir(dir.path().join(".codesmith").join("browser"))
             .map(|entries| entries.count())
             .unwrap_or(0);
@@ -951,17 +1008,28 @@ mod tests {
             .execute(json!({"action": "tabs", "tab_action": "new"}), &context)
             .await
             .expect("new tab");
-        assert!(new_tab.content.starts_with("Opened a new tab"), "{}", new_tab.content);
+        assert!(
+            new_tab.content.starts_with("Opened a new tab"),
+            "{}",
+            new_tab.content
+        );
         let list = tool
             .execute(json!({"action": "tabs"}), &context)
             .await
             .expect("list");
         assert!(list.content.contains("Tabs (2):"), "{}", list.content);
         let selected = tool
-            .execute(json!({"action": "tabs", "tab_action": "select", "tab": 0}), &context)
+            .execute(
+                json!({"action": "tabs", "tab_action": "select", "tab": 0}),
+                &context,
+            )
             .await
             .expect("select");
-        assert!(selected.content.contains("# CS Test"), "{}", selected.content);
+        assert!(
+            selected.content.contains("# CS Test"),
+            "{}",
+            selected.content
+        );
 
         // A dialog on a background tab stays known: open a third tab whose
         // page alerts a moment later, then go back to the first before it
@@ -971,21 +1039,30 @@ mod tests {
         // the tab list names it while another tab is current and busy, and
         // selecting the tab reports it.
         let late = tool
-            .execute(json!({"action": "tabs", "tab_action": "new", "url": format!("{base}/delayed")}), &context)
+            .execute(
+                json!({"action": "tabs", "tab_action": "new", "url": format!("{base}/delayed")}),
+                &context,
+            )
             .await
             .expect("new tab at the late-alert page");
         assert!(late.content.contains("p: late page"), "{}", late.content);
         let first_again = tool
-            .execute(json!({"action": "tabs", "tab_action": "select", "tab": 0}), &context)
+            .execute(
+                json!({"action": "tabs", "tab_action": "select", "tab": 0}),
+                &context,
+            )
             .await
             .expect("back to the first tab");
-        assert!(first_again.content.contains("# CS Test"), "{}", first_again.content);
+        assert!(
+            first_again.content.contains("# CS Test"),
+            "{}",
+            first_again.content
+        );
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         let listed = loop {
             // Any action on the first tab drains the event queue with that
             // tab current — the pump that dropped the background dialog.
-            tool
-                .execute(json!({"action": "snapshot"}), &context)
+            tool.execute(json!({"action": "snapshot"}), &context)
                 .await
                 .expect("snapshot on the first tab");
             let listed = tool
@@ -1002,11 +1079,16 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         };
         assert!(
-            listed.lines().any(|line| line.contains("[2]") && line.contains("(dialog open)")),
+            listed
+                .lines()
+                .any(|line| line.contains("[2]") && line.contains("(dialog open)")),
             "the background tab's dialog is named in the list: {listed}"
         );
         let met = tool
-            .execute(json!({"action": "tabs", "tab_action": "select", "tab": 2}), &context)
+            .execute(
+                json!({"action": "tabs", "tab_action": "select", "tab": 2}),
+                &context,
+            )
             .await
             .expect("select the late tab")
             .content;
@@ -1015,11 +1097,17 @@ mod tests {
             .execute(json!({"action": "dialog", "accept": true}), &context)
             .await
             .expect("answer the late alert");
-        assert!(answered_late.content.contains("p: late page"), "{}", answered_late.content);
-        tool
-            .execute(json!({"action": "tabs", "tab_action": "select", "tab": 0}), &context)
-            .await
-            .expect("back to the first tab for the rest");
+        assert!(
+            answered_late.content.contains("p: late page"),
+            "{}",
+            answered_late.content
+        );
+        tool.execute(
+            json!({"action": "tabs", "tab_action": "select", "tab": 0}),
+            &context,
+        )
+        .await
+        .expect("back to the first tab for the rest");
 
         let stale = tool
             .execute(json!({"action": "click", "ref": "e999"}), &context)
@@ -1032,7 +1120,9 @@ mod tests {
 
         // A denying policy on the same session refuses the navigation before
         // the page is asked for it.
-        use codesmith_agent_runtime::network_policy::{Decision, NetworkPolicy, NetworkPolicyDecider};
+        use codesmith_agent_runtime::network_policy::{
+            Decision, NetworkPolicy, NetworkPolicyDecider,
+        };
         let denying = ToolContext::new(dir.path())
             .with_state_namespace("browser-integration".to_string())
             .with_network_policy(NetworkPolicyDecider::new(
@@ -1046,10 +1136,16 @@ mod tests {
                 None,
             ));
         let denied = tool
-            .execute(json!({"action": "navigate", "url": format!("{base}/second")}), &denying)
+            .execute(
+                json!({"action": "navigate", "url": format!("{base}/second")}),
+                &denying,
+            )
             .await
             .expect_err("deny");
-        assert!(format!("{denied}").contains("blocked by network policy"), "{denied}");
+        assert!(
+            format!("{denied}").contains("blocked by network policy"),
+            "{denied}"
+        );
 
         let closed = tool
             .execute(json!({"action": "close"}), &context)

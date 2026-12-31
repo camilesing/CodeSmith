@@ -75,7 +75,10 @@ pub struct Launched {
 impl Launched {
     /// The stderr tail, for error text.
     pub fn stderr_tail(&self) -> String {
-        self.stderr.lock().map(|s| s.trim().to_string()).unwrap_or_default()
+        self.stderr
+            .lock()
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default()
     }
 }
 
@@ -159,9 +162,15 @@ fn platform_candidates() -> Vec<PathBuf> {
     {
         for (var, rel) in [
             ("PROGRAMFILES", "Google\\Chrome\\Application\\chrome.exe"),
-            ("PROGRAMFILES(X86)", "Google\\Chrome\\Application\\chrome.exe"),
+            (
+                "PROGRAMFILES(X86)",
+                "Google\\Chrome\\Application\\chrome.exe",
+            ),
             ("LOCALAPPDATA", "Google\\Chrome\\Application\\chrome.exe"),
-            ("PROGRAMFILES(X86)", "Microsoft\\Edge\\Application\\msedge.exe"),
+            (
+                "PROGRAMFILES(X86)",
+                "Microsoft\\Edge\\Application\\msedge.exe",
+            ),
             ("PROGRAMFILES", "Microsoft\\Edge\\Application\\msedge.exe"),
             ("LOCALAPPDATA", "Chromium\\Application\\chrome.exe"),
         ] {
@@ -336,7 +345,10 @@ pub async fn launch(exe: &Path) -> Result<Launched, String> {
             }
         }
         if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
-            let tail = stderr.lock().map(|s| s.trim().to_string()).unwrap_or_default();
+            let tail = stderr
+                .lock()
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default();
             return Err(format!(
                 "{} exited before publishing its debugging port ({status}); stderr: {tail}",
                 exe.display()
@@ -429,7 +441,10 @@ mod tests {
         let missing = resolve(Some(dir.path().join("missing").as_os_str()));
         assert_eq!(found.as_deref(), Ok(exe.as_path()));
         let missing = missing.expect_err("a bad override must not fall back");
-        assert!(missing.starts_with("CODESMITH_BROWSER_PATH names no executable file"), "{missing}");
+        assert!(
+            missing.starts_with("CODESMITH_BROWSER_PATH names no executable file"),
+            "{missing}"
+        );
     }
 
     /// `ps` state of a pid: `Z`/missing once the process is gone.
@@ -460,9 +475,7 @@ mod tests {
             .build()
             .expect("runtime");
         let (browser, pid) = runtime.block_on(async {
-            let browser = Browser::launch(NavGate::new(None))
-                .await
-                .expect("launch");
+            let browser = Browser::launch(NavGate::new(None)).await.expect("launch");
             let pid = browser.process_pid();
             (browser, pid)
         });
@@ -474,7 +487,10 @@ mod tests {
             if state.is_empty() || state.starts_with('Z') {
                 break;
             }
-            assert!(Instant::now() < deadline, "Chromium {pid} outlived its runtime: {state}");
+            assert!(
+                Instant::now() < deadline,
+                "Chromium {pid} outlived its runtime: {state}"
+            );
             std::thread::sleep(Duration::from_millis(100));
         }
     }
@@ -482,9 +498,18 @@ mod tests {
     #[test]
     fn playwright_layouts_prefer_full_chromium_over_the_headless_shell() {
         let candidates = playwright_cache_candidates();
-        if let Some(first_shell) = candidates.iter().position(|p| p.to_string_lossy().contains("headless_shell")) {
-            let full = candidates.iter().take(first_shell).any(|p| !p.to_string_lossy().contains("headless_shell"));
-            assert!(full, "a full Chromium revision must be tried before any headless shell");
+        if let Some(first_shell) = candidates
+            .iter()
+            .position(|p| p.to_string_lossy().contains("headless_shell"))
+        {
+            let full = candidates
+                .iter()
+                .take(first_shell)
+                .any(|p| !p.to_string_lossy().contains("headless_shell"));
+            assert!(
+                full,
+                "a full Chromium revision must be tried before any headless shell"
+            );
         }
     }
 }

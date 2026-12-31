@@ -81,7 +81,11 @@ pub fn key_sequence(spec: &str) -> Result<Vec<KeyEvent>, String> {
     };
     Ok(vec![
         KeyEvent {
-            kind: if text.is_some() { "keyDown" } else { "rawKeyDown" },
+            kind: if text.is_some() {
+                "keyDown"
+            } else {
+                "rawKeyDown"
+            },
             key: key.clone(),
             code: code.clone(),
             vk,
@@ -125,7 +129,10 @@ fn describe_key(name: &str) -> Result<(String, String, u32, Option<String>), Str
         other if other.len() == 1 => {
             let ch = other.chars().next().expect("one char");
             let (code, vk) = if ch.is_ascii_alphabetic() {
-                (format!("Key{}", ch.to_ascii_uppercase()), ch.to_ascii_uppercase() as u32)
+                (
+                    format!("Key{}", ch.to_ascii_uppercase()),
+                    ch.to_ascii_uppercase() as u32,
+                )
             } else if ch.is_ascii_digit() {
                 (format!("Digit{ch}"), ch as u32)
             } else {
@@ -135,7 +142,12 @@ fn describe_key(name: &str) -> Result<(String, String, u32, Option<String>), Str
         }
         other if function_key(other).is_some() => {
             let number = function_key(other).expect("checked");
-            (format!("F{number}"), format!("F{number}"), 111 + number, None)
+            (
+                format!("F{number}"),
+                format!("F{number}"),
+                111 + number,
+                None,
+            )
         }
         other => return Err(format!("unknown key {other:?}")),
     })

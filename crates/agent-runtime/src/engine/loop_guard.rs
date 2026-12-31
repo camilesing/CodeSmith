@@ -310,10 +310,7 @@ mod tests {
             })
             .collect();
         for _ in 0..ReasoningRepetitionGuard::REPEAT_THRESHOLD * 2 {
-            assert!(
-                !guard.push(&passage),
-                "an off guard must not report a loop"
-            );
+            assert!(!guard.push(&passage), "an off guard must not report a loop");
         }
         assert!(guard.window.is_empty(), "an off guard keeps no window");
     }

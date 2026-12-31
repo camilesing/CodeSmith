@@ -156,11 +156,11 @@ pub const FOCUS_SCRIPT: &str = r#"(ref, selectAll) => {
 }"#;
 
 /// Whether the focused element accepts typed text (`type` without a ref).
-pub const EDITABLE_SCRIPT: &str =
-    "(() => { const a = document.activeElement; return !!(a && (a.isContentEditable || /^(INPUT|TEXTAREA)$/.test(a.tagName))); })()";
+pub const EDITABLE_SCRIPT: &str = "(() => { const a = document.activeElement; return !!(a && (a.isContentEditable || /^(INPUT|TEXTAREA)$/.test(a.tagName))); })()";
 
 /// URL, title and readiness of the current document.
-pub const STATE_SCRIPT: &str = "({ url: location.href, title: document.title, ready: document.readyState })";
+pub const STATE_SCRIPT: &str =
+    "({ url: location.href, title: document.title, ready: document.readyState })";
 
 /// One interactive element of a snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -207,10 +207,19 @@ impl Snapshot {
                     role: string(item, "role"),
                     name: string(item, "name"),
                     href: item.get("href").and_then(Value::as_str).map(str::to_string),
-                    value: item.get("value").and_then(Value::as_str).map(str::to_string),
+                    value: item
+                        .get("value")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
                     checked: item.get("checked").and_then(Value::as_bool),
-                    disabled: item.get("disabled").and_then(Value::as_bool).unwrap_or(false),
-                    attrs: item.get("attrs").and_then(Value::as_str).map(str::to_string),
+                    disabled: item
+                        .get("disabled")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                    attrs: item
+                        .get("attrs")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
                 })
             })
             .collect::<Result<Vec<_>, &str>>()?;
@@ -239,7 +248,10 @@ impl Snapshot {
             ),
             elements,
             text,
-            truncated: value.get("truncated").and_then(Value::as_bool).unwrap_or(false),
+            truncated: value
+                .get("truncated")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
         })
     }
 
@@ -270,7 +282,10 @@ impl Snapshot {
             out.push_str("(none visible)\n");
         }
         for element in &self.elements {
-            let mut line = format!("[{}] {} \"{}\"", element.reference, element.role, element.name);
+            let mut line = format!(
+                "[{}] {} \"{}\"",
+                element.reference, element.role, element.name
+            );
             if let Some(href) = &element.href {
                 let _ = write!(line, " href={href}");
             }
@@ -348,10 +363,22 @@ mod tests {
         });
         let snapshot = Snapshot::from_value(&captured).expect("parse");
         let text = snapshot.render();
-        assert!(text.starts_with("# Example\nURL: https://example.com/page\n"), "{text}");
-        assert!(text.contains("[e1] link \"Sign in\" href=/login\n"), "{text}");
-        assert!(text.contains("[e2] textbox \"Email\" value=\"a@b.c\" type=email\n"), "{text}");
-        assert!(text.contains("[e3] checkbox \"Remember me\" checked\n"), "{text}");
+        assert!(
+            text.starts_with("# Example\nURL: https://example.com/page\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("[e1] link \"Sign in\" href=/login\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("[e2] textbox \"Email\" value=\"a@b.c\" type=email\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("[e3] checkbox \"Remember me\" checked\n"),
+            "{text}"
+        );
         assert!(text.contains("[e4] button \"Submit\" disabled\n"), "{text}");
         assert!(text.contains("h1: Welcome\np: Hello there\n"), "{text}");
         assert!(!text.contains("snapshot truncated"), "{text}");
@@ -361,14 +388,19 @@ mod tests {
     fn render_is_capped_and_names_the_truncation() {
         let mut elements = Vec::new();
         for i in 0..400 {
-            elements.push(json!({ "ref": format!("e{i}"), "role": "link", "name": "x".repeat(100) }));
+            elements
+                .push(json!({ "ref": format!("e{i}"), "role": "link", "name": "x".repeat(100) }));
         }
         let captured = json!({ "url": "https://e/", "title": "t", "elements": elements, "text": [], "truncated": true });
         let snapshot = Snapshot::from_value(&captured).expect("parse");
         let text = snapshot.render();
         assert!(text.contains("snapshot truncated at 200"), "{text}");
         assert!(text.len() < 21_500, "{}", text.len());
-        assert!(text.contains("snapshot cut at 20 000 chars"), "{}", text.len());
+        assert!(
+            text.contains("snapshot cut at 20 000 chars"),
+            "{}",
+            text.len()
+        );
     }
 
     /// Regression: the cap compared `len()` (bytes) but indexed
@@ -391,7 +423,10 @@ mod tests {
             "a {}-char snapshot is under the 20 000-char cap; tail (reversed): {tail}",
             text.chars().count()
         );
-        assert!(text.ends_with("a navigation voids them.\n"), "tail (reversed): {tail}");
+        assert!(
+            text.ends_with("a navigation voids them.\n"),
+            "tail (reversed): {tail}"
+        );
         // 75 000 bytes, 25 000 characters: cut at the 20 000th character.
         let captured = json!({
             "url": "https://e/", "title": "t",
@@ -401,7 +436,10 @@ mod tests {
         });
         let text = Snapshot::from_value(&captured).expect("parse").render();
         let tail: String = text.chars().rev().take(40).collect();
-        assert!(text.ends_with("use evaluate for the rest)\n"), "tail (reversed): {tail}");
+        assert!(
+            text.ends_with("use evaluate for the rest)\n"),
+            "tail (reversed): {tail}"
+        );
         assert!(text.chars().count() < 20_100, "{}", text.chars().count());
     }
 

@@ -66,10 +66,16 @@ pub enum CdpError {
 impl std::fmt::Display for CdpError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Timeout(method) => write!(f, "{method} did not answer within {} s", COMMAND_TIMEOUT.as_secs()),
+            Self::Timeout(method) => write!(
+                f,
+                "{method} did not answer within {} s",
+                COMMAND_TIMEOUT.as_secs()
+            ),
             Self::Closed => f.write_str("the browser connection closed"),
             Self::Protocol(message) => f.write_str(message),
-            Self::DialogOpen => f.write_str("a JavaScript dialog is open; answer it with action=dialog first"),
+            Self::DialogOpen => {
+                f.write_str("a JavaScript dialog is open; answer it with action=dialog first")
+            }
         }
     }
 }
@@ -113,13 +119,20 @@ impl NavGate {
     }
 
     pub fn take_blocked(&self) -> Option<BlockedNavigation> {
-        self.blocked.lock().unwrap_or_else(|e| e.into_inner()).take()
+        self.blocked
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
     }
 
     /// The decider's verdict for a host, evaluated off the runtime (it may
     /// resolve DNS). `None` when the session has no decider.
     pub async fn evaluate_host(&self, host: String) -> Option<Decision> {
-        let decider = self.decider.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
+        let decider = self
+            .decider
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()?;
         tokio::task::spawn_blocking(move || decider.evaluate(&host, TOOL_POLICY_ID))
             .await
             .ok()
@@ -140,11 +153,10 @@ impl NavGate {
         if decision == Decision::Allow {
             return None;
         }
-        *self.blocked.lock().unwrap_or_else(|e| e.into_inner()) =
-            Some(BlockedNavigation {
-                url: url.to_string(),
-                decision,
-            });
+        *self.blocked.lock().unwrap_or_else(|e| e.into_inner()) = Some(BlockedNavigation {
+            url: url.to_string(),
+            decision,
+        });
         Some(decision)
     }
 }
@@ -208,13 +220,18 @@ impl CdpClient {
                                 }
                                 continue;
                             }
-                            if value.get("method").and_then(Value::as_str) == Some("Fetch.requestPaused") {
+                            if value.get("method").and_then(Value::as_str)
+                                == Some("Fetch.requestPaused")
+                            {
                                 let gate = gate.clone();
                                 let writer = pong_writer.clone();
                                 let next_id = next_id.clone();
                                 tokio::spawn(async move {
                                     let params = &value["params"];
-                                    let request_id = params["requestId"].as_str().unwrap_or_default().to_string();
+                                    let request_id = params["requestId"]
+                                        .as_str()
+                                        .unwrap_or_default()
+                                        .to_string();
                                     let url = params["request"]["url"]
                                         .as_str()
                                         .unwrap_or_default()
@@ -378,9 +395,8 @@ impl CdpClient {
                     .get("method")
                     .and_then(Value::as_str)
                     .is_some_and(|method| methods.contains(&method))
-                    && session.is_none_or(|s| {
-                        event.get("sessionId").and_then(Value::as_str) == Some(s)
-                    })
+                    && session
+                        .is_none_or(|s| event.get("sessionId").and_then(Value::as_str) == Some(s))
             });
             if let Some(at) = at {
                 return Some(self.backlog[at].clone());
@@ -493,11 +509,8 @@ impl Browser {
             Err(err) => {
                 let mut launched = launched;
                 launched.process.kill().await;
-                let _ = tokio::time::timeout(
-                    Duration::from_secs(3),
-                    launched.process.exited(),
-                )
-                .await;
+                let _ =
+                    tokio::time::timeout(Duration::from_secs(3), launched.process.exited()).await;
                 return Err(format!(
                     "{} started but its DevTools endpoint refused the connection: {err}",
                     exe.display()
@@ -518,7 +531,11 @@ impl Browser {
         // page must not plant files through one.
         let _ = browser
             .client
-            .send(None, "Browser.setDownloadBehavior", json!({"behavior": "denied"}))
+            .send(
+                None,
+                "Browser.setDownloadBehavior",
+                json!({"behavior": "denied"}),
+            )
             .await;
         browser
             .new_tab()
@@ -812,7 +829,10 @@ impl Browser {
             .await?;
         let tab = Tab {
             target_id,
-            session_id: attached["sessionId"].as_str().unwrap_or_default().to_string(),
+            session_id: attached["sessionId"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
         };
         let session = tab.session_id.as_str();
         self.client
@@ -862,7 +882,11 @@ impl Browser {
         self.dialogs.remove(&tab.session_id);
         let _ = self
             .client
-            .send(None, "Target.closeTarget", json!({"targetId": tab.target_id}))
+            .send(
+                None,
+                "Target.closeTarget",
+                json!({"targetId": tab.target_id}),
+            )
             .await;
         self.current = self.current.min(self.tabs.len() - 1);
         Ok(())
@@ -879,7 +903,11 @@ impl Browser {
         let target_id = self.tabs[index].target_id.clone();
         let _ = self
             .client
-            .send(None, "Target.activateTarget", json!({"targetId": target_id}))
+            .send(
+                None,
+                "Target.activateTarget",
+                json!({"targetId": target_id}),
+            )
             .await;
         self.pump();
         Ok(())
@@ -890,15 +918,18 @@ impl Browser {
             .client
             .send(None, "Target.getTargets", json!({}))
             .await?;
-        let infos = targets["targetInfos"].as_array().cloned().unwrap_or_default();
+        let infos = targets["targetInfos"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
         Ok(self
             .tabs
             .iter()
             .enumerate()
             .map(|(index, tab)| {
-                let info = infos
-                    .iter()
-                    .find(|candidate| candidate["targetId"].as_str() == Some(tab.target_id.as_str()));
+                let info = infos.iter().find(|candidate| {
+                    candidate["targetId"].as_str() == Some(tab.target_id.as_str())
+                });
                 TabInfo {
                     index,
                     url: info
@@ -942,7 +973,11 @@ impl Browser {
         match target {
             Some(Target::Ref(reference)) => {
                 let value = self
-                    .evaluate(&format!("({FOCUS_SCRIPT})({}, {})", json!(reference), select_all))
+                    .evaluate(&format!(
+                        "({FOCUS_SCRIPT})({}, {})",
+                        json!(reference),
+                        select_all
+                    ))
                     .await?;
                 if value.get("error").is_some() {
                     return Err(CdpError::Protocol(format!(
@@ -1037,11 +1072,7 @@ impl Browser {
         Ok(())
     }
 
-    pub async fn press_key(
-        &mut self,
-        target: Option<&Target>,
-        spec: &str,
-    ) -> Result<(), CdpError> {
+    pub async fn press_key(&mut self, target: Option<&Target>, spec: &str) -> Result<(), CdpError> {
         let events = keys::key_sequence(spec).map_err(CdpError::Protocol)?;
         self.focus(target, false).await?;
         for event in &events {
@@ -1142,9 +1173,7 @@ impl Browser {
                 json!(text)
             ),
             (None, None) => {
-                return Err(CdpError::Protocol(
-                    "wait needs `selector` or `text`".into(),
-                ));
+                return Err(CdpError::Protocol("wait needs `selector` or `text`".into()));
             }
         };
         let expression = format!("!!({condition})");
@@ -1186,7 +1215,11 @@ impl Browser {
         // The page resumes; a load the dialog held back may follow.
         let _ = self
             .client
-            .wait_event(Some(&session), &["Page.loadEventFired"], Duration::from_secs(2))
+            .wait_event(
+                Some(&session),
+                &["Page.loadEventFired"],
+                Duration::from_secs(2),
+            )
             .await;
         self.pump();
         Ok(())

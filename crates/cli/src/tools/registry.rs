@@ -1626,7 +1626,10 @@ mod tests {
         let on = ToolRegistryBuilder::new()
             .with_agent_tools(false, &features)
             .build(ToolContext::new(tmp.path().to_path_buf()));
-        assert!(on.contains("browser"), "the flag registers the browser tool");
+        assert!(
+            on.contains("browser"),
+            "the flag registers the browser tool"
+        );
         // The same switch gates Plan mode (tool_setup adds the family there).
         assert!(!codesmith_agent_runtime::features::Feature::Browser.default_enabled());
     }
