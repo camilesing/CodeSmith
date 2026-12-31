@@ -15,6 +15,7 @@ use axum::extract::{DefaultBodyLimit, FromRequest, Path, Query, Request, State};
 use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::Html;
+use axum::response::Redirect;
 use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post, put};
@@ -703,6 +704,7 @@ pub fn build_router(state: RuntimeApiState) -> Router {
 
     Router::new()
         .route("/health", get(health))
+        .route("/", get(root))
         .route("/mobile", get(mobile_page))
         .route("/mobile/", get(mobile_page))
         .merge(api_routes)
@@ -3774,6 +3776,17 @@ where
 {
     fn into_response(self) -> Response {
         axum::Json(self.0).into_response()
+    }
+}
+
+/// `/` is where a browser lands first; with mobile on it is the control
+/// page (a 404 there read as "the page is missing" — IT round 1,
+/// SERVE-07), and 404 otherwise, as before.
+async fn root(State(state): State<RuntimeApiState>) -> Response {
+    if state.mobile_enabled {
+        Redirect::permanent("/mobile").into_response()
+    } else {
+        ApiError::not_found("no such route").into_response()
     }
 }
 
