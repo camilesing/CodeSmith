@@ -2118,7 +2118,10 @@ pub(crate) struct CleanPlan {
 }
 
 pub(crate) fn collect_clean_targets(checkpoints_dir: &Path) -> CleanPlan {
-    let candidates = ["latest.json", "offline_queue.json"];
+    // The queue is a file today; an older layout (and more than one test
+    // fixture) leaves a directory of the same name, which `--clean --force`
+    // used to walk past (IT round 1, DIAG-07).
+    let candidates = ["latest.json", "offline_queue.json", "offline_queue"];
     let targets = candidates
         .iter()
         .map(|name| checkpoints_dir.join(name))
@@ -2130,8 +2133,12 @@ pub(crate) fn collect_clean_targets(checkpoints_dir: &Path) -> CleanPlan {
 pub(crate) fn execute_clean_plan(plan: &CleanPlan) -> Result<Vec<PathBuf>> {
     let mut removed = Vec::with_capacity(plan.targets.len());
     for path in &plan.targets {
-        std::fs::remove_file(path)
-            .with_context(|| format!("Failed to remove {}", path.display()))?;
+        if path.is_dir() {
+            std::fs::remove_dir_all(path)
+        } else {
+            std::fs::remove_file(path)
+        }
+        .with_context(|| format!("Failed to remove {}", path.display()))?;
         removed.push(path.clone());
     }
     Ok(removed)
@@ -9321,6 +9328,23 @@ mod setup_helper_tests {
         assert!(plugin_md.contains("name: example"));
     }
 
+    /// IT round 1 (DIAG-07): a `checkpoints/offline_queue/` directory left
+    /// by an older layout is swept like the queue file, and nothing else in
+    /// the directory is touched.
+    #[test]
+    fn clean_sweeps_an_offline_queue_directory_and_nothing_else() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path();
+        std::fs::create_dir_all(dir.join("offline_queue")).unwrap();
+        std::fs::write(dir.join("offline_queue").join("q.json"), "[]").unwrap();
+        std::fs::write(dir.join("keep.txt"), "mine").unwrap();
+        let plan = collect_clean_targets(dir);
+        let removed = execute_clean_plan(&plan).unwrap();
+        assert_eq!(removed, vec![dir.join("offline_queue")]);
+        assert!(!dir.join("offline_queue").exists());
+        assert!(dir.join("keep.txt").exists());
+    }
+
     #[test]
     fn collect_clean_targets_finds_only_known_files() {
         let tmp = TempDir::new().unwrap();
@@ -10666,18 +10690,25 @@ mod setup_session_tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn execute_clean_plan_reports_removal_failures() {
+        use std::os::unix::fs::PermissionsExt;
         let tmp = TempDir::new().unwrap();
-        // A directory cannot be removed by remove_file: the error context
-        // must name the target.
+        // A directory is swept whole now, so the failure case is a parent
+        // that refuses the removal: the error context must name the target.
+        let locked = tmp.path().join("locked");
+        std::fs::create_dir_all(locked.join("child")).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
         let plan = CleanPlan {
-            targets: vec![tmp.path().to_path_buf()],
+            targets: vec![locked.join("child")],
         };
-        let err = execute_clean_plan(&plan).expect_err("remove_file on a directory must fail");
+        let err =
+            execute_clean_plan(&plan).expect_err("removal under a read-only parent must fail");
         assert!(
             err.to_string().contains("Failed to remove"),
             "unexpected error: {err:#}"
         );
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     #[test]
