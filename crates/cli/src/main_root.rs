@@ -4595,14 +4595,23 @@ pub(crate) fn load_config_from_cli_with_exec_model(
             config.custom_provider = None;
         }
         let active = config.api_provider();
-        let deepseek = active == crate::config::ApiProvider::Deepseek;
+        // A `[[providers.custom]]` route resolves from its own entry — the
+        // builtin slot and the root fields are never read for it — so the
+        // flags land on the entry. Written to both anyway, the route ran on
+        // the configured endpoint with the flag silently ignored (IT round 2,
+        // BUG-MODEL-01 residue: a bad `--base-url` still listed the
+        // configured endpoint's models, exit 0).
+        let custom_route = config.custom_provider().is_some();
+        let deepseek = !custom_route && active == crate::config::ApiProvider::Deepseek;
         if let Some(url) = cli
             .base_url
             .as_deref()
             .map(str::trim)
             .filter(|url| !url.is_empty())
         {
-            if let Some(slot) = config.provider_config_for_mut(active) {
+            if let Some(entry) = config.custom_provider_entry_mut() {
+                entry.base_url = Some(url.to_string());
+            } else if let Some(slot) = config.provider_config_for_mut(active) {
                 slot.base_url = Some(url.to_string());
             }
             if deepseek {
@@ -4615,7 +4624,9 @@ pub(crate) fn load_config_from_cli_with_exec_model(
             .map(str::trim)
             .filter(|key| !key.is_empty())
         {
-            if let Some(slot) = config.provider_config_for_mut(active) {
+            if let Some(entry) = config.custom_provider_entry_mut() {
+                entry.api_key = Some(key.to_string());
+            } else if let Some(slot) = config.provider_config_for_mut(active) {
                 slot.api_key = Some(key.to_string());
             }
             if deepseek {
@@ -11113,6 +11124,47 @@ mod provider_flag_tests {
         assert_eq!(config.provider_base_url(), "https://gateway.example/v1");
         assert_eq!(config.provider_api_key()?, "sk-flag");
         assert_eq!(config.telemetry, Some(false));
+        Ok(())
+    }
+
+    /// IT round 2 (BUG-MODEL-01 residue): under a `[[providers.custom]]`
+    /// route the flags landed on the builtin slot and the root fields, which
+    /// the route never reads — the run went to the configured endpoint with
+    /// `--base-url` silently ignored.
+    #[test]
+    fn provider_flags_reach_the_active_custom_route_entry() -> Result<()> {
+        use codesmith_agent_runtime::test_support::{EnvVarGuard, lock_test_env};
+        let _lock = lock_test_env();
+        let tmp = tempfile::tempdir()?;
+        let _home = EnvVarGuard::set("CODESMITH_HOME", tmp.path().to_string_lossy().into_owned());
+        std::fs::write(
+            tmp.path().join("config.toml"),
+            "custom_provider = \"acme\"\n\
+             [[providers.custom]]\n\
+             id = \"acme\"\n\
+             api_key = \"sk-configured\"\n\
+             base_url = \"https://configured.example/v1\"\n\
+             model = \"acme-model\"\n\
+             api = \"openai-completions\"\n",
+        )?;
+
+        let cli = Cli::try_parse_from([
+            "codesmith",
+            "--base-url",
+            "https://flag.example/v1",
+            "--api-key",
+            "sk-flag",
+            "models",
+        ])?;
+        let config = load_config_from_cli(&cli)?;
+
+        let entry = config.custom_provider_entry().expect("the route entry");
+        assert_eq!(entry.base_url.as_deref(), Some("https://flag.example/v1"));
+        assert_eq!(entry.api_key.as_deref(), Some("sk-flag"));
+        assert!(
+            config.base_url.is_none(),
+            "the root field is the DeepSeek handoff, not the route's"
+        );
         Ok(())
     }
 }

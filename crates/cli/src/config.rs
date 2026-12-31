@@ -2362,6 +2362,15 @@ impl Config {
             .and_then(|providers| providers.custom.iter().find(|entry| entry.id == id))
     }
 
+    /// Mutable twin of [`custom_provider_entry`]: the per-run flag fold
+    /// (`--base-url`, `--api-key`) writes here for an active custom route.
+    pub(crate) fn custom_provider_entry_mut(&mut self) -> Option<&mut CustomProviderConfig> {
+        let id = self.custom_provider()?.to_string();
+        self.providers
+            .as_mut()
+            .and_then(|providers| providers.custom.iter_mut().find(|entry| entry.id == id))
+    }
+
     pub(crate) fn provider_config_for(&self, provider: ApiProvider) -> Option<&ProviderConfig> {
         let providers = self.providers.as_ref()?;
         Some(match provider {

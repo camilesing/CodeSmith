@@ -69,7 +69,8 @@ base URL 与 API 密钥一样以配置文件优先：CLI 参数 → 配置文件
 `<PROVIDER>_BASE_URL` → 内置默认值。环境里残留的旧 `<PROVIDER>_BASE_URL`
 不再覆盖配置文件里写明的地址。`CODESMITH_BASE_URL` 是例外：它仍优先于配置
 文件，因为它是启动器转发顶层 `--base-url` 的通道。在 shell 里 export 了它的
-DeepSeek 用户，配置文件里的 `base_url` 仍会被它覆盖。
+DeepSeek 用户，配置文件里的 `base_url` 仍会被它覆盖。`[[providers.custom]]`
+路由的 `--base-url` 与 `--api-key` 落在它自己的条目上——该路由不读其它位置。
 
 `codesmith config dump` 打印当前工作区下整套叠加后的结果，密钥已脱敏。
 

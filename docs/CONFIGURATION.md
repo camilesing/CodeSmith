@@ -77,7 +77,9 @@ config file → `<PROVIDER>_BASE_URL` → built-in default. A stale
 written in config.toml. `CODESMITH_BASE_URL` is the exception: it still comes
 before the config file, because it is the channel a launcher uses to forward
 the top-level `--base-url`. A DeepSeek user who exported it in a shell keeps
-having the config file's `base_url` overridden by it.
+having the config file's `base_url` overridden by it. A `[[providers.custom]]`
+route takes `--base-url` and `--api-key` on its own entry — the route reads
+nothing else.
 
 `codesmith config dump` prints the result of this whole fold for the
 current workspace, secrets redacted.
