@@ -41,6 +41,29 @@ fn every_shell_gets_its_own_script_naming_the_binary() {
     }
 }
 
+/// `codesmith completion bash | head -1`: the reader goes away first, and
+/// the process ends on SIGPIPE instead of panicking on EPIPE (exit 101 and
+/// a crash log). The disposition is restored only around this writer, so
+/// the receipt runs over the real binary.
+#[cfg(unix)]
+#[test]
+fn a_closed_stdout_pipe_ends_quietly() {
+    use std::process::Stdio;
+    let home = tempfile::tempdir().expect("scratch CODESMITH_HOME");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_codesmith"))
+        .args(["completion", "bash"])
+        .env("CODESMITH_HOME", home.path())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn codesmith completion");
+    drop(child.stdout.take());
+    let out = child.wait_with_output().expect("wait");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_ne!(out.status.code(), Some(101), "a panic on EPIPE: {stderr}");
+    assert!(!stderr.contains("panicked"), "{stderr}");
+}
+
 #[test]
 fn an_unknown_shell_is_a_usage_error() {
     let out = completions("tcsh");

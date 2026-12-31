@@ -1429,6 +1429,21 @@ pub(crate) async fn real_main() -> Result<()> {
 
 /// Generate shell completions for the given shell
 pub(crate) fn generate_completions(shell: Shell) {
+    // Rust ignores SIGPIPE, so a write into a closed pipe (`codesmith
+    // completion bash | head -1`) surfaces as EPIPE and `println!` panics —
+    // exit 101 and a crash log for the Unix-normal way to be cancelled (IT
+    // round 1, BUG-NFR-01). The default ends the process quietly on SIGPIPE,
+    // like every other filter in a pipeline. Scoped to this writer on
+    // purpose: the process also writes to its children's stdin pipes (the
+    // MCP stdio transport, hook input, the parse gate's rustfmt), and with
+    // SIGPIPE at its default a child that exits first turns the next write
+    // — an `Err` the caller reports — into the death of the whole process.
+    #[cfg(unix)]
+    // SAFETY: `signal(2)` is async-signal-safe and sets a process-wide
+    // disposition; the only write it governs is the stdout write below.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
     let mut cmd = Cli::command();
     let name = cmd.get_name().to_string();
     generate(shell, &mut cmd, name, &mut io::stdout());
