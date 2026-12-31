@@ -1590,8 +1590,9 @@ pub fn format_session_line(meta: &SessionMetadata) -> String {
         .unwrap_or_default();
 
     format!(
-        "{} | {} | {} msgs{} | {}",
+        "{} | {} | {} | {} msgs{} | {}",
         truncate_id(&meta.id),
+        meta.workspace.display(),
         truncated_title,
         meta.message_count,
         fork_label,
