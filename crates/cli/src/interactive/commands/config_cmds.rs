@@ -423,10 +423,37 @@ pub fn trust(state: &mut ReplState, arg: Option<&str>) {
                 "{}",
                 "workspace trust enabled — file tools can read/write any path. Use /trust off to revert; prefer /trust add <path> for a narrower opt-in".yellow()
             );
+            // The startup gate for `.codesmith/config.toml` and `.env` is a
+            // separate durable marker (`[projects."<ws>"] trust_level`) that
+            // only the first-run question used to write, so a session started
+            // with `--skip-onboarding` had no way to admit its own project
+            // overlay (IT round 1, CFG-09). Trusting this workspace grants it.
+            match crate::config::save_workspace_trust(&workspace) {
+                Ok(path) => println!(
+                    "{}",
+                    format!(
+                        "project config trusted — {} marked; .codesmith/config.toml and .env load from the next start",
+                        path.display()
+                    )
+                    .dimmed()
+                ),
+                Err(err) => println!(
+                    "{}",
+                    format!("could not persist project-config trust: {err:#}").yellow()
+                ),
+            }
         }
         "off" | "disable" | "no" | "n" => {
             state.trust_mode = false;
             println!("workspace trust disabled.");
+            // The project-config marker is a separate, durable decision;
+            // say where it lives rather than lifting it silently.
+            if crate::config::is_workspace_trusted(&workspace) {
+                println!(
+                    "{}",
+                    "project config stays trusted (trust_level under [projects] in config.toml); remove it there to stop loading .codesmith/config.toml".dimmed()
+                );
+            }
         }
         "add" => trust_add(&workspace, rest),
         "remove" | "rm" | "del" | "delete" => trust_remove(&workspace, rest),
@@ -442,6 +469,18 @@ fn trust_status(workspace: &std::path::Path, trust_mode: bool, force_paths: bool
     println!(
         "workspace trust mode: {}",
         if trust_mode { "enabled" } else { "disabled" }
+    );
+    // Two different grants share the word "trust": the path posture above
+    // and the durable marker that admits the project overlay at startup
+    // (`.codesmith/config.toml`, `.env`). Report both, or a `/trust on` that
+    // did not move the one the user cared about reads as a no-op (IT round 1).
+    println!(
+        "project config overlay: {}",
+        if crate::config::is_workspace_trusted(workspace) {
+            "trusted — .codesmith/config.toml and .env load at startup"
+        } else {
+            "not trusted — /trust on marks this workspace so they load"
+        }
     );
     if trust.paths().is_empty() {
         if force_paths {
@@ -1130,6 +1169,31 @@ mod tests {
         assert!(state.show_thinking);
         verbose(&mut state, Some("maybe"));
         assert!(state.show_thinking, "invalid input changes nothing");
+    }
+
+    /// IT round 1 (CFG-09): `/trust on` also writes the durable marker that
+    /// admits the project overlay at startup — only the first-run question
+    /// used to write it, so a `--skip-onboarding` session never could.
+    #[test]
+    fn trust_on_marks_the_workspace_for_the_project_overlay() {
+        let _env = scratch_env();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut state = test_repl_state();
+        state.workspace = tmp.path().to_path_buf();
+        assert!(!crate::config::is_workspace_trusted(tmp.path()));
+
+        trust(&mut state, Some("on"));
+        assert!(crate::config::is_workspace_trusted(tmp.path()));
+        assert!(
+            !codesmith_agent_runtime::onboarding::needs_trust(tmp.path()),
+            "the startup boundary now admits the overlay and .env"
+        );
+
+        // `off` lifts the path posture only; the marker is a separate,
+        // durable decision and stays.
+        trust(&mut state, Some("off"));
+        assert!(!state.trust_mode);
+        assert!(crate::config::is_workspace_trusted(tmp.path()));
     }
 
     #[test]
