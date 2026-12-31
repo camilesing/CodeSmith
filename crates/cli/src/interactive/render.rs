@@ -926,6 +926,10 @@ pub async fn pump_turn(state: &mut ReplState) -> anyhow::Result<PumpExit> {
     let mut live_ticker = tokio::time::interval(LIVE_REFRESH);
     live_ticker.tick().await; // first tick fires immediately; discard
     let mut keys = super::keys::KeyTap::start();
+    // One Ctrl+C listener for the whole turn, not one per `select!` — see
+    // `interrupt_stream`. A registration failure falls back to the one-shot
+    // per poll, which is what the arm did before.
+    let mut sigint = super::interrupt_stream().ok();
 
     let engine = match state.engine.as_ref() {
         Some(engine) => engine.clone(),
@@ -959,7 +963,12 @@ pub async fn pump_turn(state: &mut ReplState) -> anyhow::Result<PumpExit> {
                 view.tick_live(&frame);
                 continue;
             }
-            _ = tokio::signal::ctrl_c() => {
+            _ = async {
+                match sigint.as_mut() {
+                    Some(stream) => stream.recv().await,
+                    None => tokio::signal::ctrl_c().await.ok(),
+                }
+            } => {
                 if cancelled_once {
                     println!();
                     return Ok(PumpExit::UserQuit);

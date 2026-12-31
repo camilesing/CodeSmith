@@ -2031,6 +2031,35 @@ impl Drop for SigintHandoff {
     }
 }
 
+/// The Ctrl+C listener the turn pump polls — one for the whole turn.
+///
+/// `tokio::signal::ctrl_c()` is one-shot: created per `select!`, it had no
+/// listener registered while the loop body rendered an event, and tokio's
+/// signal driver drops a SIGINT that arrives with no listener
+/// (`Registry::broadcast`). A fast stream spends most of its time in the
+/// body, so a mid-stream Ctrl+C was lost two times in three (IT round 2,
+/// BUG-REPL-02): the process-wide cleanup task's own listener saw it, found
+/// the pump back in its `select!` and stood down, so nothing acted. A
+/// listener that outlives the body keeps the registration, and the watch
+/// channel underneath retains the signal until the next poll — `recv` is
+/// cancel-safe in `select!` only for as long as the `Signal` lives.
+#[cfg(unix)]
+pub(crate) type InterruptStream = tokio::signal::unix::Signal;
+#[cfg(windows)]
+pub(crate) type InterruptStream = tokio::signal::windows::CtrlC;
+
+/// See [`InterruptStream`].
+#[cfg(unix)]
+pub(crate) fn interrupt_stream() -> std::io::Result<InterruptStream> {
+    tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
+}
+
+/// See [`InterruptStream`].
+#[cfg(windows)]
+pub(crate) fn interrupt_stream() -> std::io::Result<InterruptStream> {
+    tokio::signal::windows::ctrl_c()
+}
+
 #[cfg(test)]
 mod coverage_tests {
     use super::*;
@@ -2055,7 +2084,45 @@ mod coverage_tests {
         ReplState::new(options, &crate::config::Config::default())
     }
 
-    /// Found in the review: `Alt+P` is a two-way toggle in its docs, but
+    /// IT round 2 (BUG-REPL-02): the turn pump polled a one-shot
+    /// `tokio::signal::ctrl_c()` per `select!`. A SIGINT the driver broadcast
+    /// while the pump's body rendered — no listener registered — was dropped,
+    /// so a mid-stream Ctrl+C did nothing two times in three. The listener
+    /// `interrupt_stream` hands the pump outlives the body, so the same signal
+    /// waits for the next poll instead.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_sigint_between_polls_is_dropped_for_a_one_shot_but_kept_for_the_stream() {
+        // Installs tokio's SIGINT handler before anything raises one (the
+        // default disposition would end the test binary), then leaves the
+        // air clear for the first half.
+        drop(interrupt_stream());
+        let settle = || tokio::time::sleep(std::time::Duration::from_millis(500));
+
+        // The old shape: the signal is broadcast while nobody listens.
+        unsafe { libc::raise(libc::SIGINT) };
+        settle().await;
+        let one_shot = tokio::time::timeout(
+            std::time::Duration::from_millis(300),
+            tokio::signal::ctrl_c(),
+        )
+        .await;
+        assert!(
+            one_shot.is_err(),
+            "a one-shot listener created after the signal never sees it"
+        );
+
+        // The pump's shape: the listener exists before the signal lands.
+        let mut stream = interrupt_stream().expect("SIGINT listener");
+        unsafe { libc::raise(libc::SIGINT) };
+        settle().await;
+        let kept = tokio::time::timeout(std::time::Duration::from_secs(2), stream.recv()).await;
+        assert!(
+            matches!(kept, Ok(Some(()))),
+            "the stream keeps the signal for its next poll: {kept:?}"
+        );
+    }
+
     /// nothing remembered the selection the cycle left, so the second press
     /// only found "one id configured".
     #[tokio::test]
