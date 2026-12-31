@@ -1216,7 +1216,9 @@ pub(crate) fn run_thread_command(command: ThreadCommand) -> Result<()> {
                 include_archived: all,
                 limit,
             })?;
-            for thread in threads {
+            let mut listed = std::collections::HashSet::new();
+            for thread in &threads {
+                listed.insert(thread.id.clone());
                 println!(
                     "{} | {} | {} | {}",
                     thread.id,
@@ -1228,11 +1230,52 @@ pub(crate) fn run_thread_command(command: ThreadCommand) -> Result<()> {
                     thread.cwd.display()
                 );
             }
+            // Sessions written by `exec`, the runtime API or an earlier REPL
+            // live in the session store, not the thread table — a list that
+            // read only the table came back empty for a home full of them
+            // (IT round 1, SERVE-06). Show them too, as saved sessions.
+            if let Ok(manager) = codesmith_session::store::FileSessionStore::default_location()
+                && let Ok(sessions) = crate::session_catalog::list_sessions(&manager)
+            {
+                let shown = match limit {
+                    Some(limit) => limit.saturating_sub(threads.len()),
+                    None => usize::MAX,
+                };
+                for meta in sessions
+                    .into_iter()
+                    .filter(|meta| !listed.contains(&meta.id))
+                    .take(shown)
+                {
+                    println!(
+                        "{} | {} | saved session | {} msgs",
+                        meta.id, meta.title, meta.message_count
+                    );
+                }
+            }
             Ok(())
         }
         ThreadCommand::Read { thread_id } => {
-            let thread = state.get_thread(&thread_id)?;
-            println!("{}", serde_json::to_string_pretty(&thread)?);
+            match state.get_thread(&thread_id)? {
+                Some(thread) => println!("{}", serde_json::to_string_pretty(&thread)?),
+                None => {
+                    // Not a runtime thread: a saved session (written by
+                    // `exec`, the runtime API or an earlier REPL) reads from
+                    // the session store; an id neither holds still prints
+                    // null, the shape this command always had.
+                    let saved = codesmith_session::store::FileSessionStore::default_location()
+                        .ok()
+                        .and_then(|manager| {
+                            manager
+                                .load_session(&thread_id)
+                                .or_else(|_| manager.load_session_by_prefix(&thread_id))
+                                .ok()
+                        });
+                    match saved {
+                        Some(saved) => println!("{}", serde_json::to_string_pretty(&saved)?),
+                        None => println!("null"),
+                    }
+                }
+            }
             Ok(())
         }
         ThreadCommand::Resume { thread_id } => {
@@ -1254,9 +1297,17 @@ pub(crate) fn run_thread_command(command: ThreadCommand) -> Result<()> {
             Ok(())
         }
         ThreadCommand::SetName { thread_id, name } => {
-            let mut thread = state
-                .get_thread(&thread_id)?
-                .with_context(|| format!("thread not found: {thread_id}"))?;
+            let mut thread = state.get_thread(&thread_id)?.with_context(|| {
+                let saved = codesmith_session::store::FileSessionStore::default_location()
+                    .ok()
+                    .and_then(|manager| manager.load_session_by_prefix(&thread_id).ok())
+                    .is_some();
+                if saved {
+                    format!("{thread_id} is a saved session, not a runtime thread — open it with `codesmith resume {thread_id}` and rename it from the REPL")
+                } else {
+                    format!("thread not found: {thread_id}")
+                }
+            })?;
             thread.name = Some(name);
             thread.updated_at = chrono::Utc::now().timestamp();
             state.upsert_thread(&thread)?;
