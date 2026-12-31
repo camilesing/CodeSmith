@@ -376,6 +376,16 @@ impl ToolSpec for FreshnessWrappedTool {
         self.inner.approval_requirement_for_input(input, context)
     }
 
+    /// The out-of-workspace question is the inner tool's to answer: the
+    /// file tools report the path `resolve_path` would refuse so the
+    /// approval gate asks about *that path* and grants it on approval. Left
+    /// to the trait default (`None`), every wrapped file tool fell through
+    /// to the generic approval card and the approved write still hit
+    /// `path escapes workspace` (IT round 1, BUG-APPR-03).
+    fn escaped_path_for_input(&self, input: &Value, context: &ToolContext) -> Option<PathBuf> {
+        self.inner.escaped_path_for_input(input, context)
+    }
+
     fn is_interactive(&self, input: &Value) -> bool {
         self.inner.is_interactive(input)
     }
@@ -523,6 +533,55 @@ fn stale_read_hint(changed: &[PathBuf]) -> Option<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// IT round 1 (BUG-APPR-03): the wrapper forwards the out-of-workspace
+    /// signal. The trait default (`None`) turned the path question into a
+    /// generic approval card, and the approved write was still refused with
+    /// `path escapes workspace` — the gate never granted what it never saw.
+    #[test]
+    fn wrapped_tools_report_the_escaped_path() {
+        struct Escaping;
+        #[async_trait]
+        impl ToolSpec for Escaping {
+            fn name(&self) -> &'static str {
+                "write_file"
+            }
+            fn description(&self) -> &'static str {
+                ""
+            }
+            fn input_schema(&self) -> Value {
+                json!({})
+            }
+            fn capabilities(&self) -> Vec<crate::tools::spec::ToolCapability> {
+                Vec::new()
+            }
+            fn escaped_path_for_input(
+                &self,
+                _input: &Value,
+                _ctx: &ToolContext,
+            ) -> Option<PathBuf> {
+                Some(PathBuf::from("/elsewhere/file"))
+            }
+            async fn execute(
+                &self,
+                _input: Value,
+                _ctx: &ToolContext,
+            ) -> Result<ToolResult, ToolError> {
+                Ok(ToolResult {
+                    canonical: None,
+                    content: "ok".to_string(),
+                    success: true,
+                    metadata: None,
+                })
+            }
+        }
+        let wrapped = wrap_if_freshness_eligible(Arc::new(Escaping), FileFreshnessTracker::new());
+        let ctx = ToolContext::new(tempfile::TempDir::new().expect("tempdir").path());
+        assert_eq!(
+            wrapped.escaped_path_for_input(&json!({"path": "x"}), &ctx),
+            Some(PathBuf::from("/elsewhere/file"))
+        );
+    }
 
     fn touch_sample(dir: &Path, name: &str) -> PathBuf {
         let path = dir.join(name);
