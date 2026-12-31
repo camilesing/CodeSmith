@@ -542,8 +542,15 @@ async fn chat_turn_settles_and_replays_identically_across_a_bridge_restart() {
 }
 
 /// Drive one approval round with `decision` against a scripted write_file
-/// call; both open clients must see the waterfall and its cancel. The tool
-/// round is followed by a plain answer (the engine's continuation request).
+/// call to a path outside the workspace; both open clients must see the
+/// waterfall and its cancel. The tool round is followed by a plain answer
+/// (the engine's continuation request).
+///
+/// Under the default `workspace-write` preset an in-workspace `write_file`
+/// runs unprompted — the REPL's standing rule, extended to runtime-API
+/// threads in 72ba1c0d — so the round targets a sibling of `ws` under the
+/// test's own home, which the gate still asks about. The assertions are the
+/// ones they were: an allowed write lands, a denied one leaves no file.
 async fn approval_round(
     env_tag: &str,
     decision: &str,
@@ -557,7 +564,9 @@ async fn approval_round(
                 "写文件",
                 LlmAnswer::ToolCall {
                     name: "write_file",
-                    arguments: format!("{{\"path\":\"{file}\",\"content\":\"approved bytes\\n\"}}"),
+                    arguments: format!(
+                        "{{\"path\":\"../outside/{file}\",\"content\":\"approved bytes\\n\"}}"
+                    ),
                 },
             ),
             ("", LlmAnswer::Text("the tool round is settled")),
@@ -565,6 +574,11 @@ async fn approval_round(
     )
     .await;
     let session = create_session(&client, &base, &workspace).await;
+    let outside = workspace
+        .parent()
+        .expect("the workspace has a parent")
+        .join("outside");
+    std::fs::create_dir_all(&outside).expect("outside dir");
 
     // Two clients hold $events streams open.
     let mut watcher_a = open_mux_stream(&base, "a", "$events", json!({ "args": {} })).await;
@@ -616,12 +630,13 @@ async fn approval_round(
     let detail = wait_settled(&client, &process, &session, 30).await;
     assert_eq!(detail.pointer("/turns/0/status"), Some(&json!("completed")));
 
-    let written = std::fs::read_to_string(workspace.join(file)).unwrap_or_default();
+    let target = outside.join(file);
+    let written = std::fs::read_to_string(&target).unwrap_or_default();
     if expect_written {
         assert_eq!(written, "approved bytes\n", "the allowed write must land");
     } else {
         assert!(
-            !workspace.join(file).is_file(),
+            !target.is_file(),
             "the denied write must leave no file"
         );
     }
