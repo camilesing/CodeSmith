@@ -2040,11 +2040,11 @@ async fn submit_with_images(
 }
 
 /// Whether the REPL's turn pump is parked in its event `select!` — the
-/// one window in which it holds a live SIGINT stream and acts on Ctrl+C
-/// itself (cancel the turn; a second press quits). The process-wide signal
-/// cleanup task consults it: every SIGINT listener is notified at once, so
-/// exiting on Ctrl+C while this is set would end the session on the first
-/// press.
+/// one window in which it polls the SIGINT stream it holds for the whole
+/// turn (`interrupt_stream`) and acts on Ctrl+C itself (cancel the turn;
+/// a second press quits). The process-wide signal cleanup task consults
+/// it: every SIGINT listener is notified at once, so exiting on Ctrl+C
+/// while this is set would end the session on the first press.
 static TURN_PUMP_HOLDS_SIGINT: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
