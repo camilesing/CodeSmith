@@ -6,6 +6,7 @@ rust-version.workspace = true
 keywords = ["llm", "agent", "tools"]
 categories = ["development-tools"]
 license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 description = "Tool invocation lifecycle, schema validation, and scheduler parallelism for the CodeSmith workspace architecture"
 

@@ -6,6 +6,7 @@ rust-version.workspace = true
 keywords = ["sandbox", "security", "agent"]
 categories = ["development-tools"]
 license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 description = "Execution-policy and sandbox plane for CodeSmith: command safety analysis, execpolicy patterns, OS sandboxes, network policy"
 

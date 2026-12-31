@@ -6,6 +6,7 @@ rust-version.workspace = true
 keywords = ["release", "updater", "github"]
 categories = ["development-tools"]
 license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 description = "Shared CodeSmith release discovery and version comparison helpers"
 

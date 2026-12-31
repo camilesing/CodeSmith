@@ -37,7 +37,7 @@ It
  workspace (~20 crates split into
  a framework group and an implementation group), a fork of CodeWhale,
  itself derived from deepseek-tui. Not affiliated
- with DeepSeek Inc. MIT licensed.
+ with DeepSeek Inc. MITNC-1.1 licensed.
 
 Quick
 start:
@@ -114,4 +114,4 @@ CodeSmith is a fork of [CodeWhale](https://github.com/Hmbown/CodeWhale) (derived
 
 Questions & bugs: [open an issue](https://github.com/camilesing/CodeSmith/issues/new/choose) · contributing: [CONTRIBUTING.md](CONTRIBUTING.md) · security: [SECURITY.md](SECURITY.md) (no public issues)
 
-> *Not affiliated with DeepSeek Inc.* · License: [MIT](LICENSE)
+> *Not affiliated with DeepSeek Inc.* · License: [MITNC-1.1](LICENSE) (source-available, not OSI open source)

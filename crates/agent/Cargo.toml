@@ -6,6 +6,7 @@ rust-version.workspace = true
 keywords = ["llm", "agent", "ai", "models"]
 categories = ["development-tools"]
 license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 description = "Model/provider registry, LLM client trait, and wire models for the CodeSmith workspace architecture"
 

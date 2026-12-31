@@ -40,7 +40,7 @@ AGENT_ID = "codesmith"
 AGENT_NAME = "CodeSmith"
 DESCRIPTION = "Terminal coding agent for open-weight models"
 REPOSITORY = "https://github.com/camilesing/CodeSmith"
-LICENSE = "MIT"
+LICENSE = "LicenseRef-MITNC-1.1"
 AUTHORS = ["CodeSmith contributors"]
 ARGS = ["serve", "--acp"]
 

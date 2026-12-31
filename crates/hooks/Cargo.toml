@@ -6,6 +6,7 @@ rust-version.workspace = true
 keywords = ["hooks", "agent", "automation"]
 categories = ["development-tools"]
 license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 description = "Hook dispatch and notifications parity for the CodeSmith workspace architecture"
 

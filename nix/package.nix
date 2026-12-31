@@ -64,7 +64,16 @@ rustPlatform.buildRustPackage (finalAttrs: {
   meta = {
     description = "Terminal coding agent for open-source and open-weight coding models";
     homepage = "https://github.com/camilesing/CodeSmith";
-    license = lib.licenses.mit;
+    # MITNC-1.1 is not in nixpkgs' `lib.licenses` (source-available, not OSI
+    # open source); same attribute shape as a `lib.licenses` entry.
+    license = {
+      fullName = "MIT + No Capture License (MITNC-1.1)";
+      shortName = "MITNC-1.1";
+      spdxId = "LicenseRef-MITNC-1.1";
+      url = "https://github.com/the-shop/mitnc";
+      free = false;
+      redistributable = true;
+    };
     mainProgram = "codesmith";
   };
 })

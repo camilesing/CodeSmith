@@ -6,6 +6,7 @@ rust-version.workspace = true
 keywords = ["llm", "agent", "runtime", "sandbox", "tools"]
 categories = ["development-tools"]
 license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 description = "Unified agent execution core (engine, turn loop, compaction, sandbox) for CodeSmith"
 

@@ -6,6 +6,7 @@ rust-version.workspace = true
 keywords = ["state", "persistence", "agent"]
 categories = ["development-tools"]
 license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 description = "Session/thread persistence and recovery model for the CodeSmith workspace architecture"
 exclude = ["*.db", "*.sqlite", "*.sqlite3"]

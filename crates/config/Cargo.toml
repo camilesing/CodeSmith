@@ -6,6 +6,7 @@ rust-version.workspace = true
 keywords = ["config", "llm", "agent"]
 categories = ["development-tools"]
 license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 description = "Config schema and precedence model for the CodeSmith workspace architecture"
 

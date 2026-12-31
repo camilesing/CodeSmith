@@ -36,7 +36,11 @@ edition = "2024"
 # toolchains get a clear "package requires rustc 1.88+" error instead of a
 # confusing E0658 from rustc.
 rust-version = "1.88"
-license = "MIT"
+# MITNC-1.1 is not on the SPDX list: `license` carries the identifier the LICENSE
+# text declares (crates.io accepts `LicenseRef-*`), `license-file` ships the text
+# in every published crate.
+license = "LicenseRef-MITNC-1.1"
+license-file = "LICENSE"
 repository = "https://github.com/camilesing/CodeSmith"
 
 [workspace.dependencies]

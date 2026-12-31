@@ -6,6 +6,7 @@ rust-version.workspace = true
 keywords = ["agent", "prompts", "context"]
 categories = ["development-tools"]
 license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 description = "System-prompt assembly for CodeSmith: base constitution, modes, personalities, skills, prefix-cache discipline"
 

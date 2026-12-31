@@ -6,6 +6,7 @@ keywords = ["llm", "providers", "ai", "openai", "deepseek"]
 categories = ["development-tools"]
 rust-version.workspace = true
 license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 description = "Provider implementations for the CodeSmith framework — pluggable LLM clients assembled via Cargo features"
 

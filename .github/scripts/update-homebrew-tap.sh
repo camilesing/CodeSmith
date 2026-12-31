@@ -65,7 +65,7 @@ class Codesmith < Formula
   desc "Terminal coding agent for open-weight coding models"
   homepage "https://github.com/camilesing/CodeSmith"
   version "${VERSION}"
-  license "MIT"
+  license "LicenseRef-MITNC-1.1"
 
   on_macos do
     if Hardware::CPU.arm?

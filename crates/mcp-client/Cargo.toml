@@ -6,6 +6,7 @@ rust-version.workspace = true
 keywords = ["mcp", "model-context-protocol", "client"]
 categories = ["development-tools"]
 license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 description = "MCP client pool for CodeSmith: stdio/HTTP/SSE/WS transports, tool discovery, OAuth"
 

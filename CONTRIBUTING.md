@@ -307,7 +307,10 @@ code of conduct.
 
 ## License
 
-By contributing to codesmith, you agree that your contributions will be licensed under the MIT License.
+By contributing to codesmith, you agree that your contributions will be licensed
+under the [MIT + No Capture License (MITNC-1.1)](LICENSE). Code inherited from
+CodeWhale / deepseek-tui stays under the MIT License; its notice is kept in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Questions?
 

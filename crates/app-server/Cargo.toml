@@ -6,6 +6,7 @@ rust-version.workspace = true
 keywords = ["agent", "llm", "server", "api", "coding"]
 categories = ["command-line-utilities", "development-tools"]
 license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 description = "App-server transport for the CodeSmith workspace architecture"
 

@@ -6,6 +6,7 @@ rust-version.workspace = true
 keywords = ["index", "tree-sitter", "search"]
 categories = ["development-tools"]
 license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 description = "Pluggable per-workspace code index: symbol index, file inventory cache, and a reserved semantic seam"
 

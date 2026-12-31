@@ -6,6 +6,7 @@ rust-version.workspace = true
 keywords = ["extensions", "plugins", "agent"]
 categories = ["development-tools"]
 license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 description = "Extension runtime: discovery, loading, event dispatch, stale-context guard for CodeSmith extensions"
 # Packaging hygiene: the path-only dev-dependency on the unpublished

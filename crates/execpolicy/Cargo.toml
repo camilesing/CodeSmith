@@ -6,6 +6,7 @@ rust-version.workspace = true
 keywords = ["policy", "starlark", "sandbox", "security"]
 categories = ["development-tools"]
 license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 description = "Execution policy and approval model parity for the CodeSmith workspace architecture"
 

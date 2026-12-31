@@ -6,6 +6,7 @@ rust-version.workspace = true
 keywords = ["agent", "session", "persistence", "journal"]
 categories = ["development-tools"]
 license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 description = "Session data plane for CodeSmith: transcript store, append-only journal, snapshot store and format governance"
 

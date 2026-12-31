@@ -6,6 +6,7 @@ rust-version.workspace = true
 keywords = ["agent", "context", "memory"]
 categories = ["development-tools"]
 license.workspace = true
+license-file.workspace = true
 repository.workspace = true
 description = "Session context plane for CodeSmith: project docs, working set, workspace trust, persistent memory"
 

@@ -117,4 +117,4 @@ CodeSmith 基于 [CodeWhale](https://github.com/Hmbown/CodeWhale)（其前身为
 
 问题与 Bug：[提交 issue](https://github.com/camilesing/CodeSmith/issues/new/choose) · 参与贡献：[CONTRIBUTING.md](CONTRIBUTING.md) · 安全漏洞：[SECURITY.md](SECURITY.md)（勿公开开 issue）
 
-> *本项目与 DeepSeek Inc. 无关。* · 许可证：[MIT](LICENSE)
+> *本项目与 DeepSeek Inc. 无关。* · 许可证：[MITNC-1.1](LICENSE)（源码可得，非 OSI 开源协议）
