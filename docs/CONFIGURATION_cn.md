@@ -607,7 +607,10 @@ main_model = "codesmith-coder:1.3b"
   `~/.codesmith/tasks`；v0.10–v0.12 写在 `~/.codesmith/.codesmith/` 下的
   snapshots/、tasks/、clipboard-images/ 会在下一次启动时上移到
   `~/.codesmith/`——只到默认位置，不参考 `CODESMITH_TASKS_DIR`）
-- `CODESMITH_HOME`（覆盖基础数据目录；默认为 `~/.codesmith`）
+- `CODESMITH_HOME`（覆盖基础数据目录；默认为 `~/.codesmith`。有两个文件有意不跟随它：
+  首次运行标记 `~/.codesmith/.onboarded`（固定在 `$HOME`，让 CLI 与桌面二进制读同一位），
+  以及 `settings.toml`（跟随 `CODESMITH_CONFIG_PATH` 的同级目录，否则在平台配置目录）。
+  隔离环境需同时设置 `HOME` 与 `CODESMITH_CONFIG_PATH`）
 - `CODESMITH_RELEASE_BASE_URL`（发布资源镜像，供 `codesmith update` 使用）
 - `CODESMITH_AUTOMATIONS_DIR`（覆盖 automations 存储目录；默认使用
   `~/.codesmith/automations`）

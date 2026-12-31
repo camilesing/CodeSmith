@@ -666,7 +666,12 @@ Remaining app-level variables:
   v0.10–v0.12 (`snapshots/`, `tasks/`, `clipboard-images/`) moves up to
   `~/.codesmith/` at the next start — to the default location;
   `CODESMITH_TASKS_DIR` is not consulted)
-- `CODESMITH_HOME` (override the base data directory; defaults to `~/.codesmith`)
+- `CODESMITH_HOME` (override the base data directory; defaults to `~/.codesmith`.
+  Two files deliberately do not follow it: the first-run marker
+  `~/.codesmith/.onboarded` (pinned to `$HOME` so the CLI and the desktop
+  binary read the same bit), and `settings.toml` (a sibling of
+  `CODESMITH_CONFIG_PATH`, else the platform config dir). An isolated
+  environment sets `HOME` and `CODESMITH_CONFIG_PATH` as well)
 - `CODESMITH_RELEASE_BASE_URL` (release asset mirror used by `codesmith update`)
 - `CODESMITH_AUTOMATIONS_DIR` (override the automations storage directory; uses
   `~/.codesmith/automations` by default)
