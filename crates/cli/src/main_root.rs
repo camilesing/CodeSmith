@@ -6980,6 +6980,18 @@ pub(crate) async fn run_exec_agent(
         tools: Vec<ExecToolEntry>,
         status: Option<String>,
         error: Option<String>,
+        /// The session this run wrote (IT round 1, EXEC-02: `--json` carried
+        /// no id, so a JSON consumer could not chain `--resume`).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        usage: Option<ExecUsage>,
+    }
+
+    #[derive(serde::Serialize, Default)]
+    struct ExecUsage {
+        input_tokens: u64,
+        output_tokens: u64,
     }
     let mut summary = ExecSummary {
         mode: "agent".to_string(),
@@ -6988,8 +7000,11 @@ pub(crate) async fn run_exec_agent(
         ..ExecSummary::default()
     };
 
-    let should_persist_session =
-        resume_session_id.is_some() || output_format == ExecOutputFormat::StreamJson;
+    // Every run leaves a resumable session. Text mode used to persist only
+    // when resuming, so `exec --resume/--continue` could never target a
+    // plain one-shot run and the IT round-1 expectation (EXEC-01) read as
+    // "sessions=0" after a successful exec; stream-json already persisted.
+    let should_persist_session = true;
     let mut latest_session_id = loaded_session_id;
     let mut latest_messages: Arc<Vec<Message>> = Arc::new(Vec::new());
     let mut latest_system_prompt: Option<SystemPrompt> = None;
@@ -7275,6 +7290,11 @@ pub(crate) async fn run_exec_agent(
                 } else {
                     latest_session_id.clone()
                 };
+                summary.session_id = saved_session_id.clone();
+                summary.usage = Some(ExecUsage {
+                    input_tokens: u64::from(usage.input_tokens),
+                    output_tokens: u64::from(usage.output_tokens),
+                });
 
                 if output_format == ExecOutputFormat::StreamJson {
                     if let Some(id) = saved_session_id.as_ref() {
