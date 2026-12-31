@@ -328,7 +328,9 @@ stdin 不会触发询问（此时已有凭据的启动会静默写入标记）�
 
 `/logout` 会移除 API 密钥和引导标记，下一次裸运行 `codesmith` 会重新
 询问；`codesmith auth set --provider <id>`（提示输入密钥）和
-`codesmith login` 可不经引导流程配置密钥。首启之后，信任只决定是否加载
+`codesmith login` 可不经引导流程配置密钥。`codesmith auth get --provider <id>`
+打印密钥是否已设置及其解析来源——config、环境变量或密钥存储——未设置时退出码为 1；
+它从不打印密钥本身，因此脚本可以据此做门禁。首启之后，信任只决定是否加载
 项目级 config 和 `.env` 文件，由 `/trust` 管理。
 
 在 REPL 内，裸 `/provider` 打印当前 provider，`/provider <id>` 把选择保存为

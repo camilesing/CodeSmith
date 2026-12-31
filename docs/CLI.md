@@ -415,7 +415,10 @@ then set `[providers.moonshot] auth_mode = "kimi_oauth"` in config.toml.
 `/logout` removes the API key and the onboarding marker, so the next
 bare `codesmith` re-runs the questions; `codesmith auth set --provider
 <id>` (prompts for the key) and `codesmith login` configure a key
-without the flow. After the first run, trust only gates whether
+without the flow. `codesmith auth get --provider <id>` prints whether a key
+is set and where it resolves from — config, env, or the secret store — and
+exits 1 when none is; it never prints the key, so a script can gate on it.
+After the first run, trust only gates whether
 project-level config and `.env` files are loaded, and `/trust` manages
 it.
 
