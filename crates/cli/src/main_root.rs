@@ -3538,6 +3538,19 @@ pub(crate) async fn run_doctor(
         );
     }
 
+    // The two chords the terminal itself decides: Alt bindings need
+    // Option/Alt as Meta, and the mode ring is Shift+Tab. Pointed at the
+    // per-terminal steps rather than repeated (IT round 2, DIAG-11).
+    if cfg!(target_os = "macos") {
+        println!(
+            "  · terminal: Alt+P / Alt+T need Option as Meta (iTerm2 → Profiles → Keys; Terminal.app → Profiles → Keyboard); Shift+Tab cycles the mode — /terminal-setup"
+        );
+    } else {
+        println!(
+            "  · terminal: Shift+Tab cycles the mode; Alt chords need Alt as Meta — /terminal-setup"
+        );
+    }
+
     println!();
     println!(
         "{}",
