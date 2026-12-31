@@ -5202,6 +5202,18 @@ pub(crate) async fn run_mcp_command(config: &Config, command: McpCommand) -> Res
                 } else {
                     "disabled"
                 };
+                // The transport decides how a client talks to the server; a
+                // list that omitted it (IT round 1, MCP-01/04) left the
+                // stored `streamable-http` / inferred `stdio` unreadable.
+                // Read before `url` moves into the command string.
+                let transport = server
+                    .transport
+                    .as_deref()
+                    .unwrap_or(if server.url.is_some() {
+                        "streamable-http"
+                    } else {
+                        "stdio"
+                    });
                 let args = if server.args.is_empty() {
                     "".to_string()
                 } else {
@@ -5215,7 +5227,7 @@ pub(crate) async fn run_mcp_command(config: &Config, command: McpCommand) -> Res
                     "unknown".to_string()
                 };
                 let required = if server.required { " required" } else { "" };
-                println!("  - {name} [{status}{required}] {cmd_str}");
+                println!("  - {name} [{status} · {transport}{required}] {cmd_str}");
             }
             Ok(())
         }
