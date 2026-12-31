@@ -320,7 +320,8 @@ The command prints the completion script to stdout; redirect it to a path your s
     Model(crate::ModelArgs),
     /// Manage stored credentials
     Auth(crate::AuthArgs),
-    /// Run the MCP stdio server
+    /// Run the MCP server-management stdio protocol (not an MCP tool server —
+    /// that is `serve --mcp`)
     McpServer,
     /// Manage durable threads
     Thread(crate::ThreadArgs),

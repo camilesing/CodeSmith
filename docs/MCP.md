@@ -153,9 +153,13 @@ Equivalent manual entry in `~/.codesmith/mcp.json`:
 }
 ```
 
-The `codesmith` binary supports `serve --mcp` directly; `codesmith mcp-server`
-is the equivalent dedicated stdio entrypoint. The `mcp add-self` command
-automatically resolves the current binary path.
+The `codesmith` binary supports `serve --mcp` directly — that is the MCP
+server other clients should connect to. `codesmith mcp-server` is a
+different stdio protocol: a JSON-RPC *management* surface (list, register and
+remove server definitions, persisted in `mcp.server_definitions`), not an MCP
+tool server — it answers `initialize` with its own lifecycle object and lists
+no tools (IT round 1, MCP-11). The `mcp add-self` command automatically
+resolves the current binary path.
 
 ### Prerequisites
 

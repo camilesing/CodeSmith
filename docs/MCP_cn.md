@@ -144,7 +144,7 @@ codesmith mcp add-self
 }
 ```
 
-`codesmith` 二进制直接支持 `serve --mcp`；`codesmith mcp-server` 是等价的专用 stdio 入口。`mcp add-self` 命令会自动解析当前二进制路径。
+`codesmith` 二进制直接支持 `serve --mcp`——这才是其他 MCP 客户端应连接的 MCP 服务器。`codesmith mcp-server` 是另一套 stdio 协议：一个 JSON-RPC **管理**面（列出、注册、移除服务器定义，持久化在 `mcp.server_definitions`），并不是 MCP 工具服务器——它的 `initialize` 返回自定义 lifecycle 对象，`tools/list` 为空（IT 第一轮 MCP-11）。`mcp add-self` 命令会自动解析当前二进制路径。
 
 ### 前置条件
 
