@@ -3781,10 +3781,12 @@ where
 
 /// `/` is where a browser lands first; with mobile on it is the control
 /// page (a 404 there read as "the page is missing" — IT round 1,
-/// SERVE-07), and 404 otherwise, as before.
+/// SERVE-07), and 404 otherwise, as before. The redirect is temporary: it
+/// depends on `--mobile`, and a permanent one stays cached in the browser
+/// after mobile is turned off, pointing at the 404.
 async fn root(State(state): State<RuntimeApiState>) -> Response {
     if state.mobile_enabled {
-        Redirect::permanent("/mobile").into_response()
+        Redirect::temporary("/mobile").into_response()
     } else {
         ApiError::not_found("no such route").into_response()
     }
