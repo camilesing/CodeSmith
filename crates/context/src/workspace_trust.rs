@@ -230,18 +230,36 @@ pub fn save_workspace_trust(workspace: &Path) -> Result<PathBuf> {
     ensure_parent_dir_private(&config_path)?;
 
     crate::settings_file::with_settings_lock(&config_path, || {
-        let mut doc = if config_path.exists() {
-            let raw = fs::read_to_string(&config_path)?;
-            toml::from_str::<toml::Value>(&raw)
+        // Edited in place through `toml_edit`, so the file's comments,
+        // formatting and unknown keys survive the write. A `toml::Value`
+        // round-trip used to rewrite the whole file as boilerplate — the
+        // same loss `config set` had (IT round 1, BUG-CFG-02).
+        let mut doc: toml_edit::DocumentMut = if config_path.exists() {
+            fs::read_to_string(&config_path)?
+                .parse()
                 .with_context(|| format!("Failed to parse config at {}", config_path.display()))?
         } else {
-            toml::Value::Table(toml::value::Table::new())
+            toml_edit::DocumentMut::new()
         };
-        apply_workspace_trust(&mut doc, workspace)?;
-
-        let serialized =
-            toml::to_string_pretty(&doc).context("failed to serialize updated config")?;
-        codesmith_config::write_config_file_private(&config_path, &serialized)
+        {
+            let key = workspace_config_key(workspace);
+            let projects = doc
+                .as_table_mut()
+                .entry("projects")
+                .or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()))
+                .as_table_mut()
+                .context("`projects` must be a table.")?;
+            let project = projects
+                .entry(key.as_str())
+                .or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()))
+                .as_table_mut()
+                .context("Project entry must be a table.")?;
+            project.insert(
+                "trust_level",
+                toml_edit::Item::from(toml_edit::Value::from("trusted")),
+            );
+        }
+        codesmith_config::write_config_file_private(&config_path, &doc.to_string())
             .with_context(|| format!("Failed to write config to {}", config_path.display()))?;
         // The `&config_path` lock argument still borrows it, so hand back
         // a clone instead of moving it out of the closure.
@@ -323,6 +341,38 @@ mod tests {
     // Only the non-Windows test below expands a path.
     #[cfg(not(windows))]
     use super::expand_path;
+
+    /// IT round 1 (CFG-02's sibling): the trust write round-tripped the
+    /// file through `toml::Value` and rewrote it as boilerplate. It edits
+    /// in place now — comments, unknown keys and the file's own formatting
+    /// survive, and the marker lands under `[projects."<ws>"]`.
+    #[test]
+    fn save_workspace_trust_keeps_comments_and_extras() {
+        let _env = crate::test_support::lock_test_env();
+        let scratch = tempfile::tempdir().expect("scratch CODESMITH_HOME");
+        let _guard =
+            crate::test_support::EnvVarGuard::set("CODESMITH_HOME", scratch.path().as_os_str());
+        let config = home_config_path().expect("home config path");
+        std::fs::create_dir_all(config.parent().expect("parent")).expect("mkdir");
+        std::fs::write(
+            &config,
+            "# keep me\nprovider = \"deepseek\" # trailing\n\n[extra]\nx = 1\n",
+        )
+        .expect("fixture");
+        let workspace = scratch.path().join("ws");
+
+        let saved = super::save_workspace_trust(&workspace).expect("save");
+        assert_eq!(saved, config);
+        let text = std::fs::read_to_string(&config).expect("read back");
+        assert!(text.starts_with("# keep me\n"), "{text}");
+        assert!(
+            text.contains("provider = \"deepseek\" # trailing"),
+            "{text}"
+        );
+        assert!(text.contains("[extra]\nx = 1"), "{text}");
+        assert!(text.contains("trust_level = \"trusted\""), "{text}");
+        assert!(super::is_workspace_trusted(&workspace));
+    }
 
     #[cfg(not(windows))]
     #[test]
