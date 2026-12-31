@@ -184,10 +184,17 @@ fn print_summary(plan: &LinkPlan, dest: &Path, dry_run: bool) -> Result<()> {
 
 fn run_unlink(dest: &Path, names: &[String], dry_run: bool) -> Result<()> {
     let mut skipped = Vec::new();
+    let mut unlinked = 0usize;
     for (name, outcome) in unlink(dest, names, dry_run)? {
         let line = match outcome {
-            UnlinkOutcome::Removed => format!("unlinked {name}"),
-            UnlinkOutcome::WouldRemove => format!("would unlink {name}"),
+            UnlinkOutcome::Removed => {
+                unlinked += 1;
+                format!("unlinked {name}")
+            }
+            UnlinkOutcome::WouldRemove => {
+                unlinked += 1;
+                format!("would unlink {name}")
+            }
             UnlinkOutcome::NotSymlink => {
                 skipped.push(name.clone());
                 format!("skipped {name}: not a symlink")
@@ -200,8 +207,9 @@ fn run_unlink(dest: &Path, names: &[String], dry_run: bool) -> Result<()> {
         println!("{line}");
     }
     // Every requested name was skipped: nothing was unlinked, and a 0 here
-    // read as success to a script (IT round 1, SKILL-03).
-    if !skipped.is_empty() {
+    // read as success to a script (IT round 1, SKILL-03). A mixed run that
+    // did unlink something stays a 0 — its skipped lines name what was left.
+    if unlinked == 0 && !skipped.is_empty() {
         anyhow::bail!("nothing unlinked — skipped: {}", skipped.join(", "));
     }
     Ok(())
@@ -243,5 +251,33 @@ mod tests {
         assert!(under_discovery_root(&root.join("nested"), &roots));
         assert!(!under_discovery_root(&plain, &roots));
         assert!(!under_discovery_root(&tmp.path().join("missing"), &roots));
+    }
+
+    /// SKILL-03: the non-zero answer is for a run where every name was
+    /// skipped. A run that unlinked something succeeds even when another
+    /// name was skipped — it used to bail with "nothing unlinked" after the
+    /// removal had already happened.
+    #[cfg(unix)]
+    #[test]
+    fn unlink_fails_only_when_nothing_was_unlinked() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dest = tmp.path();
+        let target = tmp.path().join("target");
+        fs::create_dir_all(&target).unwrap();
+        std::os::unix::fs::symlink(&target, dest.join("linked")).unwrap();
+        fs::create_dir_all(dest.join("real")).unwrap();
+
+        run_unlink(
+            dest,
+            &["linked".into(), "real".into(), "missing".into()],
+            false,
+        )
+        .expect("a run that unlinked something is not an error");
+        assert!(!dest.join("linked").exists(), "the symlink was removed");
+        assert!(dest.join("real").is_dir(), "a real directory is kept");
+
+        let err = run_unlink(dest, &["real".into(), "missing".into()], false)
+            .expect_err("a run that unlinked nothing is an error");
+        assert!(format!("{err:#}").contains("nothing unlinked"), "{err:#}");
     }
 }
