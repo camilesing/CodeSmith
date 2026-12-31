@@ -1042,7 +1042,13 @@ fn run_auth_command_with_secrets(
             };
             match source {
                 Some(source) => println!("{slot}: set (source: {source})"),
-                None => println!("{slot}: not set"),
+                None => {
+                    // A missing key is a non-zero answer, so `auth get` can
+                    // gate a script; the text stays on stdout (IT round 1,
+                    // AUTH-06).
+                    println!("{slot}: not set");
+                    std::process::exit(1);
+                }
             }
             Ok(())
         }
