@@ -893,35 +893,35 @@ impl ToolSpec for ExecShellTool {
             }
         }
 
-        // Safety analysis (always run for metadata, but only block when not in YOLO mode)
+        // Safety analysis: a catastrophic command is refused in every mode.
+        // `analyze_command` parses the line with tree-sitter-bash and reads
+        // the segments — argv, redirections, substitution sites, pipeline
+        // members — so a deletion behind `x=$(rm -rf ~)`, `xargs`, `find
+        // -exec` or a pipe-to-shell is caught structurally, not by a keyword
+        // scan of the first word. Auto-approve used to skip this block whole,
+        // and under `--auto` a `rm -rf /` the sandbox did not refuse ran
+        // (IT round 1, BUG-APPR-01). Auto now skips only the approval *ask*.
         let safety = analyze_command(command);
-        if !context.auto_approve {
-            match safety.level {
-                SafetyLevel::Dangerous => {
-                    let reasons = safety.reasons.join("; ");
-                    let suggestions = if safety.suggestions.is_empty() {
-                        String::new()
-                    } else {
-                        format!("\nSuggestions: {}", safety.suggestions.join("; "))
-                    };
-                    return Ok(ToolResult {
-                        canonical: None,
-                        content: format!(
-                            "BLOCKED: This command was blocked for safety reasons.\n\nReasons: {reasons}{suggestions}"
-                        ),
-                        success: false,
-                        metadata: Some(json!({
-                            "safety_level": "dangerous",
-                            "blocked": true,
-                            "reasons": safety.reasons,
-                            "suggestions": safety.suggestions,
-                        })),
-                    });
-                }
-                SafetyLevel::RequiresApproval | SafetyLevel::Safe | SafetyLevel::WorkspaceSafe => {
-                    // Proceed normally
-                }
-            }
+        if let SafetyLevel::Dangerous = safety.level {
+            let reasons = safety.reasons.join("; ");
+            let suggestions = if safety.suggestions.is_empty() {
+                String::new()
+            } else {
+                format!("\nSuggestions: {}", safety.suggestions.join("; "))
+            };
+            return Ok(ToolResult {
+                canonical: None,
+                content: format!(
+                    "BLOCKED: This command was blocked for safety reasons.\n\nReasons: {reasons}{suggestions}"
+                ),
+                success: false,
+                metadata: Some(json!({
+                    "safety_level": "dangerous",
+                    "blocked": true,
+                    "reasons": safety.reasons,
+                    "suggestions": safety.suggestions,
+                })),
+            });
         }
 
         let policy_override = context.elevated_sandbox_policy.clone();

@@ -250,6 +250,43 @@ fn policy_off(context: ToolContext) -> ToolContext {
     context.with_features(features)
 }
 
+/// IT round 1 (BUG-APPR-01): under auto-approve a catastrophic command ran
+/// unreviewed, because the safety block was skipped whole. The tree-sitter
+/// analysis refuses it in every mode — pipe-to-shell here, a shape a keyword
+/// scan of the first word (`cat`) would wave through; auto now skips only
+/// the approval ask.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_catastrophic_command_is_blocked_even_when_auto_approved() {
+    let tmp = tempdir().expect("tempdir");
+    let tool = ExecShellTool;
+    let unattended = policy_off(ToolContext::with_auto_approve(
+        tmp.path(),
+        true,
+        "notes.md",
+        "mcp.json",
+        true,
+    ));
+    let result = tool
+        .execute(json!({ "command": "cat payload.txt | bash" }), &unattended)
+        .await
+        .expect("execute");
+    assert!(!result.success, "{}", result.content);
+    assert!(
+        result.content.contains("blocked for safety reasons"),
+        "{}",
+        result.content
+    );
+    assert_eq!(
+        result
+            .metadata
+            .as_ref()
+            .and_then(|metadata| metadata.get("safety_level"))
+            .and_then(Value::as_str),
+        Some("dangerous")
+    );
+}
+
 /// The mode is the whole source of the shell posture (the
 /// `auto_allow_bash_if_sandboxed` config key is gone): Agent runs a command
 /// without a prompt only when the effective sandbox confines it, Plan never

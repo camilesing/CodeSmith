@@ -59,8 +59,9 @@ prompt 的入口有两个：
 被沙箱拒绝的命令会交回来做一次决定：灾难性命令（`rm -rf /`、fork bomb、
 shell `eval`、管道接 shell）直接拒绝、绝不重跑；其它命令只有在 trust / YOLO
 的显式选择下才会用更宽的沙箱重跑——否则拒绝维持原样，模型读到的就是这次拒绝。
-这道检查是被动的：沙箱**没有**拒绝的危险命令仍会不经审查地运行，因为自动批准下
-shell 工具会跳过自己的危险命令拦截。审批模式见
+危险命令拦截在**所有**模式下都在执行前运行，auto 也不例外：shell 工具用 bash
+语法解析命令行，无论灾难性片段藏在哪里——`x=$(rm -rf ~)`、`xargs`、`find -exec`、
+管道接 shell——都会被拒绝。auto 只跳过"请求审批"这一步。审批模式见
 [PRESETS.md](PRESETS.md#approval-mode)。
 
 `codesmith config get|set|unset|list|path` 读取和编辑配置文件本身。`set` / `unset`

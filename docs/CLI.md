@@ -63,10 +63,12 @@ not turn the sandbox off. A command the sandbox refuses comes back for one
 decision: a catastrophic command (`rm -rf /`, a fork bomb, shell `eval`,
 pipe-to-shell) is refused outright and never re-run, and any other command is
 re-run with a wider sandbox only with the trust / YOLO opt-in — otherwise the
-refusal stands and the model reads it. The check is reactive: a dangerous
-command the sandbox does *not* refuse still runs unreviewed, because under
-auto-approve the shell tools skip their own dangerous-command block. The
-approval modes are in [PRESETS.md](PRESETS.md#approval-mode).
+refusal stands and the model reads it. The dangerous-command block runs before
+execution in every mode, auto included: the shell tool parses the line with a
+bash grammar and refuses a catastrophic segment wherever it hides — behind
+`x=$(rm -rf ~)`, `xargs`, `find -exec`, a pipe into a shell. Auto skips only
+the approval *ask*. The approval modes are in
+[PRESETS.md](PRESETS.md#approval-mode).
 
 `codesmith config get|set|unset|list|path` read and edit the config file
 itself. `set` and `unset` take the keys `config list` names; a key with no
