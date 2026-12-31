@@ -6695,7 +6695,7 @@ pub(crate) async fn run_one_shot_json(
     let mut output = String::new();
     for block in &response.content {
         if let ContentBlock::Text { text, .. } = block {
-            output.push_str(&text);
+            output.push_str(text);
         }
     }
     let session_id = persist_one_shot_session(prompt, &response, &model, workspace, &system);
