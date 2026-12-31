@@ -71,6 +71,10 @@ pub struct InteractiveOptions {
     /// with the PR context already typed — the user can edit before sending
     /// or hit Enter to fire as-is.
     pub initial_input: Option<InitialInput>,
+    /// `--bare`: plain output — no styling, no status row, no live
+    /// status-line refreshes, and a plain line read at the prompt instead
+    /// of the raw-mode editor.
+    pub bare: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

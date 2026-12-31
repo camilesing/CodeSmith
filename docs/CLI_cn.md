@@ -18,6 +18,7 @@ codesmith models                                  # list live API models
 codesmith sessions                                # list saved sessions
 codesmith dashboard                               # 运行中会话的实时表格（每 5s 刷新；Ctrl+C 退出）
 codesmith --skip-onboarding                        # bypass first-run onboarding questions
+codesmith --bare                                   # 纯文本输出：无颜色、无状态行、无 live 刷新；提示符为普通行读
 codesmith --continue                               # continue the most recent session in this workspace
 codesmith resume --last                           # resume the most recent session in this workspace
 codesmith resume <SESSION_ID>                     # resume a specific session by UUID

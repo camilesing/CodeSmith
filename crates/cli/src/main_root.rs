@@ -157,8 +157,8 @@ pub(crate) struct Cli {
     /// Sandbox mode override.
     #[arg(long)]
     pub(crate) sandbox_mode: Option<String>,
-    /// Accepted for compatibility, currently ignored: nothing reads it; a
-    /// warning says so at startup.
+    /// Bare run: plain output — no colors, no status row, no live
+    /// status-line refreshes, and a plain line read at the prompt.
     #[arg(long)]
     pub(crate) bare: bool,
 }
@@ -4641,15 +4641,18 @@ pub(crate) fn load_config_from_cli_with_exec_model(
     if let Some(telemetry) = cli.telemetry {
         config.telemetry = Some(telemetry);
     }
-    // `--output-mode` and `--bare` have no reader anywhere (headless
-    // verbosity is `--output-format`; the REPL has no bare mode): said out
-    // loud here instead of accepted as a silent no-op.
+    // `--output-mode` has no reader anywhere (headless verbosity is
+    // `--output-format`): said out loud here instead of accepted as a
+    // silent no-op.
     let mut ignored = Vec::new();
     if cli.output_mode.is_some() {
         ignored.push("--output-mode");
     }
+    // `--bare` is plain output for the whole run: every `colored` style goes
+    // dark here, before the first line prints. The REPL drops the status
+    // row, the live line and the raw-mode prompt on its own.
     if cli.bare {
-        ignored.push("--bare");
+        colored::control::set_override(false);
     }
     if !ignored.is_empty() {
         eprintln!(
@@ -6366,6 +6369,7 @@ pub(crate) async fn run_interactive(
         resume_session_id,
         initial_input,
         max_subagents,
+        bare: cli.bare,
     };
     crate::interactive::run_repl(config, options, engine_telemetry).await
 }

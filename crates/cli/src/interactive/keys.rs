@@ -542,17 +542,26 @@ mod imp {
         /// Take over stdin for the tap. A non-TTY stdin yields an inert tap
         /// (the turn runs without the mid-turn composer).
         pub fn start() -> Self {
+            let mut tap = Self::inert();
+            tap.disabled = false;
+            tap.arm();
+            tap
+        }
+
+        /// A tap that never arms and never reports a key — the turn runs
+        /// with stdin untouched. The `disabled` latch keeps `resume` from
+        /// arming it either. For a `--bare` run, where nothing draws the
+        /// composer its keys would feed.
+        pub fn inert() -> Self {
             let (tx, rx) = mpsc::channel(256);
-            let mut tap = Self {
+            Self {
                 tx,
                 rx,
                 stop: Arc::new(AtomicBool::new(false)),
                 orig: None,
-                disabled: false,
+                disabled: true,
                 thread: None,
-            };
-            tap.arm();
-            tap
+            }
         }
 
         /// Next key, or `None` once the sender side is gone.
@@ -712,6 +721,9 @@ mod imp {
 
     impl KeyTap {
         pub fn start() -> Self {
+            Self
+        }
+        pub fn inert() -> Self {
             Self
         }
         pub async fn recv(&mut self) -> Option<TurnKey> {

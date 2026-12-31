@@ -646,6 +646,7 @@ mod tests {
             yolo: false,
             resume_session_id: None,
             initial_input: None,
+            bare: false,
         };
         let mut state = ReplState::new(options, &crate::config::Config::default());
         assert!(state.runtime_services.automations.is_none());

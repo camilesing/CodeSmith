@@ -925,7 +925,14 @@ pub async fn pump_turn(state: &mut ReplState) -> anyhow::Result<PumpExit> {
     let mut cancelled_once = false;
     let mut live_ticker = tokio::time::interval(LIVE_REFRESH);
     live_ticker.tick().await; // first tick fires immediately; discard
-    let mut keys = super::keys::KeyTap::start();
+    // A bare run has no composer: armed, the tap would take stdin
+    // non-canonical for keys nothing draws, and the draft it held would be
+    // lost at turn end.
+    let mut keys = if state.bare {
+        super::keys::KeyTap::inert()
+    } else {
+        super::keys::KeyTap::start()
+    };
     // One Ctrl+C listener for the whole turn, not one per `select!` — see
     // `interrupt_stream`. A registration failure falls back to the one-shot
     // per poll, which is what the arm did before.
@@ -959,8 +966,10 @@ pub async fn pump_turn(state: &mut ReplState) -> anyhow::Result<PumpExit> {
                 continue;
             }
             _ = live_ticker.tick() => {
-                let frame = super::status::live_line(state, view.current_tool.as_deref());
-                view.tick_live(&frame);
+                if !state.bare {
+                    let frame = super::status::live_line(state, view.current_tool.as_deref());
+                    view.tick_live(&frame);
+                }
                 continue;
             }
             _ = async {
@@ -2752,6 +2761,7 @@ mod tests {
             yolo: false,
             resume_session_id: None,
             initial_input: None,
+            bare: false,
         };
         ReplState::new(options, &crate::config::Config::default())
     }

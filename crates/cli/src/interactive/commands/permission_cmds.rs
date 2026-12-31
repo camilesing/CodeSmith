@@ -458,6 +458,7 @@ mod tests {
             yolo: false,
             resume_session_id: None,
             initial_input: None,
+            bare: false,
         };
         let mut state = ReplState::new(options, &crate::config::Config::default());
         list(&state); // empty

@@ -1665,6 +1665,7 @@ mod tests {
                 yolo: false,
                 resume_session_id: None,
                 initial_input: None,
+                bare: false,
             }
         }
         let config = crate::config::Config::default();
@@ -1787,6 +1788,7 @@ mod tests {
             yolo: false,
             resume_session_id: None,
             initial_input: None,
+            bare: false,
         };
         ReplState::new(options, &crate::config::Config::default())
     }

@@ -19,6 +19,7 @@ codesmith models                                  # list live API models
 codesmith sessions                                # list saved sessions
 codesmith dashboard                               # live table of running sessions (5s refresh; Ctrl+C to quit)
 codesmith --skip-onboarding                        # bypass first-run onboarding questions
+codesmith --bare                                   # plain output: no colors, status row or live line; a plain line read at the prompt
 codesmith --continue                               # continue the most recent session in this workspace
 codesmith resume --last                           # resume the most recent session in this workspace
 codesmith resume <SESSION_ID>                     # resume a specific session by UUID

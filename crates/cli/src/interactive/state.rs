@@ -192,6 +192,9 @@ pub struct ReplState {
     /// Whether the `Ctrl+T` checklist panel prints above each prompt. The
     /// session's todo list itself lives in `todos`, shared with the engine.
     pub show_tasks: bool,
+    /// `--bare` (see `InteractiveOptions::bare`): the prompt is a plain line
+    /// read with no status row, and a turn prints no live line or composer.
+    pub bare: bool,
     /// Messages typed while a turn was running and not yet delivered
     /// (Claude Code's queue). The pump steers them into the running turn as
     /// tool calls finish; whatever is left when the turn ends waits here at
@@ -325,6 +328,7 @@ impl ReplState {
             start_in_agent_mode,
             yolo,
             load_project_presets,
+            bare,
             ..
         } = options;
 
@@ -486,6 +490,7 @@ impl ReplState {
             collapse_timing: crate::tool_summary::CollapseTiming::parse(&settings.collapse_timing)
                 .unwrap_or_default(),
             show_tasks: false,
+            bare,
             queued_messages: Vec::new(),
             last_turn_template: Arc::new(std::sync::Mutex::new(None)),
             turn_end_draft: None,
@@ -1314,6 +1319,7 @@ mod restore_tests {
             yolo: false,
             resume_session_id: None,
             initial_input: None,
+            bare: false,
         };
         let mut state = ReplState::new(options, &config);
         let restored = crate::interactive::inbox_journal::adopt_for_resume(
@@ -1381,6 +1387,7 @@ mod restore_tests {
             load_project_presets: false,
             resume_session_id: None,
             initial_input: None,
+            bare: false,
         };
 
         let mut state = ReplState::new(options.clone(), &config);
@@ -1432,6 +1439,7 @@ mod restore_tests {
                 yolo: false,
                 resume_session_id: None,
                 initial_input: None,
+                bare: false,
             }
         }
         fn tool_result(id: &str) -> codesmith_agent::models::ContentBlock {
@@ -1616,6 +1624,7 @@ mod restore_tests {
             yolo: false,
             resume_session_id: None,
             initial_input: None,
+            bare: false,
         };
         let mut state = ReplState::new(options, &crate::config::Config::default());
         state.session.total_tokens = 10;
@@ -1673,6 +1682,7 @@ mod agent_count_tests {
             yolo: false,
             resume_session_id: None,
             initial_input: None,
+            bare: false,
         }
     }
 

@@ -413,6 +413,7 @@ mod tests {
             yolo: false,
             resume_session_id: None,
             initial_input: None,
+            bare: false,
         };
         let mut state = ReplState::new(options, &crate::config::Config::default());
         state.api_messages = std::sync::Arc::new(vec![
@@ -462,6 +463,7 @@ mod tests {
             yolo: false,
             resume_session_id: None,
             initial_input: None,
+            bare: false,
         };
         let mut state = ReplState::new(options, &crate::config::Config::default());
         state.model = "auto".to_string();
@@ -506,6 +508,7 @@ mod tests {
             yolo: false,
             resume_session_id: None,
             initial_input: None,
+            bare: false,
         };
         let mut state = ReplState::new(options, &crate::config::Config::default());
         assert!(state.api_messages.is_empty());

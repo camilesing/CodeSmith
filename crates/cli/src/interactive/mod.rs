@@ -495,9 +495,13 @@ pub async fn run_repl(
         // redraws its prompt on every key). It is padded to the widest label
         // the ring can show, so the relabel keeps the row count — and the
         // layout — rustyline computed from this string.
-        let status_row = status::status_line(&state);
-        let ring = state.coordinator_in_ring();
-        let prompt_row = {
+        // A bare run has no status row to relabel: its prompt is the one
+        // line below.
+        let prompt_row = if state.bare {
+            String::new()
+        } else {
+            let status_row = status::status_line(&state);
+            let ring = state.coordinator_in_ring();
             let mut cell = Bindings::lock(&bindings);
             cell.set_prompt_row(
                 &status_row,
@@ -518,13 +522,29 @@ pub async fn run_repl(
         if let Some(prepared) = state.next_input.take() {
             prefill = Some(prepared);
         }
-        let prompt = format!("{prompt_row}\n{}", prompt_str(&state));
+        let prompt = if state.bare {
+            prompt_str(&state)
+        } else {
+            format!("{prompt_row}\n{}", prompt_str(&state))
+        };
         // Hand the event channel to the unattended pump for the duration
         // of the blocking readline (round 10 TODO-69).
         idle_pump.release();
-        let read = match prefill.take() {
-            Some(text) => editor.readline_with_initial(&prompt, ("", text.as_str())),
-            None => editor.readline(&prompt),
+        let read = if state.bare {
+            // No raw-mode editor in a bare run, so a prepared draft cannot
+            // be typed in ahead of the cursor: printed for the user to
+            // resubmit instead of dropped.
+            if let Some(draft) = prefill.take() {
+                println!("{}", format!("draft (resubmit): {draft}").dimmed());
+            }
+            let mut stdin = std::io::stdin().lock();
+            let mut stdout = std::io::stdout().lock();
+            read_line_plain(&prompt, &mut stdin, &mut stdout)
+        } else {
+            match prefill.take() {
+                Some(text) => editor.readline_with_initial(&prompt, ("", text.as_str())),
+                None => editor.readline(&prompt),
+            }
         };
         // A `Shift+Tab` at the prompt only advanced the shared cell's mirror
         // (a key handler cannot reach `ReplState`); the mode lands here. Still
@@ -893,6 +913,26 @@ async fn send_leftovers_first(
         }
     }
     LeftoverFlush::Done
+}
+
+/// The `--bare` prompt: write `prompt`, read one line. No raw mode, so no
+/// escape sequence leaves the process — `readline`'s non-TTY path in all
+/// but name. EOF and a read error end the session the way `Eof` does.
+fn read_line_plain(
+    prompt: &str,
+    reader: &mut impl std::io::BufRead,
+    writer: &mut impl std::io::Write,
+) -> rustyline::Result<String> {
+    writer.write_all(prompt.as_bytes())?;
+    writer.flush()?;
+    let mut line = String::new();
+    if reader.read_line(&mut line)? == 0 {
+        return Err(rustyline::error::ReadlineError::Eof);
+    }
+    while line.ends_with('\n') || line.ends_with('\r') {
+        line.pop();
+    }
+    Ok(line)
 }
 
 /// The prompt marker. The accent comes from the theme (and `/color`), so the
@@ -2080,8 +2120,32 @@ mod coverage_tests {
             yolo: false,
             resume_session_id: None,
             initial_input: None,
+            bare: false,
         };
         ReplState::new(options, &crate::config::Config::default())
+    }
+
+    /// `--bare` reads its prompt line without the raw-mode editor: the line
+    /// loses its CR/LF, and EOF is `Eof`, so the shutdown tail still runs.
+    #[test]
+    fn the_bare_prompt_reads_one_line_and_reports_eof() {
+        use rustyline::error::ReadlineError;
+        let mut out = Vec::new();
+        let mut input = &b"hello\r\n"[..];
+        assert_eq!(
+            read_line_plain("❯ ", &mut input, &mut out).expect("one line"),
+            "hello"
+        );
+        assert_eq!(String::from_utf8(out).expect("prompt bytes"), "❯ ");
+        let mut out = Vec::new();
+        let mut input = &b""[..];
+        assert!(
+            matches!(
+                read_line_plain("", &mut input, &mut out),
+                Err(ReadlineError::Eof)
+            ),
+            "a closed stdin is EOF, not an input error"
+        );
     }
 
     /// IT round 2 (BUG-REPL-02): the turn pump polled a one-shot
@@ -2123,6 +2187,7 @@ mod coverage_tests {
         );
     }
 
+    /// Found in the review: `Alt+P` is a two-way toggle in its docs, but
     /// nothing remembered the selection the cycle left, so the second press
     /// only found "one id configured".
     #[tokio::test]
