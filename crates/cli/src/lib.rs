@@ -823,6 +823,27 @@ fn provider_config_set(store: &ConfigStore, provider: ProviderKind) -> bool {
     provider_config_api_key(store, provider).is_some()
 }
 
+/// The source `auth get` names for a provider's key: the first one the
+/// runtime resolves (`main_root::resolve_api_key_source`) — config, then the
+/// environment, then the secret store — the order `auth status` reports.
+/// The store used to be named before the environment while requests went
+/// out with the env key (IT round 1, BUG-AUTH-01, the `auth status` sibling).
+fn auth_get_source(
+    store: &ConfigStore,
+    secrets: &Secrets,
+    provider: ProviderKind,
+) -> Option<&'static str> {
+    if provider_config_set(store, provider) {
+        Some("config-file")
+    } else if provider_env_set(provider) {
+        Some("env")
+    } else if provider_keyring_set(secrets, provider) {
+        Some("secret-store")
+    } else {
+        None
+    }
+}
+
 fn provider_keyring_api_key(secrets: &Secrets, provider: ProviderKind) -> Option<String> {
     try_provider_keyring_api_key(secrets, provider)
         .ok()
@@ -1027,19 +1048,7 @@ fn run_auth_command_with_secrets(
         AuthCommand::Get { provider } => {
             let provider: ProviderKind = provider.into();
             let slot = provider_slot(provider);
-            let in_file = provider_config_set(store, provider);
-            let in_keyring = !in_file && provider_keyring_set(secrets, provider);
-            let in_env = provider_env_set(provider);
-            // Report the highest-priority source that has it.
-            let source = if in_file {
-                Some("config-file")
-            } else if in_keyring {
-                Some("secret-store")
-            } else if in_env {
-                Some("env")
-            } else {
-                None
-            };
+            let source = auth_get_source(store, secrets, provider);
             match source {
                 Some(source) => println!("{slot}: set (source: {source})"),
                 None => {
@@ -2931,6 +2940,53 @@ mod tests {
                 .iter()
                 .any(|l| l.contains("env var: DEEPSEEK_API_KEY (set, last4: ...3333)")),
             "{lines:?}"
+        );
+
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// `auth get` names the source the runtime resolves first — config, then
+    /// the environment, then the secret store — like `auth status`; with a
+    /// key in both the store and the environment it used to name the store
+    /// while requests went out with the env key (BUG-AUTH-01's sibling).
+    #[test]
+    fn auth_get_names_the_source_the_runtime_resolves() {
+        use codesmith_secrets::KeyringStore;
+
+        let _guard = codesmith_agent_runtime::test_support::lock_test_env();
+        let _removed: Vec<_> = provider_env_vars(ProviderKind::Deepseek)
+            .iter()
+            .map(|&var| codesmith_agent_runtime::test_support::EnvVarGuard::remove(var))
+            .collect();
+
+        let path = temp_store_path("get-source");
+        let mut store = ConfigStore::load(Some(path.clone())).expect("store");
+        let inner = std::sync::Arc::new(codesmith_secrets::InMemoryKeyringStore::new());
+        let secrets = Secrets::new(inner.clone());
+
+        assert_eq!(
+            auth_get_source(&store, &secrets, ProviderKind::Deepseek),
+            None
+        );
+        inner.set("deepseek", "kr-secret-2222").expect("seed");
+        assert_eq!(
+            auth_get_source(&store, &secrets, ProviderKind::Deepseek),
+            Some("secret-store")
+        );
+        // The store and the environment both hold a key: the env wins.
+        let _env = codesmith_agent_runtime::test_support::EnvVarGuard::set(
+            "DEEPSEEK_API_KEY",
+            "env-key-3333",
+        );
+        assert_eq!(
+            auth_get_source(&store, &secrets, ProviderKind::Deepseek),
+            Some("env")
+        );
+        // Config wins over both.
+        store.config.providers.deepseek.api_key = Some("sk-config-1111".to_string());
+        assert_eq!(
+            auth_get_source(&store, &secrets, ProviderKind::Deepseek),
+            Some("config-file")
         );
 
         let _ = std::fs::remove_file(path);
