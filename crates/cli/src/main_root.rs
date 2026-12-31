@@ -4470,10 +4470,24 @@ fn dump_effective_config(cli: &Cli) -> Result<()> {
         &mut config,
         should_load_project_config(cli.no_project_config, &boundary).then_some(workspace.as_path()),
     )?;
-    println!(
-        "# Effective configuration for {} (secrets redacted)",
-        workspace.display()
-    );
+    // A `--profile` run says which profile it folded: the same dump without
+    // the flag differs only in the values, with nothing naming the cause
+    // (IT round 2, CFG-07).
+    match cli
+        .profile
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+    {
+        Some(profile) => println!(
+            "# Effective configuration for {} · profile {profile} (secrets redacted)",
+            workspace.display()
+        ),
+        None => println!(
+            "# Effective configuration for {} (secrets redacted)",
+            workspace.display()
+        ),
+    }
     print!("{}", crate::config::effective_config_toml(&config)?);
     Ok(())
 }
