@@ -747,7 +747,7 @@ impl ToolSpec for ExecShellTool {
     /// (`explore`) runs only these, whatever the session posture would allow.
     fn is_read_only_input(&self, input: &serde_json::Value, _context: &ToolContext) -> bool {
         required_str(input, "command")
-            .map(|command| is_read_only_command(command))
+            .map(is_read_only_command)
             .unwrap_or(false)
     }
 
