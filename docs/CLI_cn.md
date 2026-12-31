@@ -322,7 +322,8 @@ stdin 上依次询问——语言、提供商、自定义端点（网关类提�
 自托管运行时——的启动会跳过密钥一问；裸运行时其余问题仍会询问。非终端
 stdin 不会触发询问（此时已有凭据的启动会静默写入标记），子命令同样
 不会询问：凭据缺失时第一轮对话以提供商认证错误失败。密钥以明文回显；
-引导流程不提供 Moonshot Kimi OAuth——请用 `codesmith login`。
+引导流程不提供 Moonshot Kimi OAuth——先运行 `kimi login`，再在 config.toml 里设置
+`[providers.moonshot] auth_mode = "kimi_oauth"`。
 `--skip-onboarding` 跳过询问。
 
 `/logout` 会移除 API 密钥和引导标记，下一次裸运行 `codesmith` 会重新

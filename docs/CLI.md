@@ -408,8 +408,9 @@ still asked on the bare invocation. Non-terminal stdin never triggers
 the questions (a credentialed non-terminal start silently writes the
 marker instead), and subcommands never ask: a missing credential there
 fails the first turn with a provider auth error. The API key is echoed
-in cleartext, and Moonshot Kimi OAuth is not offered in the flow — use
-`codesmith login` for it. `--skip-onboarding` bypasses the questions.
+in cleartext. Moonshot Kimi OAuth is not part of the flow: run `kimi login`,
+then set `[providers.moonshot] auth_mode = "kimi_oauth"` in config.toml.
+`--skip-onboarding` bypasses the questions.
 
 `/logout` removes the API key and the onboarding marker, so the next
 bare `codesmith` re-runs the questions; `codesmith auth set --provider
