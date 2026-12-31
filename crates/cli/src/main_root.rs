@@ -5303,17 +5303,31 @@ pub(crate) async fn run_mcp_command(config: &Config, command: McpCommand) -> Res
         }
         McpCommand::Connect { server } => {
             let pool = McpPool::from_config_path(&config_path)?;
+            // One line per server with its tool count: a bare "connected"
+            // named no tools, and the all-servers run listed only failures,
+            // so a healthy server's state was unreadable (IT round 2, MCP-07).
             if let Some(name) = server {
-                pool.get_or_connect(&name).await?;
-                println!("Connected to MCP server: {name}");
+                let conn = pool.get_or_connect(&name).await?;
+                let tools = conn.lock().await.tools().len();
+                println!("Connected to MCP server: {name} ({tools} tools)");
             } else {
                 let errors = pool.connect_all().await;
-                if errors.is_empty() {
-                    println!("Connected to all configured MCP servers.");
-                } else {
-                    for (name, err) in errors {
-                        eprintln!("Failed to connect {name}: {err:#}");
-                    }
+                let connected = pool.connected_servers();
+                if connected.is_empty() && errors.is_empty() {
+                    println!("No MCP servers configured in {}", config_path.display());
+                }
+                for name in connected {
+                    let tools = match pool.get_or_connect(&name).await {
+                        Ok(conn) => conn.lock().await.tools().len(),
+                        Err(err) => {
+                            eprintln!("Failed to connect {name}: {err:#}");
+                            continue;
+                        }
+                    };
+                    println!("Connected to MCP server: {name} ({tools} tools)");
+                }
+                for (name, err) in errors {
+                    eprintln!("Failed to connect {name}: {err:#}");
                 }
             }
             Ok(())
