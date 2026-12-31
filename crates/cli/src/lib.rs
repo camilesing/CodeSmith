@@ -185,7 +185,9 @@ pub(crate) struct AuthArgs {
 
 #[derive(Debug, Clone, Subcommand)]
 pub(crate) enum AuthCommand {
+    /// Show the active provider, where its key resolves from, and the lookup order
     Status,
+    /// Save a provider's API key — prompts for it, or takes --api-key / --api-key-stdin
     Set {
         #[arg(long, value_enum)]
         provider: ProviderArg,
@@ -196,14 +198,17 @@ pub(crate) enum AuthCommand {
         #[arg(long = "api-key-stdin", default_value_t = false)]
         api_key_stdin: bool,
     },
+    /// Print whether a provider's key is set and where it resolves from; exits 1 when unset, never prints the key
     Get {
         #[arg(long, value_enum)]
         provider: ProviderArg,
     },
+    /// Remove a provider's saved API key
     Clear {
         #[arg(long, value_enum)]
         provider: ProviderArg,
     },
+    /// List every provider and whether its key is set
     List,
     /// Advanced: migrate config-file keys into a platform credential store.
     #[command(hide = true)]
@@ -222,17 +227,15 @@ pub(crate) struct ConfigArgs {
 
 #[derive(Debug, Clone, Subcommand)]
 pub(crate) enum ConfigCommand {
-    Get {
-        key: String,
-    },
-    Set {
-        key: String,
-        value: String,
-    },
-    Unset {
-        key: String,
-    },
+    /// Print a config key's current value
+    Get { key: String },
+    /// Set a config key in place — the file's comments and unknown keys are kept
+    Set { key: String, value: String },
+    /// Remove a config key from the file
+    Unset { key: String },
+    /// List the config keys this build reads and their current values
     List,
+    /// Print the config file's path
     Path,
     /// Print the effective configuration — every layer folded the way an
     /// interactive session folds it — as TOML, secrets redacted.
@@ -247,10 +250,12 @@ pub(crate) struct ModelArgs {
 
 #[derive(Debug, Clone, Subcommand)]
 pub(crate) enum ModelCommand {
+    /// List the live models the active provider (or --provider) serves
     List {
         #[arg(long, value_enum)]
         provider: Option<ProviderArg>,
     },
+    /// Resolve a model id — or the configured default — to its provider and the id actually used
     Resolve {
         model: Option<String>,
         #[arg(long, value_enum)]
@@ -266,34 +271,29 @@ pub(crate) struct ThreadArgs {
 
 #[derive(Debug, Clone, Subcommand)]
 pub(crate) enum ThreadCommand {
+    /// List threads — the runtime's and saved sessions alike, newest first
     List {
+        /// Include archived threads
         #[arg(long, default_value_t = false)]
         all: bool,
+        /// Show at most this many threads
         #[arg(long)]
         limit: Option<usize>,
     },
-    Read {
-        thread_id: String,
-    },
-    Resume {
-        thread_id: String,
-    },
-    Fork {
-        thread_id: String,
-    },
-    Archive {
-        thread_id: String,
-    },
-    Unarchive {
-        thread_id: String,
-    },
-    SetName {
-        thread_id: String,
-        name: String,
-    },
-    ClearName {
-        thread_id: String,
-    },
+    /// Print a thread's record as JSON (messages and usage)
+    Read { thread_id: String },
+    /// Print the `codesmith resume <id>` line that resumes a thread interactively
+    Resume { thread_id: String },
+    /// Print the `codesmith fork <id>` line that forks a thread into a new session
+    Fork { thread_id: String },
+    /// Archive a thread
+    Archive { thread_id: String },
+    /// Unarchive a thread
+    Unarchive { thread_id: String },
+    /// Name a thread
+    SetName { thread_id: String, name: String },
+    /// Remove a thread's name
+    ClearName { thread_id: String },
 }
 
 #[derive(Debug, Args)]
