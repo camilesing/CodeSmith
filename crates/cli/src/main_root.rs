@@ -4103,8 +4103,22 @@ pub(crate) fn run_preset_command(config: &Config, command: PresetCli) -> Result<
             println!();
             println!("governed switches per tier (explicit config keys always win):");
             println!();
-            println!("{:<28} {:<8} {:<8} {:<8}", "key", "simple", "full", "exp");
-            for (key, row) in codesmith_config::presets::builtin_tier_matrix() {
+            // The key column is as wide as the longest key: at a fixed 28,
+            // `[tools].progressive_disclosure` pushed its row's cells past
+            // the header's (IT round 2, PRESET-14).
+            let matrix = codesmith_config::presets::builtin_tier_matrix();
+            let key_width = matrix
+                .iter()
+                .map(|(key, _)| key.len())
+                .max()
+                .unwrap_or(0)
+                .max(3)
+                + 2;
+            println!(
+                "{:<key_width$} {:<8} {:<8} {:<8}",
+                "key", "simple", "full", "exp"
+            );
+            for (key, row) in matrix {
                 let cells: Vec<String> = row
                     .iter()
                     .map(|value| {
@@ -4114,7 +4128,7 @@ pub(crate) fn run_preset_command(config: &Config, command: PresetCli) -> Result<
                     })
                     .collect();
                 println!(
-                    "{:<28} {:<8} {:<8} {:<8}",
+                    "{:<key_width$} {:<8} {:<8} {:<8}",
                     key, cells[0], cells[1], cells[2]
                 );
             }
