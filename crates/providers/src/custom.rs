@@ -4,7 +4,7 @@
 //! The manifest-built `default_registry` registers factories for *declared*
 //! ids (`providers.toml`), and extensions register their own; a custom route
 //! is neither — it is a config.toml entry whose endpoint the user described
-//! by protocol. [`custom_factory`] is the host's fallback for exactly that
+//! by protocol. `custom_factory` is the host's fallback for exactly that
 //! case (`cli` `resolve_llm_client`: when the shared registry has no factory
 //! for the selected custom id, build from the entry's protocol instead), so a
 //! route declared on the desktop Models page is served without a

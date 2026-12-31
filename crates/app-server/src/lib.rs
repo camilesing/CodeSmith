@@ -407,7 +407,7 @@ fn state_store_paths(
 /// is still free moves there once; one whose place is taken, or that cannot
 /// move, stays put and is reported on stderr. Nothing is overwritten.
 ///
-/// Two callers: the app-server's own start ([`state_store_paths`]) and
+/// Two callers: the app-server's own start (`state_store_paths`) and
 /// `codesmith update-inner`, which runs it ahead of opening the database —
 /// the order matters, since an open creates the very file that would block
 /// the move.

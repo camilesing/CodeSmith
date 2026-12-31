@@ -6,7 +6,7 @@
 //! mock at the `LlmClient` trait boundary.
 //!
 //! This client implements the
-//! [`LlmClient`](codesmith_agent::llm_client::LlmClient) trait by replaying a
+//! [`LlmClient`] trait by replaying a
 //! pre-loaded queue of canned responses (one per turn). It captures every
 //! request the runtime sends so tests can assert on the outgoing payload —
 //! e.g. confirming that prior `reasoning_content` is replayed in DeepSeek V4

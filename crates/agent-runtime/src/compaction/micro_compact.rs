@@ -6,7 +6,7 @@
 //!
 //! What a pass never clears (ZCode's keep-recent posture): the live round —
 //! results the model has not answered yet — and the `keep_recent_rounds`
-//! most recent completed rounds ([`protect_from`]). Clearing the live round
+//! most recent completed rounds (`protect_from`). Clearing the live round
 //! showed the model "[tool result cleared]" for reads it had just made, and
 //! it routed its reads through sub-agents (which never micro-compact) to
 //! dodge the sweep (thr_b0b8a77d: 53 cleared results, 8 children).
@@ -126,7 +126,7 @@ pub(crate) struct CompactPolicyKnobs {
     /// The keep-recent window's width: completed rounds (an assistant
     /// tool-use message plus the results answering it) a cadence pass never
     /// clears, newest first, on top of the always-kept live round. The
-    /// engine owns the window ([`protect_from`]); this knob is its width.
+    /// engine owns the window (`protect_from`); this knob is its width.
     pub keep_recent_rounds: usize,
 }
 
@@ -272,7 +272,7 @@ fn compiled_builtin_rule() -> ResolvedSweepRule {
 /// A pass fired only by a script rule's presence must run
 /// [`SweepRules::without_builtin`]. What no rule may clear — the live round
 /// and the `keep_recent_rounds` most recent completed rounds — is decided
-/// before dispatch ([`protect_from`]): engine policy, binding on scripts.
+/// before dispatch (`protect_from`): engine policy, binding on scripts.
 pub struct SweepRules {
     script_rules: Vec<ResolvedSweepRule>,
     builtin_rule: ResolvedSweepRule,
@@ -456,7 +456,7 @@ fn sweep_view_of<'a>(
 /// 1. Time trigger: >=60 minutes since last assistant message
 /// 2. Cache trigger: accumulated bytes_cleared exceeds threshold
 /// 3. Enough CLEARABLE bytes — compactable results beyond the keep window
-///    ([`protect_from`]) that a rule would claim — OR any loaded sweep rule
+///    (`protect_from`) that a rule would claim — OR any loaded sweep rule
 ///    claims such a result (loading a rule switches the cadence — no host
 ///    knob gates it).
 ///
@@ -552,7 +552,7 @@ fn protect_from(messages: &[Message], keep_recent_rounds: usize) -> usize {
 }
 
 /// Estimate the bytes a pass would clear now: for every tool result before
-/// [`protect_from`], the same decision the pass makes (already-cleared,
+/// `protect_from`, the same decision the pass makes (already-cleared,
 /// too-small, error, media and unclaimed results count zero), summed.
 fn estimate_clearable_bytes(
     messages: &[Message],
