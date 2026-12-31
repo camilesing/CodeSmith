@@ -1865,6 +1865,10 @@ impl Config {
     /// # Ok::<(), anyhow::Error>(())
     /// ```
     pub fn load(path: Option<PathBuf>, profile: Option<&str>) -> Result<Self> {
+        // An explicit `--config <file>` is the user's own pointer; the
+        // resolved path below is also the env or home default, which a fresh
+        // install legitimately has no file at yet.
+        let explicit = path.is_some();
         let path = resolve_load_config_path(path);
         let mut unknown_keys = Vec::new();
         let mut config = if let Some(path) = path.as_ref() {
@@ -1891,6 +1895,16 @@ impl Config {
                 }
                 apply_profile(parsed, profile)?
             } else {
+                // Documented: a missing `--config` file loads defaults and
+                // never falls back. Said out loud, or a typo in the path ran
+                // on defaults with nothing naming the cause (IT round 2,
+                // CFG-08).
+                if explicit {
+                    eprintln!(
+                        "warning: --config file not found: {} — loading defaults",
+                        path.display()
+                    );
+                }
                 Config::default()
             }
         } else {
