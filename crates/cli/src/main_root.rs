@@ -1248,13 +1248,17 @@ pub(crate) async fn real_main() -> Result<()> {
                     .await
                 } else {
                     // No engine assembles the prompt here: the append
-                    // sources are rendered after the override directly.
-                    let system =
-                        one_shot_system_prompt(system_prompt_override, &append_system_prompts);
+                    // sources and the cache breaker are rendered after the
+                    // override directly.
+                    let system = one_shot_system_prompt(
+                        system_prompt_override,
+                        &append_system_prompts,
+                        prompt_cache_breaker.as_deref(),
+                    );
                     if args.json {
-                        run_one_shot_json(&config, &model, &prompt, system).await
+                        run_one_shot_json(&config, &model, &prompt, system, &workspace).await
                     } else {
-                        run_one_shot(&config, &model, &prompt, system).await
+                        run_one_shot(&config, &model, &prompt, system, &workspace).await
                     }
                 }
             }
@@ -6503,11 +6507,60 @@ pub(crate) async fn one_shot_messages(
 pub(crate) fn one_shot_system_prompt(
     system_prompt_override: Option<String>,
     append_system_prompts: &[crate::prompts::PromptAppendSource],
+    cache_breaker: Option<&str>,
 ) -> Option<String> {
     let append_block = crate::prompts::render_append_system_prompt_block(append_system_prompts);
-    match (system_prompt_override, append_block) {
+    let mut system = match (system_prompt_override, append_block) {
         (Some(base), Some(block)) => Some(format!("{base}\n\n{block}")),
         (base, block) => base.or(block),
+    };
+    // The engine path renders the breaker as its own prompt section; this
+    // path bypasses that assembly, so the text never reached the request
+    // (IT round 1, BUG-EXEC-03).
+    if let Some(breaker) = cache_breaker.map(str::trim).filter(|b| !b.is_empty()) {
+        let section = format!("<cache_breaker>{breaker}</cache_breaker>");
+        system = Some(match system {
+            Some(base) => format!("{base}\n\n{section}"),
+            None => section,
+        });
+    }
+    system
+}
+
+/// The session a one-shot run leaves behind: the prompt and the answer,
+/// saved the way the engine path saves its transcript so `--resume` and
+/// `--continue` can target a plain `exec` too (IT round 1, BUG-EXEC-01).
+/// `None` when nothing could be saved — said on stderr, the run still ends
+/// well.
+fn persist_one_shot_session(
+    prompt: &str,
+    response: &crate::models::MessageResponse,
+    model: &str,
+    workspace: &Path,
+    system: &Option<String>,
+) -> Option<String> {
+    use crate::models::{ContentBlock, Message};
+    let messages = vec![
+        Message {
+            role: "user".to_string(),
+            content: vec![ContentBlock::Text {
+                text: prompt.to_string(),
+                cache_control: None,
+            }],
+        },
+        Message {
+            role: "assistant".to_string(),
+            content: response.content.clone(),
+        },
+    ];
+    let system_prompt = system.clone().map(crate::models::SystemPrompt::Text);
+    let tokens = u64::from(response.usage.input_tokens) + u64::from(response.usage.output_tokens);
+    match persist_exec_session(&messages, model, workspace, &system_prompt, None, tokens) {
+        Ok(id) => Some(id),
+        Err(err) => {
+            eprintln!("warning: failed to save exec session: {err}");
+            None
+        }
     }
 }
 
@@ -6516,6 +6569,7 @@ pub(crate) async fn run_one_shot(
     model: &str,
     prompt: &str,
     system_prompt_override: Option<String>,
+    workspace: &Path,
 ) -> Result<()> {
     use crate::models::{ContentBlock, Message, MessageRequest};
 
@@ -6535,7 +6589,9 @@ pub(crate) async fn run_one_shot(
             }],
         }],
         max_tokens: 4096,
-        system: system_prompt_override.map(crate::models::SystemPrompt::Text),
+        system: system_prompt_override
+            .clone()
+            .map(crate::models::SystemPrompt::Text),
         tools: None,
         tool_choice: None,
         metadata: None,
@@ -6548,10 +6604,15 @@ pub(crate) async fn run_one_shot(
 
     let response = client.create_message(request).await?;
 
-    for block in response.content {
+    for block in &response.content {
         if let ContentBlock::Text { text, .. } = block {
             println!("{text}");
         }
+    }
+    if let Some(id) =
+        persist_one_shot_session(prompt, &response, model, workspace, &system_prompt_override)
+    {
+        eprintln!("session: {id}");
     }
 
     Ok(())
@@ -6562,6 +6623,7 @@ pub(crate) async fn run_one_shot_json(
     model: &str,
     prompt: &str,
     system: Option<String>,
+    workspace: &Path,
 ) -> Result<()> {
     use crate::models::{ContentBlock, Message, MessageRequest, SystemPrompt};
 
@@ -6581,7 +6643,7 @@ pub(crate) async fn run_one_shot_json(
             }],
         }],
         max_tokens: 4096,
-        system: Some(SystemPrompt::Text(system.unwrap_or_else(|| {
+        system: Some(SystemPrompt::Text(system.clone().unwrap_or_else(|| {
             "You are a coding assistant. Give concise, actionable responses.".to_string()
         }))),
         tools: None,
@@ -6596,18 +6658,27 @@ pub(crate) async fn run_one_shot_json(
 
     let response = client.create_message(request).await?;
     let mut output = String::new();
-    for block in response.content {
+    for block in &response.content {
         if let ContentBlock::Text { text, .. } = block {
             output.push_str(&text);
         }
     }
+    let session_id = persist_one_shot_session(prompt, &response, &model, workspace, &system);
     println!(
         "{}",
         serde_json::to_string_pretty(&serde_json::json!({
             "mode": "one-shot",
             "model": model,
             "success": true,
-            "output": output
+            "output": output,
+            // The engine path's `--json` names its session and usage; a
+            // JSON consumer could not chain `--resume` off this one (IT
+            // round 1, BUG-EXEC-02).
+            "session_id": session_id,
+            "usage": {
+                "input_tokens": response.usage.input_tokens,
+                "output_tokens": response.usage.output_tokens
+            }
         }))?
     );
     Ok(())
