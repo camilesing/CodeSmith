@@ -183,16 +183,26 @@ fn print_summary(plan: &LinkPlan, dest: &Path, dry_run: bool) -> Result<()> {
 }
 
 fn run_unlink(dest: &Path, names: &[String], dry_run: bool) -> Result<()> {
+    let mut skipped = Vec::new();
     for (name, outcome) in unlink(dest, names, dry_run)? {
         let line = match outcome {
             UnlinkOutcome::Removed => format!("unlinked {name}"),
             UnlinkOutcome::WouldRemove => format!("would unlink {name}"),
-            UnlinkOutcome::NotSymlink => format!("skipped {name}: not a symlink"),
+            UnlinkOutcome::NotSymlink => {
+                skipped.push(name.clone());
+                format!("skipped {name}: not a symlink")
+            }
             UnlinkOutcome::NotFound => {
+                skipped.push(name.clone());
                 format!("skipped {name}: not found in {}", display_path(dest))
             }
         };
         println!("{line}");
+    }
+    // Every requested name was skipped: nothing was unlinked, and a 0 here
+    // read as success to a script (IT round 1, SKILL-03).
+    if !skipped.is_empty() {
+        anyhow::bail!("nothing unlinked — skipped: {}", skipped.join(", "));
     }
     Ok(())
 }
